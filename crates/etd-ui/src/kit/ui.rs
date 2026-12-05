@@ -169,7 +169,7 @@ impl RenderOnce for KeyboardFocus {
 /// App-owned, keyboard-only WinUI focus treatment. The outer 2px line
 /// contrasts with the surface; the inner 1px reverses its polarity. Both
 /// are overlays, so focus never changes layout or intercepts activation.
-fn focus_visual(focused: bool, window: &Window, cx: &App) -> Option<AnyElement> {
+pub(crate) fn focus_visual(focused: bool, window: &Window, cx: &App) -> Option<AnyElement> {
     if !focused || !window.last_input_was_keyboard() {
         return None;
     }

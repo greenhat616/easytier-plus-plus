@@ -1633,6 +1633,60 @@ mod tests {
         panic!("Tab never reached {id}");
     }
 
+    /// The invoke list is one Tab stop with roving focus: arrows move
+    /// between rows, Enter invokes, and Tab leaves the list from any row.
+    #[gpui_kit::test]
+    fn invoke_list_has_one_tab_stop_and_arrow_keys_move_between_rows(cx: &mut TestAppContext) {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Gallery::new(window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("gallery-nav-kit", cx);
+            window.render_frame(cx);
+            tab_to(window, "kit-list", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            tab_to(window, "nodes-invoke-0", cx);
+            for key in ["down", "down", "down"] {
+                window.press(key, cx);
+                window.render_frame(cx);
+            }
+            assert_eq!(window.find("nodes-invoke-2").focused(), Some(true));
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("nodes-invoke-1").focused(), Some(true));
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("nodes-invoke-result").label(),
+                Some(t!("sample.invoked", name = "juniper").as_str())
+            );
+            window.press("tab", cx);
+            window.render_frame(cx);
+            for ix in 0..3 {
+                let id = SharedString::from(format!("nodes-invoke-{ix}"));
+                assert_eq!(window.find(id).focused(), Some(false), "row {ix}");
+            }
+            // Shift+Tab comes back to the row last focused, not the first.
+            window.press("shift-tab", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("nodes-invoke-1").focused(), Some(true));
+            window.click("nodes-invoke-2", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("nodes-invoke-result").label(),
+                Some(t!("sample.invoked", name = "cedar").as_str())
+            );
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn shell_and_data_specimens_support_keyboard_navigation(cx: &mut TestAppContext) {
         let (handle, _) = cx.update(|cx| {

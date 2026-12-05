@@ -541,7 +541,7 @@ fn member_row(node: &Node, cx: &App) -> AnyElement {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(t!("host.list_separator"));
-    popout::list_view_item(id, label, content, cx)
+    crate::kit::list::list_item(id, label, content, cx)
 }
 
 #[cfg(test)]

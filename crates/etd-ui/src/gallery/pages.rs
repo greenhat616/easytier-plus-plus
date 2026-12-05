@@ -2135,7 +2135,7 @@ impl gpui_kit::Render for RoomPopOut {
                     cx,
                 )))
                 .into_any_element();
-            rows = rows.child(popout::list_view_item(
+            rows = rows.child(crate::kit::list::list_item(
                 SharedString::from(format!("popout-peer-{ix}")),
                 t!(
                     "sample.peer_summary",
@@ -2256,7 +2256,8 @@ impl Specimen {
 use crate::kit::{
     description::{description_list, stat_card},
     list::{
-        ListRow, list_view, list_view_item, selectable_list, virtual_list_item, virtual_list_view,
+        InvokeItem, ListRow, invoke_list, list_view, list_view_item, selectable_list,
+        virtual_list_item, virtual_list_view,
     },
     navigation::{InfoBadge, PaneItem, navigation_pane},
     search::search_box,
@@ -2279,6 +2280,8 @@ pub(super) struct KitDemo {
     query: Entity<InputState>,
     rows: ListState,
     selected: Option<usize>,
+    /// The row last invoked in the invoke-list sample.
+    invoked: Option<usize>,
     pane_item: usize,
     anchors: ScrollHandle,
     /// The virtualized ListView sample.
@@ -2323,6 +2326,7 @@ impl KitDemo {
             query,
             rows: ListState::new(2, ListAlignment::Top, px(24.)),
             selected: Some(0),
+            invoked: None,
             pane_item: 0,
             anchors: ScrollHandle::default(),
             events: UniformListScrollHandle::new(),
@@ -2557,6 +2561,31 @@ pub(super) fn kit_page(
                 )
             })
             .collect();
+            // A ListView whose rows are invoked, never selected.
+            let invoke = index_handler(cx, |this, ix| this.kit.invoked = Some(ix));
+            let invoke_items = NODES
+                .iter()
+                .enumerate()
+                .map(|(ix, &(name, ip, _))| {
+                    let invoke = invoke.clone();
+                    InvokeItem {
+                        id: SharedString::from(format!("nodes-invoke-{ix}")).into(),
+                        label: format!("{name} · {ip}").into(),
+                        content: div()
+                            .flex()
+                            .flex_col()
+                            .child(name)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(crate::theme::text_secondary(cx))
+                                    .child(ip),
+                            )
+                            .into_any_element(),
+                        on_invoke: Rc::new(move |window, cx| invoke(ix, window, cx)),
+                    }
+                })
+                .collect();
             div()
                 .w(px(320.))
                 .flex()
@@ -2577,6 +2606,31 @@ pub(super) fn kit_page(
                     view.kit.selected,
                     select,
                 ))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .font_semibold()
+                        .child(t!("sample.invoke_list")),
+                )
+                .child(invoke_list(
+                    "nodes-invoke",
+                    t!("sample.invoke_list"),
+                    invoke_items,
+                ))
+                .child({
+                    let result: SharedString = match view.kit.invoked {
+                        Some(ix) => t!("sample.invoked", name = NODES[ix].0).into(),
+                        None => t!("sample.invoke_hint").into(),
+                    };
+                    div()
+                        .id("nodes-invoke-result")
+                        .test_support()
+                        .aria_label(result.clone())
+                        .text_sm()
+                        .text_color(crate::theme::text_secondary(cx))
+                        .child(result)
+                })
                 .child(
                     div()
                         .text_size(px(14.))

@@ -176,36 +176,3 @@ pub fn title_bar(
 pub fn surface(cx: &App) -> gpui_kit::Hsla {
     crate::kit::dialogs::solid_base(cx)
 }
-
-/// One ListView row (ListViewItem_themeresources.xaml): at least 40 px tall
-/// (ListViewItemMinHeight) with 16,0,12,0 padding, and a 4 px-cornered
-/// backplate inset 4,2 (ListViewBaseItemChrome s_backplateMargin) that shows
-/// `SubtleFillColorSecondary` on hover and `Tertiary` when pressed
-/// (ListViewItemBackgroundPointerOver / Pressed). `content` fills the row.
-pub fn list_view_item(
-    id: impl Into<gpui_kit::ElementId>,
-    label: impl Into<SharedString>,
-    content: AnyElement,
-    cx: &App,
-) -> AnyElement {
-    let hover = crate::theme::subtle_fill_secondary(cx);
-    let pressed = crate::theme::subtle_fill_tertiary(cx);
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::ListItem)
-        .aria_label(label)
-        .mx(px(4.))
-        .my(px(2.))
-        .min_h(px(40.))
-        .rounded(px(4.))
-        .pl(px(12.))
-        .pr(px(8.))
-        .py(px(6.))
-        .flex()
-        .items_center()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
-        .child(content)
-        .into_any_element()
-}

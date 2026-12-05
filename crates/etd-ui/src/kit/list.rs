@@ -6,10 +6,10 @@ use crate::{
     theme,
 };
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent, ListState,
-    ParentElement as _, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, UniformListScrollHandle, Window, base::ObservedElement,
-    component::scroll::Scrollbar, div, list, px, uniform_list,
+    AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ListState, ParentElement as _, Pixels, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
+    Window, base::ObservedElement, component::scroll::Scrollbar, div, list, px, uniform_list,
 };
 use std::rc::Rc;
 
@@ -218,6 +218,153 @@ pub fn list_view(
             .children(items)
             .into_any_element()
     })
+}
+
+/// A read-only ListView row (`SelectionMode="None"`, ListViewItem_themeresources.xaml): at least
+/// 40 px tall (ListViewItemMinHeight) with 16,0,12,0 padding, and a 4 px
+/// backplate inset 4,2 (ListViewBaseItemChrome s_backplateMargin) showing
+/// `SubtleFillColorSecondary` on hover and `Tertiary` when pressed.
+/// `content` fills the row.
+#[inline(never)]
+pub fn list_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    content: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    item_row(id.into(), label.into(), Role::ListItem, content, cx).into_any_element()
+}
+
+fn item_row(
+    id: ElementId,
+    label: SharedString,
+    role: Role,
+    content: AnyElement,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let hover = theme::subtle_fill_secondary(cx);
+    let pressed = theme::subtle_fill_tertiary(cx);
+    div()
+        .id(id)
+        .test_support()
+        .role(role)
+        .aria_label(label)
+        .mx(px(4.))
+        .my(px(2.))
+        .min_h(px(40.))
+        .rounded(px(4.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .py(px(6.))
+        .flex()
+        .items_center()
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(pressed))
+        .child(div().flex_1().min_w_0().child(content))
+}
+
+/// What invoking an [`InvokeItem`] does.
+pub type InvokeHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One row of an [`invoke_list`].
+pub struct InvokeItem {
+    pub id: ElementId,
+    pub label: SharedString,
+    pub content: AnyElement,
+    pub on_invoke: InvokeHandler,
+}
+
+/// A WinUI ListView with `SelectionMode="None"` and `IsItemClickEnabled`:
+/// rows drawn like [`list_item`] that are invoked, never selected. The list is one Tab stop, on
+/// the row last focused (the first at the start); Up, Down, Home and End
+/// move focus between rows, and Enter or Space invokes the focused row.
+pub fn invoke_list(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    items: Vec<InvokeItem>,
+) -> AnyElement {
+    InvokeList {
+        id: id.into(),
+        label: label.into(),
+        items,
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct InvokeList {
+    id: ElementId,
+    label: SharedString,
+    items: Vec<InvokeItem>,
+}
+
+/// The rows' focus handles and the one that is the list's Tab stop.
+struct Roving {
+    handles: Vec<FocusHandle>,
+    current: usize,
+}
+
+impl RenderOnce for InvokeList {
+    #[inline(never)]
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state((self.id.clone(), "roving"), cx, |_, _| Roving {
+            handles: Vec::new(),
+            current: 0,
+        });
+        let count = self.items.len();
+        let handles = state.update(cx, |roving, cx| {
+            roving.handles.truncate(count);
+            while roving.handles.len() < count {
+                roving.handles.push(cx.focus_handle());
+            }
+            roving.current = roving.current.min(count.saturating_sub(1));
+            for (ix, handle) in roving.handles.iter().enumerate() {
+                let _ = handle.clone().tab_stop(ix == roving.current);
+            }
+            roving.handles.clone()
+        });
+        let handles: Rc<[FocusHandle]> = handles.into();
+        let rows = self.items.into_iter().enumerate().map(|(ix, item)| {
+            let focus = handles[ix].clone();
+            let focused = focus.is_focused(window);
+            let keys = handles.clone();
+            let key_state = state.clone();
+            let click_state = state.clone();
+            let on_invoke = item.on_invoke;
+            div()
+                .relative()
+                .child(
+                    item_row(item.id, item.label, Role::Button, item.content, cx)
+                        .track_focus(&focus)
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            let last = keys.len() - 1;
+                            let next = match event.keystroke.key.as_str() {
+                                "up" => ix.saturating_sub(1),
+                                "down" => (ix + 1).min(last),
+                                "home" => 0,
+                                "end" => last,
+                                _ => return,
+                            };
+                            key_state.update(cx, |roving, _| roving.current = next);
+                            keys[next].focus(window, cx);
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            click_state.update(cx, |roving, _| roving.current = ix);
+                            on_invoke(window, cx);
+                        }),
+                )
+                .children(crate::kit::ui::focus_visual(focused, window, cx))
+        });
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::List)
+            .aria_label(self.label)
+            .flex()
+            .flex_col()
+            .children(rows)
+    }
 }
 
 /// The scroll position a [`virtual_list_view`] named `id` keeps between
