@@ -47,6 +47,12 @@ pub struct LifecycleConfig {
     pub readiness_tick: Duration,
     /// Basic readiness must be reached within this time of the spawn.
     pub start_timeout: Duration,
+    /// Once the readiness condition holds, basic readiness waits at most
+    /// this long for the read-back of the objects the kernel creates with
+    /// its interface (topic#136): a stop right after readiness must find
+    /// their creation credentials recorded. Never a start failure. Also
+    /// the budget of the last read-back before a requested stop.
+    pub readback_grace: Duration,
     /// `CoreSession::wait_ready` deadline per attach attempt.
     pub full_ready_timeout: Duration,
     /// Retry period of a pending reclaim, a ledger outage or a ticket.
@@ -80,6 +86,7 @@ impl Default for LifecycleConfig {
             stop_grace: Duration::from_secs(10),
             readiness_tick: Duration::from_millis(250),
             start_timeout: Duration::from_secs(60),
+            readback_grace: Duration::from_secs(2),
             full_ready_timeout: Duration::from_secs(10),
             reclaim_retry: Duration::from_secs(2),
             log_lines: 1000,

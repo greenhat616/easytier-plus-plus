@@ -146,6 +146,17 @@ Ticks run every `readiness_tick` (250 ms) while starting, then at the poll deadl
   if fenced, and the plan's readiness condition (`InterfaceAddress`,
   `OwnedInterfaceAddress` or a `Listener` owned by the kernel PID). Not reached within
   `start_timeout` (60 s): the kernel is killed and the exit counts as abnormal.
+  Once the condition holds, `READY_BASIC` also waits for the read-back of the
+  records the kernel creates with its interface (the interface itself and, on
+  Windows, the per-interface firewall rules upstream adds just before the address),
+  at most `readback_grace` (2 s), with the message "reading back the kernel's network
+  objects". Only records this generation planned and still pending count; with none,
+  there is no wait. When the grace runs out, readiness is reported anyway, the
+  pending records are logged and read-back goes on; the start deadline no longer
+  applies. Without this, a stop right after readiness found those rules without a
+  recorded credential and left them as candidates (topic#136).
+- An observer error during read-back is logged when it changes (kind, key, error)
+  and the record is retried.
 - **Full readiness:** only with a verified fence or an unguarded (user host)
   generation. An unguarded attach first checks that the management port's listener
   is the kernel's PID. `CoreDriver::attach` plus `wait_ready` (`full_ready_timeout`,
@@ -162,8 +173,11 @@ Ticks run every `readiness_tick` (250 ms) while starting, then at the poll deadl
   terminal event and no exit within `stop_grace`: the generation's process records
   are moved to `Quarantined` in the ledger, then `RECLAIMING` -> `QUARANTINED`.
 - Desired state stopped, instance removed, or a changed kernel-relevant configuration
-  while live: `STOPPING`, graceful stop for `stop_grace` (10 s), then tree kill,
-  then `RECLAIMING`.
+  while live (also during host shutdown): first one last read-back of the pending
+  kernel records while the kernel still runs, within `readback_grace` (what is not
+  read back is logged and left to the reclaim, which never deletes it by name), then
+  `STOPPING`, graceful stop for `stop_grace` (10 s), then tree kill, then
+  `RECLAIMING`. Kills (cut, fence lost, not ready) skip that read-back.
 
 ### Reclaim and what follows (`Supervisor::reclaim`, `closed`)
 

@@ -230,6 +230,13 @@ struct Live {
     timeline_supported: Option<bool>,
     /// Kernel records still `Planned` (enumerated until they appear).
     pending: Vec<Effect>,
+    /// The last observer error of each pending record (logged when it
+    /// changes, never dropped silently).
+    readback_errors: HashMap<EffectId, String>,
+    /// When the readiness condition first held while records of
+    /// [`holds_readiness`] were still pending: basic readiness waits for
+    /// them until `readback_grace` from here (topic#136).
+    readback_hold: Option<Instant>,
     /// Program firewall rule records (core-binary scope) this start may
     /// replace, as last recorded: left untouched while the kernel starts,
     /// settled after basic readiness ([`Supervisor::settle_rules`]).
@@ -510,6 +517,34 @@ fn credential_less(e: &Effect) -> bool {
             e.undo,
             Undo::ReplayUpstreamRecovery | Undo::RestoreIfOurs { .. }
         )
+}
+
+/// Records basic readiness waits for (topic#136): the interface and the
+/// per-interface firewall rules this generation planned, which upstream
+/// creates together just before the interface gets its address
+/// (`virtual_nic.rs` `create_dev`). Only records of this instance's plan
+/// still pending: none planned, no wait.
+fn holds_readiness(e: &Effect) -> bool {
+    matches!(e.scope, EffectScope::Instance { .. })
+        && matches!(
+            e.kind,
+            EffectKind::WinTunAdapter
+                | EffectKind::LinuxTun
+                | EffectKind::MacUtun
+                | EffectKind::WinFirewallRule
+        )
+}
+
+/// Pending records for a log line: kind, key and the last observer error.
+fn pending_text(pending: &[&Effect], errors: &HashMap<EffectId, String>) -> String {
+    pending
+        .iter()
+        .map(|e| match errors.get(&e.id) {
+            Some(err) => format!("{} {} ({err})", e.kind, view::key_text(&e.key)),
+            None => format!("{} {}", e.kind, view::key_text(&e.key)),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A driver service shared by every kernel (wintun, WinDivert; product
@@ -1385,6 +1420,8 @@ impl Supervisor {
             cursor: SessionCursor::default(),
             timeline_supported: None,
             pending,
+            readback_errors: HashMap::new(),
+            readback_hold: None,
             rules,
             rule_gate,
             rules_due: now,
@@ -1534,14 +1571,16 @@ impl Supervisor {
 
         if !live.basic {
             let uptime = now.saturating_duration_since(live.spawned);
-            if uptime >= live.plan.readiness.minimum_uptime
-                && (live.fence.is_none() || live.fence_ok)
-                && self
-                    .condition_met(&live.plan.readiness.condition.clone(), live.pid)
-                    .await
+            // Once met, the condition stands: only the read-back grace is
+            // left, and the start deadline no longer applies.
+            if live.readback_hold.is_some()
+                || (uptime >= live.plan.readiness.minimum_uptime
+                    && (live.fence.is_none() || live.fence_ok)
+                    && self
+                        .condition_met(&live.plan.readiness.condition.clone(), live.pid)
+                        .await)
             {
-                live.basic = true;
-                self.set_state(InstanceState::ReadyBasic, "");
+                self.ready_after_read_back(live, now);
             } else if now >= live.start_deadline {
                 return Err(KillFor::NotReady);
             }
@@ -1615,6 +1654,13 @@ impl Supervisor {
         };
         if !live.basic {
             live.next_tick = live.next_tick.min(live.start_deadline.max(now));
+        }
+        if !live.basic
+            && let Some(since) = live.readback_hold
+        {
+            live.next_tick = live
+                .next_tick
+                .min((since + self.ctx.config.readback_grace).max(now));
         }
         if !live.pending.is_empty() {
             // Credentials still to read back: a crash meanwhile would leave
@@ -2068,13 +2114,45 @@ impl Supervisor {
         }
     }
 
+    /// The readiness condition holds: report basic readiness once the
+    /// objects the kernel creates with its interface are read back, or once
+    /// `readback_grace` has passed (logged; read-back goes on). Never a
+    /// start failure (topic#136).
+    fn ready_after_read_back(&mut self, live: &mut Live, now: Instant) {
+        let since = *live.readback_hold.get_or_insert(now);
+        let waiting: Vec<&Effect> = live.pending.iter().filter(|e| holds_readiness(e)).collect();
+        if !waiting.is_empty() && now < since + self.ctx.config.readback_grace {
+            if since == now {
+                self.status.message = "reading back the kernel's network objects".into();
+                self.publish();
+            }
+            return;
+        }
+        if !waiting.is_empty() {
+            tracing::warn!(
+                instance = %self.id,
+                pending = %pending_text(&waiting, &live.readback_errors),
+                "ready before the kernel's objects were read back; read-back goes on"
+            );
+        }
+        live.basic = true;
+        self.set_state(InstanceState::ReadyBasic, "");
+    }
+
     /// Record the creation credential of every kernel object that has
     /// appeared, as soon as it appears.
     async fn enumerate(&mut self, live: &mut Live) {
+        self.read_back(live, None).await;
+    }
+
+    /// [`Self::enumerate`] within `budget` (real time) when one is given:
+    /// records not reached in time stay pending.
+    async fn read_back(&mut self, live: &mut Live, budget: Option<Duration>) {
         let deps = self.ctx.deps.clone();
         if live.pending.is_empty() {
             return;
         }
+        let deadline = budget.map(|b| tokio::time::Instant::now() + b);
         // System-assigned interface name (macOS utun): find it via the
         // process, then name both the interface and its routes record.
         let unnamed = live.pending.iter().any(|e| {
@@ -2084,26 +2162,53 @@ impl Supervisor {
             )
         });
         let mut assigned: Option<InterfaceInfo> = None;
-        if unnamed && let Ok(found) = deps.observer.interfaces_owned_by(live.pid).await {
-            assigned = found.into_iter().next();
+        if unnamed {
+            let lookup = deps.observer.interfaces_owned_by(live.pid);
+            let found = match deadline {
+                Some(d) => tokio::time::timeout_at(d, lookup).await.ok(),
+                None => Some(lookup.await),
+            };
+            if let Some(Ok(found)) = found {
+                assigned = found.into_iter().next();
+            }
         }
         let mut still = Vec::new();
         for e in std::mem::take(&mut live.pending) {
+            let remaining = match deadline {
+                Some(d) => match d.checked_duration_since(tokio::time::Instant::now()) {
+                    Some(left) if !left.is_zero() => Some(left),
+                    _ => {
+                        still.push(e);
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            let observe = |kind, key: &ObjectKey| {
+                let observer = deps.observer.clone();
+                let key = key.clone();
+                async move {
+                    let observed = observer.observe(kind, &key);
+                    let result = match remaining {
+                        Some(left) => match tokio::time::timeout(left, observed).await {
+                            Ok(result) => result,
+                            Err(_) => return Err("the read-back budget ran out".to_owned()),
+                        },
+                        None => observed.await,
+                    };
+                    result.map_err(|err| err.to_string())
+                }
+            };
             let obs = match (&e.key, &assigned) {
                 (ObjectKey::Interface { name: None, guid }, Some(info)) => {
                     let key = ObjectKey::Interface {
                         name: Some(info.name.clone()),
                         guid: guid.clone(),
                     };
-                    deps.observer
-                        .observe(e.kind, &key)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|mut o| {
-                            o.key = Some(key);
-                            o
-                        })
+                    observe(e.kind, &key).await.ok().flatten().map(|mut o| {
+                        o.key = Some(key);
+                        o
+                    })
                 }
                 (ObjectKey::RoutesVia { interface: None }, Some(info)) => {
                     let key = ObjectKey::RoutesVia {
@@ -2121,7 +2226,25 @@ impl Supervisor {
                 }
                 (ObjectKey::Interface { name: None, .. }, None)
                 | (ObjectKey::RoutesVia { interface: None }, None) => None,
-                (key, _) => deps.observer.observe(e.kind, key).await.ok().flatten(),
+                (key, _) => match observe(e.kind, key).await {
+                    Ok(found) => {
+                        live.readback_errors.remove(&e.id);
+                        found
+                    }
+                    Err(err) => {
+                        if live.readback_errors.get(&e.id) != Some(&err) {
+                            tracing::debug!(
+                                instance = %self.id,
+                                kind = %e.kind,
+                                key = %view::key_text(&e.key),
+                                error = %err,
+                                "read-back observation failed; retried"
+                            );
+                            live.readback_errors.insert(e.id.clone(), err);
+                        }
+                        None
+                    }
+                },
             };
             match obs {
                 // Applied means "we hold its creation credential": without
@@ -2138,6 +2261,8 @@ impl Supervisor {
                     {
                         tracing::warn!(instance = %self.id, error = %err, "record not applied");
                         still.push(e);
+                    } else {
+                        live.readback_errors.remove(&e.id);
                     }
                 }
                 _ => still.push(e),
@@ -2644,6 +2769,20 @@ impl Supervisor {
     /// Requested stop: graceful, then tree kill after the grace period. A
     /// cut arriving meanwhile kills at once.
     async fn stop_live(&mut self, mut live: Box<Live>, then: Then) -> Flow {
+        // While the kernel still runs: record the credentials of what it
+        // created since the last tick, so the reclaim after the stop finds
+        // them ours (topic#136). Bounded; what is not read back by then is
+        // logged and left to the reclaim, which never deletes it by name.
+        self.read_back(&mut live, Some(self.ctx.config.readback_grace))
+            .await;
+        if !live.pending.is_empty() {
+            let pending: Vec<&Effect> = live.pending.iter().collect();
+            tracing::info!(
+                instance = %self.id,
+                pending = %pending_text(&pending, &live.readback_errors),
+                "stopping with kernel records never seen"
+            );
+        }
         live.session = None;
         live.poller = None;
         self.phase = Phase::Idle;
