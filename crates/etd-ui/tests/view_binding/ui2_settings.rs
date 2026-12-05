@@ -318,11 +318,11 @@ fn uninstall_requires_confirmation_then_falls_back_to_session(cx: &mut TestAppCo
         scroll_to(window, "settings-service", cx);
         window.click("settings-service", cx);
         window.click("settings-uninstall-service", cx);
-        assert!(window.find("settings-uninstall-confirmation").visible());
-        window.click("settings-cancel-uninstall", cx);
+        assert!(window.find("settings-uninstall-dialog").visible());
+        window.click("settings-uninstall-dialog-close", cx);
         assert_eq!(installer.calls.load(Ordering::SeqCst), 0);
         window.click("settings-uninstall-service", cx);
-        window.click("settings-confirm-uninstall", cx);
+        window.click("settings-uninstall-dialog-primary", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -348,7 +348,7 @@ fn uninstall_failure_keeps_service_and_discloses_reason(cx: &mut TestAppContext)
         scroll_to(window, "settings-service", cx);
         window.click("settings-service", cx);
         window.click("settings-uninstall-service", cx);
-        window.click("settings-confirm-uninstall", cx);
+        window.click("settings-uninstall-dialog-primary", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -377,7 +377,7 @@ fn uninstall_without_session_support_returns_to_first_run(cx: &mut TestAppContex
         scroll_to(window, "settings-service", cx);
         window.click("settings-service", cx);
         window.click("settings-uninstall-service", cx);
-        window.click("settings-confirm-uninstall", cx);
+        window.click("settings-uninstall-dialog-primary", cx);
     })
     .unwrap();
     cx.run_until_parked();

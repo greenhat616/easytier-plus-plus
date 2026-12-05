@@ -5,6 +5,8 @@ use crate::{
     i18n::t,
     kit::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
+        feedback::{Status, status_badge},
+        list::list_item,
         menus::{MenuEntry, MenuItem, menu_flyout},
         progress::empty_state,
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
@@ -16,9 +18,8 @@ use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
-    base::LogicalStyledExt as _,
     component::{ActiveTheme as _, Size, button::ButtonVariant},
-    div, px,
+    div,
 };
 use std::rc::Rc;
 
@@ -185,34 +186,17 @@ fn row(
             cx.notify();
         }),
     );
-    let card = div()
-        .id(("simple-server-row", index))
-        .test_support()
-        .aria_label(SharedString::from(uri.to_owned()))
-        .min_w_0()
+    let content = div()
         .flex()
         .flex_row()
         .items_center()
         .gap_3()
-        .ps(px(12.), cx)
-        .pe(px(4.), cx)
-        .py_1()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
-        .child(
-            div()
-                .flex_shrink_0()
-                .min_w(px(44.))
-                .px_1()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(crate::theme::card_stroke(cx))
-                .text_xs()
-                .text_center()
-                .text_color(muted)
-                .child(scheme.to_uppercase()),
-        )
+        .child(div().flex_shrink_0().child(status_badge(
+            ("simple-server-protocol", index),
+            Status::Neutral,
+            scheme.to_uppercase(),
+            cx,
+        )))
         .child(
             div()
                 .flex_1()
@@ -227,7 +211,14 @@ fn row(
                         .child(t!("UI2-lobby.default_server"))
                 })),
         )
-        .child(more);
+        .child(more)
+        .into_any_element();
+    let card = list_item(
+        ("simple-server-row", index),
+        SharedString::from(uri.to_owned()),
+        content,
+        cx,
+    );
     // One row's menu at a time: rendering a closed flyout per row would
     // share the popup's keyed state between rows.
     let menu = (menu_open && !disabled).then(|| {
@@ -252,7 +243,7 @@ fn row(
         .flex()
         .flex_col()
         .items_end()
-        .child(card.w_full())
+        .child(div().w_full().child(card))
         .children(menu)
         .into_any_element()
 }
@@ -295,7 +286,16 @@ pub(crate) fn render(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>
         .flex()
         .flex_col()
         .gap_1()
-        .children(rows)
+        .children((!rows.is_empty()).then(|| {
+            div()
+                .id("simple-servers-list")
+                .test_support()
+                .role(gpui_kit::Role::List)
+                .aria_label(t!("UI2-lobby.servers"))
+                .flex()
+                .flex_col()
+                .children(rows)
+        }))
         .children(empty)
         .child(
             div()

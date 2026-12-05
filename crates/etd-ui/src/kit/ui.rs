@@ -169,7 +169,7 @@ impl RenderOnce for KeyboardFocus {
 /// App-owned, keyboard-only WinUI focus treatment. The outer 2px line
 /// contrasts with the surface; the inner 1px reverses its polarity. Both
 /// are overlays, so focus never changes layout or intercepts activation.
-fn focus_visual(focused: bool, window: &Window, cx: &App) -> Option<AnyElement> {
+pub(crate) fn focus_visual(focused: bool, window: &Window, cx: &App) -> Option<AnyElement> {
     if !focused || !window.last_input_was_keyboard() {
         return None;
     }
@@ -505,46 +505,36 @@ pub fn theme_menu(cx: &App) -> AnyElement {
     theme_menu_when(|_| true, cx)
 }
 
+/// The app theme as WinUI RadioButtons under an "Appearance" header:
+/// Follow system, Light, Dark (ids `theme-0` to `theme-2`). Bare, like the
+/// language RadioButtons it sits under in settings.
 pub(crate) fn theme_menu_when(
     writable: impl Fn(&App) -> bool + Clone + 'static,
     cx: &App,
 ) -> AnyElement {
     use crate::{preferences::ThemePreference, theme};
+    const CHOICES: [ThemePreference; 3] = [
+        ThemePreference::FollowSystem,
+        ThemePreference::Light,
+        ThemePreference::Dark,
+    ];
     let current = theme::preference(cx);
-    let mut menu = div()
-        .mt_auto()
-        .pt_3()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("control.appearance")),
-        );
-    for (id, choice) in [
-        ("theme-follow-system", ThemePreference::FollowSystem),
-        ("theme-light", ThemePreference::Light),
-        ("theme-dark", ThemePreference::Dark),
-    ] {
-        let writable = writable.clone();
-        menu = menu.child(FluentAlignedRow {
-            id: id.into(),
-            label: crate::preferences::theme_label(choice).into(),
-            selected: current == choice,
-            appearance_choice: true,
-            disabled: !writable(cx),
-            on_click: Box::new(move |_, window, cx| {
-                if writable(cx) {
-                    crate::theme::set_preference(choice, window, cx);
-                }
-            }),
-        });
-    }
-    menu.into_any_element()
+    let labels = CHOICES.map(crate::preferences::theme_label);
+    let selected = CHOICES.iter().position(|c| *c == current).unwrap_or(0);
+    let disabled = !writable(cx);
+    crate::kit::controls::fluent_radio_group(
+        "theme",
+        t!("control.appearance"),
+        &labels,
+        selected,
+        disabled,
+        move |ix, window, cx| {
+            if writable(cx) {
+                crate::theme::set_preference(CHOICES[*ix], window, cx);
+            }
+        },
+        cx,
+    )
 }
 
 /// Start-aligned row button for clickable list entries. The containing card
@@ -559,7 +549,6 @@ pub fn list_choice_button(
         id: id.into(),
         label: label.into(),
         selected,
-        appearance_choice: false,
         disabled: false,
         on_click: Box::new(on_click),
     }
@@ -571,7 +560,6 @@ struct FluentAlignedRow {
     id: ElementId,
     label: SharedString,
     selected: bool,
-    appearance_choice: bool,
     disabled: bool,
     on_click: ClickHandler,
 }
@@ -584,12 +572,7 @@ impl RenderOnce for FluentAlignedRow {
         let subtle = crate::theme::subtle_fill_secondary(cx);
         let pressed = crate::theme::subtle_fill_tertiary(cx);
         let selected = self.selected;
-        let appearance = self.appearance_choice;
-        let aria_label = if appearance && selected {
-            t!("control.selected", label = self.label).into()
-        } else {
-            self.label.clone()
-        };
+        let aria_label = self.label.clone();
         // BodyTextBlockStyle 14/20: an explicit line box keeps descenders
         // of Segoe UI Variable inside truncate()'s overflow clip.
         let label = div()
@@ -617,25 +600,9 @@ impl RenderOnce for FluentAlignedRow {
             } else {
                 t.foreground
             })
-            .bg(if appearance && selected {
-                subtle
-            } else {
-                t.transparent
-            })
+            .bg(t.transparent)
             .hover(|s| s.bg(subtle))
             .active(|s| s.bg(pressed))
-            .children(appearance.then(|| {
-                let slot = div().size(px(16.)).flex_shrink_0();
-                if selected {
-                    slot.child(
-                        Icon::default()
-                            .path("fluent/checkmark.svg")
-                            .with_size(Size::Medium),
-                    )
-                } else {
-                    slot
-                }
-            }))
             .child(if selected {
                 label.font_semibold()
             } else {
@@ -648,7 +615,7 @@ impl RenderOnce for FluentAlignedRow {
             .min_w_0()
             .child(btn)
             .children(focus_visual(focus.is_focused(window), window, cx));
-        if appearance { row } else { row.flex_1() }
+        row.flex_1()
     }
 }
 
@@ -699,7 +666,61 @@ pub fn text_field_with_suffix(
         .into_any_element()
 }
 
-/// Builds a masked password [`Input`] with mask toggle in its own stack frame.
+/// WinUI PasswordBox with a Header (BodyTextBlock 14/20, 8 px above the box,
+/// TextBoxTopHeaderMargin) and an optional Description under it in
+/// `TextFillColorSecondary`; `description` is `(id, text)`.
+#[inline(never)]
+pub fn password_field(
+    label: impl Into<SharedString>,
+    id: &'static str,
+    aria_label: &'static str,
+    state: &Entity<InputState>,
+    disabled: bool,
+    description: Option<(&'static str, SharedString)>,
+    cx: &App,
+) -> AnyElement {
+    let description = description.map(|(id, text)| {
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(text.clone())
+            .mt(px(-4.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(crate::theme::text_secondary(cx))
+            .child(text)
+            .into_any_element()
+    });
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(password_input(id, aria_label, state, disabled))
+        .children(description)
+        .into_any_element();
+    labeled(label, content, cx)
+}
+
+/// A control Header over custom content, as WinUI controls lay it out:
+/// BodyTextBlock (14/20) in `TextFillColorPrimary`, 8 px above the content.
+pub fn labeled(label: impl Into<SharedString>, content: AnyElement, cx: &App) -> AnyElement {
+    let label: SharedString = label.into();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .text_color(cx.theme().foreground)
+                .child(label),
+        )
+        .child(content)
+        .into_any_element()
+}
+
+/// Builds a masked password [`Input`] with its reveal button in its own stack frame.
 #[inline(never)]
 pub fn password_input(
     id: &'static str,
@@ -813,6 +834,7 @@ impl FluentInput {
         fill: Hsla,
         hover: Option<Hsla>,
         edge: Option<(Pixels, Hsla)>,
+        focused: bool,
         cx: &App,
     ) -> AnyElement {
         let mut input = Input::new(&self.state)
@@ -844,7 +866,12 @@ impl FluentInput {
             input = input.cleanable(true);
         }
         if self.password {
-            input = input.content_type(InputContentType::Password).mask_toggle();
+            input = input.content_type(InputContentType::Password);
+            // WinUI shows the RevealButton only while the box has focus and
+            // text (PasswordBox_themeresources.xaml ButtonStates: ButtonVisible).
+            if focused && !self.state.read(cx).value().is_empty() {
+                input = input.suffix(reveal_button(&self.state, self.disabled, cx));
+            }
         }
         if let Some(prefix) = self.prefix {
             input = input.prefix(prefix);
@@ -859,6 +886,67 @@ impl FluentInput {
             frame = frame.hover(move |s| s.bg(hover));
         }
         frame.child(input).into_any_element()
+    }
+}
+
+/// WinUI PasswordBox's RevealButton (PasswordRevealMode Peek): an eye glyph
+/// at the end of the box that shows the password while it is held down and
+/// hides it again on release. Like WinUI's, it is not a Tab stop.
+#[inline(never)]
+fn reveal_button(state: &Entity<InputState>, disabled: bool, cx: &App) -> AnyElement {
+    let ink = if disabled {
+        crate::theme::text_disabled(cx)
+    } else {
+        crate::theme::text_secondary(cx)
+    };
+    let hover = crate::theme::subtle_fill_secondary(cx);
+    let pressed = crate::theme::subtle_fill_tertiary(cx);
+    let show = state.clone();
+    let hide = state.clone();
+    let hide_out = state.clone();
+    let button = div()
+        .id("password-reveal")
+        .test_support()
+        .role(gpui_kit::Role::Button)
+        .aria_label(t!("kit.reveal_password"))
+        .w(px(30.))
+        .h(px(24.))
+        .rounded(px(4.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(super::navigation::glyph("fluent/eye.svg", 14., ink));
+    if disabled {
+        return button.into_any_element();
+    }
+    button
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(pressed))
+        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            show.update(cx, |input, cx| input.set_masked(false, window, cx));
+            cx.stop_propagation();
+        })
+        .on_mouse_up(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            hide.update(cx, |input, cx| input.set_masked(true, window, cx));
+        })
+        .on_mouse_up_out(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            hide_out.update(cx, |input, cx| input.set_masked(true, window, cx));
+        })
+        .into_any_element()
+}
+
+/// A revealed password hides again once its box loses focus or the window
+/// is deactivated: the release that would end the peek may never arrive
+/// (Alt+Tab, a UAC prompt, the lock screen while the button is held).
+#[inline(never)]
+fn remask_when_left(state: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    let input = state.read(cx);
+    let shown = !input.presentation().is_masked();
+    if shown && !(window.is_window_active() && input.focus_handle(cx).is_focused(window)) {
+        let state = state.clone();
+        window.defer(cx, move |window, cx| {
+            state.update(cx, |input, cx| input.set_masked(true, window, cx));
+        });
     }
 }
 
@@ -881,6 +969,9 @@ impl RenderOnce for FluentInput {
     /// except when focused or disabled, as in WinUI's CommonStates.
     #[inline(never)]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.password {
+            remask_when_left(&self.state, window, cx);
+        }
         self.build(window, cx)
     }
 }
@@ -907,7 +998,7 @@ impl FluentInput {
                 (px(1.), crate::theme::control_strong_stroke(cx))
             }
         });
-        self.input(fill, hover, edge, cx)
+        self.input(fill, hover, edge, focused, cx)
     }
 }
 

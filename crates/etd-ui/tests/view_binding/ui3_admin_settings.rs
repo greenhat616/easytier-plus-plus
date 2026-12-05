@@ -35,14 +35,16 @@ fn settings_preserves_log_navigation_and_locks_changes_after_a_permission_change
         ] {
             assert!(w.try_find(id).is_some(), "{id}");
         }
-        assert_ne!(w.find("theme-light").disabled(), Some(true));
+        assert_ne!(w.find("theme-1").disabled(), Some(true));
         assert_ne!(w.find("pro-purge-data").disabled(), Some(true));
         click_scrolled(w, "pro-settings-page", "pro-purge-data", cx);
         w.click("pro-purge-confirm-close", cx);
         click_scrolled(w, "pro-settings-page", "pro-purge-data", cx);
         w.click("pro-purge-confirm-primary", cx);
         click_scrolled(w, "pro-settings-page", "settings-uninstall-service", cx);
-        assert!(w.try_find("settings-confirm-uninstall").is_some());
+        assert!(w.try_find("settings-uninstall-dialog-primary").is_some());
+        // The confirmation is a ContentDialog now: it holds the page until answered.
+        w.click("settings-uninstall-dialog-close", cx);
     })
     .unwrap();
     let expected = etd_app::pro::vm::AdminGuard::capture(&store)
@@ -80,19 +82,19 @@ fn settings_preserves_log_navigation_and_locks_changes_after_a_permission_change
         h.push_store(store.clone(), cx);
         cx.update_window(h.window, |_, w, cx| {
             assert!(w.find(banner).visible());
-            assert!(w.try_find("settings-confirm-uninstall").is_none());
+            assert!(w.try_find("settings-uninstall-dialog-primary").is_none());
             for id in ["settings-uninstall-service", "pro-purge-data"] {
                 assert_eq!(w.find(id).disabled(), Some(true), "{id}");
             }
-            for id in ["theme-dark", "simple-language-2", "pro-simple-mode"] {
+            for id in ["theme-2", "simple-language-2", "pro-simple-mode"] {
                 assert_ne!(w.find(id).disabled(), Some(true), "{id}");
             }
-            click_scrolled(w, "pro-settings-page", "theme-light", cx);
+            click_scrolled(w, "pro-settings-page", "theme-1", cx);
             assert!(!gpui_kit::component::Theme::global(cx).is_dark());
-            click_scrolled(w, "pro-settings-page", "theme-dark", cx);
+            click_scrolled(w, "pro-settings-page", "theme-2", cx);
             assert!(gpui_kit::component::Theme::global(cx).is_dark());
             click_scrolled(w, "pro-settings-page", "settings-uninstall-service", cx);
-            assert!(w.try_find("settings-confirm-uninstall").is_none());
+            assert!(w.try_find("settings-uninstall-dialog-primary").is_none());
         })
         .unwrap();
         cx.update(|cx| h.controller.request_service_install(cx));

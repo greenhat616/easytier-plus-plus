@@ -7,11 +7,7 @@ use crate::{
     shell::MainView,
 };
 use etd_app::ui_prefs::UiMode;
-use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement as _, Styled as _,
-    component::{ActiveTheme as _, StyledExt as _},
-    div,
-};
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div};
 
 pub(super) fn title(page: SettingsPage) -> &'static str {
     match page {
@@ -24,19 +20,7 @@ pub(super) fn title(page: SettingsPage) -> &'static str {
 }
 
 pub(crate) fn group(title: &'static str, content: AnyElement, cx: &gpui_kit::App) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-                .child(title),
-        )
-        .child(content)
-        .into_any_element()
+    crate::kit::controls::settings_section(title, content, cx)
 }
 
 #[inline(never)]

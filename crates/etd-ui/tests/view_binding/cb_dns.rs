@@ -365,9 +365,9 @@ pub(super) fn capture_dns_screenshots() {
                     w,
                     "pro-settings-page",
                     if theme == "dark" {
-                        "theme-dark"
+                        "theme-2"
                     } else {
-                        "theme-light"
+                        "theme-1"
                     },
                     cx,
                 );

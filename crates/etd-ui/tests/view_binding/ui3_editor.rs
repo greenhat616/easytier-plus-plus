@@ -1350,7 +1350,7 @@ pub(super) fn capture_editor_screenshots() {
             click_scrolled(
                 window,
                 "pro-settings-page",
-                if dark { "theme-dark" } else { "theme-light" },
+                if dark { "theme-2" } else { "theme-1" },
                 cx,
             );
             assert_eq!(gpui_kit::component::Theme::global(cx).is_dark(), dark);

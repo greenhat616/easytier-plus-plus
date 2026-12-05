@@ -14,7 +14,7 @@ use crate::{
     kit::search::search_box,
     kit::ui::{
         BtnStyle, FluentInfoBar, FluentNavItem, InfoSeverity, action_button, fluent_switch,
-        list_choice_button, list_selection_surface, password_input, progress_ring, text_field,
+        list_choice_button, list_selection_surface, password_field, progress_ring, text_field,
         theme_menu,
     },
     preferences::ThemePreference,
@@ -553,12 +553,14 @@ fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
             true,
             cx,
         ))
-        .child(div().text_sm().child(t!("gallery.masked_input")))
-        .child(password_input(
+        .child(password_field(
+            t!("gallery.masked_input"),
             "gallery-password",
             t!("gallery.demo_masked_text_box"),
             &view.inputs[2],
             false,
+            Some(("gallery-password-hint", t!("gallery.reveal_hint").into())),
+            cx,
         ))
         .child(field(
             "gallery-readonly-input",
@@ -1633,6 +1635,142 @@ mod tests {
         panic!("Tab never reached {id}");
     }
 
+    /// The PasswordBox reveal button unmasks only while held down.
+    #[gpui_kit::test]
+    fn password_reveal_button_unmasks_only_while_held(cx: &mut TestAppContext) {
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Gallery::new(window, cx))
+            })
+            .unwrap()
+        });
+        let reveal = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                // Like WinUI, the button shows only with focus and text.
+                assert!(
+                    window
+                        .within("gallery-password")
+                        .try_find("password-reveal")
+                        .is_none()
+                );
+                window.click("gallery-password", cx);
+                window.render_frame(cx);
+                window
+                    .within("gallery-password")
+                    .find("password-reveal")
+                    .bounds()
+                    .center()
+            })
+            .unwrap();
+        let masked = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).inputs[2].read(cx).presentation().is_masked())
+        };
+        let mut vcx = gpui_kit::VisualTestContext::from_window(handle, cx);
+        vcx.update(|w, _| w.activate_window());
+        vcx.run_until_parked();
+        assert!(masked(&mut vcx));
+        vcx.simulate_mouse_move(reveal, None, Default::default());
+        vcx.simulate_mouse_down(reveal, gpui_kit::MouseButton::Left, Default::default());
+        assert!(!masked(&mut vcx));
+        vcx.simulate_mouse_up(reveal, gpui_kit::MouseButton::Left, Default::default());
+        assert!(masked(&mut vcx));
+        // Released outside the button, it hides the password too.
+        vcx.simulate_mouse_down(reveal, gpui_kit::MouseButton::Left, Default::default());
+        let outside = reveal + gpui_kit::point(px(0.), px(200.));
+        vcx.simulate_mouse_move(outside, gpui_kit::MouseButton::Left, Default::default());
+        vcx.simulate_mouse_up(outside, gpui_kit::MouseButton::Left, Default::default());
+        assert!(masked(&mut vcx));
+        // A peek whose release never arrives ends when the window is
+        // deactivated.
+        vcx.simulate_mouse_down(reveal, gpui_kit::MouseButton::Left, Default::default());
+        assert!(!masked(&mut vcx));
+        vcx.deactivate_window();
+        vcx.run_until_parked();
+        assert!(masked(&mut vcx));
+        vcx.simulate_mouse_up(reveal, gpui_kit::MouseButton::Left, Default::default());
+        // Emptied, the box drops the button; typing brings it back.
+        let reveal_shown = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|w, cx| {
+                w.render_frame(cx);
+                w.within("gallery-password")
+                    .try_find("password-reveal")
+                    .is_some()
+            })
+        };
+        vcx.update(|w, cx| {
+            w.click("gallery-password", cx);
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                },
+                cx,
+            );
+            w.press("backspace", cx);
+        });
+        assert!(!reveal_shown(&mut vcx));
+        vcx.update(|w, cx| w.input("x", cx));
+        assert!(reveal_shown(&mut vcx));
+    }
+
+    /// The invoke list is one Tab stop with roving focus: arrows move
+    /// between rows, Enter invokes, and Tab leaves the list from any row.
+    #[gpui_kit::test]
+    fn invoke_list_has_one_tab_stop_and_arrow_keys_move_between_rows(cx: &mut TestAppContext) {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Gallery::new(window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("gallery-nav-kit", cx);
+            window.render_frame(cx);
+            tab_to(window, "kit-list", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            tab_to(window, "nodes-invoke-0", cx);
+            for key in ["down", "down", "down"] {
+                window.press(key, cx);
+                window.render_frame(cx);
+            }
+            assert_eq!(window.find("nodes-invoke-2").focused(), Some(true));
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("nodes-invoke-1").focused(), Some(true));
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("nodes-invoke-result").label(),
+                Some(t!("sample.invoked", name = "juniper").as_str())
+            );
+            window.press("tab", cx);
+            window.render_frame(cx);
+            for ix in 0..3 {
+                let id = SharedString::from(format!("nodes-invoke-{ix}"));
+                assert_eq!(window.find(id).focused(), Some(false), "row {ix}");
+            }
+            // Shift+Tab comes back to the row last focused, not the first.
+            window.press("shift-tab", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("nodes-invoke-1").focused(), Some(true));
+            window.click("nodes-invoke-2", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("nodes-invoke-result").label(),
+                Some(t!("sample.invoked", name = "cedar").as_str())
+            );
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn shell_and_data_specimens_support_keyboard_navigation(cx: &mut TestAppContext) {
         let (handle, _) = cx.update(|cx| {
@@ -1846,9 +1984,9 @@ mod tests {
             assert_eq!(view.read(cx).clicks, 1);
             window.click("gallery-switch-0", cx);
             assert_eq!(window.find("gallery-switch-0").checked(), Some(true));
-            window.click("theme-dark", cx);
+            window.click("theme-2", cx);
             assert!(cx.theme().is_dark());
-            window.click("theme-light", cx);
+            window.click("theme-1", cx);
             assert!(!cx.theme().is_dark());
             assert!(window.find("gallery-info-actionbar-0").visible());
             window.click("gallery-info-close-0", cx);
