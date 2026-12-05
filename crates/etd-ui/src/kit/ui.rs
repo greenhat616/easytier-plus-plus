@@ -105,7 +105,25 @@ pub fn action_button(
     style: BtnStyle,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    action_button_inner(id.into(), label.into(), style, Box::new(on_click))
+    action_button_inner(id.into(), label.into(), style, None, Box::new(on_click))
+}
+
+/// [`action_button`] with a focus handle the caller owns, so the caller can
+/// move keyboard focus back to it (a NavigationView's pane toggle).
+pub(crate) fn action_button_focusable(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    style: BtnStyle,
+    focus: &FocusHandle,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    action_button_inner(
+        id.into(),
+        label.into(),
+        style,
+        Some(focus.clone()),
+        Box::new(on_click),
+    )
 }
 
 #[inline(never)]
@@ -113,12 +131,14 @@ fn action_button_inner(
     id: ElementId,
     label: SharedString,
     style: BtnStyle,
+    focus: Option<FocusHandle>,
     on_click: ClickHandler,
 ) -> AnyElement {
     FluentButton {
         id,
         label,
         style,
+        focus,
         on_click,
     }
     .into_any_element()
@@ -209,6 +229,8 @@ struct FluentButton {
     id: ElementId,
     label: SharedString,
     style: BtnStyle,
+    /// The caller's focus handle; otherwise one kept per id.
+    focus: Option<FocusHandle>,
     on_click: ClickHandler,
 }
 
@@ -217,9 +239,12 @@ struct FluentButton {
 // and it sits under every button in the app.
 impl gpui::RenderOnce for FluentButton {
     #[inline(never)]
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = self.style;
-        let focus = focus_for(&self.id, window, cx);
+        let focus = match self.focus.take() {
+            Some(focus) => focus,
+            None => focus_for(&self.id, window, cx),
+        };
         let group = SharedString::from(format!("fluent-button:{:?}", self.id));
         let focused = focus.is_focused(window);
         let btn = self.button(&focus, group.clone(), cx);
