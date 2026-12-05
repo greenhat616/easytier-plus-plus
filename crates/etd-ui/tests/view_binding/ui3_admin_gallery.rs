@@ -171,9 +171,9 @@ fn check_narrow_confirmation(w: &gpui_kit::Window, page: &str, real_fonts: bool)
             "core-review-close",
         ],
         "uninstall-confirm" => &[
-            "settings-uninstall-confirmation",
-            "settings-confirm-uninstall",
-            "settings-cancel-uninstall",
+            "settings-uninstall-dialog",
+            "settings-uninstall-dialog-primary",
+            "settings-uninstall-dialog-close",
         ],
         _ => return,
     };
@@ -374,7 +374,7 @@ fn exercise(output: Option<&Path>) {
                         w.click("pro-purge-confirm-close", cx);
                         click_scrolled(w, "pro-settings-page", "settings-uninstall-service", cx);
                         let viewport = w.find("pro-settings-page").bounds();
-                        let target = w.find("settings-confirm-uninstall").bounds();
+                        let target = w.find("settings-uninstall-dialog-primary").bounds();
                         w.scroll(
                             "pro-settings-page",
                             ScrollDelta::Pixels(point(
@@ -388,14 +388,16 @@ fn exercise(output: Option<&Path>) {
                     capture(
                         &mut app,
                         main,
-                        "settings-confirm-uninstall",
+                        "settings-uninstall-dialog-primary",
                         output,
                         "uninstall-confirm",
                         locale,
                         theme,
                     );
-                    app.update_window(main, |_, w, cx| w.click("settings-cancel-uninstall", cx))
-                        .unwrap();
+                    app.update_window(main, |_, w, cx| {
+                        w.click("settings-uninstall-dialog-close", cx)
+                    })
+                    .unwrap();
                 }
             }
             assert_eq!(installs.load(std::sync::atomic::Ordering::SeqCst), 0);

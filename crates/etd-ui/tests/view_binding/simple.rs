@@ -482,7 +482,7 @@ fn stop_others_uses_only_the_networks_in_the_confirmation(cx: &mut TestAppContex
     let _ = harness.drain_commands();
     cx.update_window(harness.window, |_, window, cx| {
         window.click("simple-stop-others", cx);
-        window.click("simple-stop-cancel", cx);
+        window.click("simple-stop-dialog-close", cx);
         window.click("simple-stop-others", cx);
     })
     .unwrap();
@@ -491,7 +491,7 @@ fn stop_others_uses_only_the_networks_in_the_confirmation(cx: &mut TestAppContex
     store.connection_generation = Some(8);
     harness.push_store(store, cx);
     cx.update_window(harness.window, |_, window, cx| {
-        window.click("simple-stop-confirm", cx)
+        window.click("simple-stop-dialog-primary", cx)
     })
     .unwrap();
     let commands = harness.drain_commands();

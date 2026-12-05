@@ -28,6 +28,7 @@ use crate::{
     i18n::t,
     kit::{
         connected::{ConnectedConfig, connected, prepare},
+        dialogs::{DialogButtons, DialogResult, content_dialog},
         feedback::{Status, status_badge},
         theme_transition::{Arrival, arrive},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, progress_ring},
@@ -570,10 +571,10 @@ fn acl_prompt(v: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
 }
 
 fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) -> AnyElement {
-    if let Some(plan) = &view.simple_form.stop_plan {
+    let plan = view.simple_form.stop_plan.clone();
+    let networks = plan.as_ref().map(|plan| {
         let store = &view.controller.model.read(cx).store;
-        let networks = plan
-            .ids()
+        plan.ids()
             .iter()
             .map(
                 |id| match store.instance(id).map(|entry| entry.display_name()) {
@@ -584,36 +585,41 @@ fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) ->
                 },
             )
             .collect::<Vec<_>>()
-            .join("\n");
-        let cancel = action_button(
-            "simple-stop-cancel",
-            t!("UI3-editor.cancel"),
-            BtnStyle::new(ButtonVariant::Default, Size::Small),
-            cx.listener(|view, _, _, cx| {
-                view.simple_form.stop_plan = None;
-                cx.notify();
-            }),
-        );
-        let confirm = action_button(
-            "simple-stop-confirm",
-            t!("UI2-lobby.stop_all"),
-            BtnStyle::new(ButtonVariant::Primary, Size::Small),
-            cx.listener(|view, _, _, cx| {
-                if let Some(plan) = view.simple_form.stop_plan.take() {
+            .join(
+                "
+",
+            )
+    });
+    let weak = cx.entity().downgrade();
+    let dialog = content_dialog(
+        "simple-stop-dialog",
+        plan.is_some(),
+        t!("UI2-lobby.stop_all"),
+        div()
+            .whitespace_normal()
+            .child(t!(
+                "UI2-lobby.stop_confirm",
+                networks = networks.unwrap_or_default()
+            ))
+            .into_any_element(),
+        DialogButtons {
+            primary: Some(t!("UI2-lobby.stop_all")),
+            secondary: None,
+            close: t!("UI3-editor.cancel"),
+            default: DialogResult::None,
+        },
+        std::rc::Rc::new(move |result, _, cx| {
+            let _ = weak.update(cx, |view, cx| {
+                if let Some(plan) = view.simple_form.stop_plan.take()
+                    && result == DialogResult::Primary
+                {
                     view.controller
                         .send_command(UserCommand::StopOtherNetworks(plan));
                 }
                 cx.notify();
-            }),
-        );
-        return FluentInfoBar::new(
-            "simple-stop-plan",
-            InfoSeverity::Warning,
-            t!("UI2-lobby.stop_confirm", networks = networks),
-        )
-        .actions([cancel, confirm])
-        .render(cx);
-    }
+            });
+        }),
+    );
     let count = vm.other_running.len();
     let stop = action_button(
         "simple-stop-others",
@@ -630,12 +636,17 @@ fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) ->
             cx.notify();
         }),
     );
-    FluentInfoBar::new(
-        "simple-other-networks",
-        InfoSeverity::Informational,
-        t!("UI2-lobby.others", count = count),
-    )
-    .actions([stop])
-    .status()
-    .render(cx)
+    div()
+        .child(
+            FluentInfoBar::new(
+                "simple-other-networks",
+                InfoSeverity::Informational,
+                t!("UI2-lobby.others", count = count),
+            )
+            .actions([stop])
+            .status()
+            .render(cx),
+        )
+        .child(dialog)
+        .into_any_element()
 }

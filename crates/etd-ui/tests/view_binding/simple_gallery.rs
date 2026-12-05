@@ -653,8 +653,8 @@ fn exercise_states(output: Option<&Path>) {
         c.store(store);
         c.page("s1-pro-networks", "simple-other-networks");
         c.click("simple-stop-others");
-        c.page("s1-stop-confirmation", "simple-stop-plan");
-        c.click("simple-stop-cancel");
+        c.page("s1-stop-confirmation", "simple-stop-dialog");
+        c.click("simple-stop-dialog-close");
         let mut cleanup = c.app.update(|cx| c.controller.model.read(cx).store.clone());
         cleanup
             .reclaim
@@ -760,11 +760,8 @@ fn exercise_states(output: Option<&Path>) {
         c.click("settings-service");
         c.page("s4-service", "settings-uninstall-service");
         c.click("settings-uninstall-service");
-        c.page(
-            "s4-uninstall-confirmation",
-            "settings-uninstall-confirmation",
-        );
-        c.click("settings-cancel-uninstall");
+        c.page("s4-uninstall-confirmation", "settings-uninstall-dialog");
+        c.click("settings-uninstall-dialog-close");
         let previous = c.app.update(|cx| c.controller.model.read(cx).store.clone());
         c.app.update(|cx| {
             c.controller.model.update(cx, |m, cx| {

@@ -3,6 +3,7 @@ use crate::{
     i18n::t,
     kit::{
         controls::settings_card,
+        dialogs::{DialogButtons, DialogResult, content_dialog},
         feedback::{Status, status_badge},
         progress::loading_state,
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
@@ -153,31 +154,32 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .disabled(disabled),
             cx.listener(|this, _, _, cx| this.controller.request_service_install(cx)),
         ));
-    } else if m.confirm_service_uninstall {
-        body = body
-            .child(
-                FluentInfoBar::new(
-                    "settings-uninstall-confirmation",
-                    InfoSeverity::Warning,
-                    t!("UI2-settings.uninstall_confirm"),
-                )
-                .render(cx),
-            )
-            .child(action_button(
-                "settings-confirm-uninstall",
-                t!("UI2-settings.uninstall_service"),
-                BtnStyle::new(ButtonVariant::Danger, Size::Medium)
-                    .full_width()
-                    .disabled(disabled),
-                cx.listener(|this, _, _, cx| this.controller.request_service_uninstall(cx)),
-            ))
-            .child(action_button(
-                "settings-cancel-uninstall",
-                t!("UI2-settings.cancel"),
-                BtnStyle::new(ButtonVariant::Default, Size::Medium).full_width(),
-                cx.listener(|this, _, _, cx| this.controller.confirm_service_removal(false, cx)),
-            ));
     } else {
+        let weak = cx.entity().downgrade();
+        body = body.child(content_dialog(
+            "settings-uninstall-dialog",
+            m.confirm_service_uninstall,
+            t!("UI2-settings.uninstall_service"),
+            div()
+                .whitespace_normal()
+                .child(t!("UI2-settings.uninstall_confirm"))
+                .into_any_element(),
+            DialogButtons {
+                primary: (!disabled).then(|| t!("UI2-settings.uninstall_service")),
+                secondary: None,
+                close: t!("UI2-settings.cancel"),
+                default: DialogResult::None,
+            },
+            std::rc::Rc::new(move |result, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if result == DialogResult::Primary {
+                        this.controller.request_service_uninstall(cx);
+                    } else {
+                        this.controller.confirm_service_removal(false, cx);
+                    }
+                });
+            }),
+        ));
         body = body.child(action_button(
             "settings-uninstall-service",
             t!("UI2-settings.uninstall_service"),
