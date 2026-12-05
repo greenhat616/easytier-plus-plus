@@ -14,7 +14,9 @@ use crate::{
         ui::{BtnStyle, action_button},
         url_input::UrlInput,
     },
+    pages::simple::room_address::{AddressForm, address_controls},
 };
+use etd_app::simple::address::RoomAddress;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _,
     Styled as _, Window,
@@ -30,6 +32,7 @@ use gpui_kit::{
 pub(super) enum Specimen {
     Index,
     Field,
+    Address,
     Secret,
     Rows,
     Url,
@@ -40,8 +43,9 @@ pub(super) enum Specimen {
     Date,
 }
 impl Specimen {
-    pub(super) const PAGES: [(Self, &'static str); 9] = [
+    pub(super) const PAGES: [(Self, &'static str); 10] = [
         (Self::Field, "edit-field"),
+        (Self::Address, "edit-address"),
         (Self::Secret, "edit-secret"),
         (Self::Rows, "edit-rows"),
         (Self::Url, "edit-url"),
@@ -55,6 +59,7 @@ impl Specimen {
         match self {
             Self::Index => t!("kit.editor_inputs"),
             Self::Field => t!("kit.field_states"),
+            Self::Address => t!("UI2-lobby.virtual_ip"),
             Self::Secret => t!("kit.network_secret"),
             Self::Rows => t!("kit.editable_rows"),
             Self::Url => t!("kit.url_composer"),
@@ -72,6 +77,7 @@ pub(super) struct Demo {
     required: Entity<InputState>,
     read_only: Entity<InputState>,
     locked: Entity<InputState>,
+    address: AddressForm,
     secret: SecretField,
     rows: Vec<Entity<InputState>>,
     url: Entity<UrlInput>,
@@ -103,6 +109,7 @@ impl Demo {
             required,
             read_only,
             locked,
+            address: AddressForm::new(window, cx),
             rows,
             secret: SecretField::default(),
             url: cx.new(|cx| {
@@ -265,6 +272,16 @@ pub(super) fn page(view: &Gallery, page: Specimen, cx: &mut Context<Gallery>) ->
                 .collect();
         }
         Specimen::Field => return fields(view, cx),
+        Specimen::Address => address_controls(
+            &demo.address,
+            &RoomAddress::default(),
+            false,
+            cx.listener(|view, index, _, cx| {
+                view.editor.address.select_mode(*index);
+                cx.notify();
+            }),
+            cx,
+        ),
         Specimen::Secret => {
             let owner = cx.weak_entity();
             demo.secret.render(
@@ -338,6 +355,48 @@ pub(super) fn capture_screenshots(
             .unwrap()
             .save(output.join(format!("gallery-{id}-{name}.png")))
             .unwrap();
+        if page == Specimen::Address {
+            cx.update_window(handle, |_, window, cx| {
+                window.click("simple-ip-mode-1", cx);
+                assert!(window.find("simple-address-validation").visible());
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-{id}-invalid-ip-{name}.png")))
+                .unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                window.click("simple-fixed-ip", cx);
+                window.input("10.126.126.5", cx);
+                assert!(window.try_find("simple-address-validation").is_none());
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-{id}-fixed-{name}.png")))
+                .unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                window.click("simple-subnet", cx);
+                window.press(
+                    if cfg!(target_os = "macos") {
+                        "cmd-a"
+                    } else {
+                        "ctrl-a"
+                    },
+                    cx,
+                );
+                window.input("10.20.0.1/24", cx);
+                assert!(window.find("simple-address-validation").visible());
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-{id}-invalid-subnet-{name}.png")))
+                .unwrap();
+        }
         if matches!(page, Specimen::Date | Specimen::Suggest) {
             cx.update_window(handle, |_, window, cx| {
                 window.press("escape", cx);
@@ -461,6 +520,33 @@ mod tests {
             },
             cx,
         );
+    }
+
+    #[gpui_kit::test]
+    fn room_address_specimen_uses_the_live_validation_fields(cx: &mut TestAppContext) {
+        let mut g = gallery(cx);
+        g.step(|_, w, cx| {
+            open("edit-address", w, cx);
+            assert_eq!(w.find("simple-subnet").value(), Some("10.126.126.0/24"));
+            assert!(w.try_find("simple-fixed-ip").is_none());
+            w.click("simple-ip-mode-1", cx);
+            assert_eq!(
+                w.find((ElementId::from("simple-fixed-ip"), "message"))
+                    .label(),
+                Some(t!("UI2-lobby.invalid_fixed_ip"))
+            );
+            w.click("simple-fixed-ip", cx);
+            w.input("10.126.126.5", cx);
+            assert!(w.try_find("simple-address-validation").is_none());
+            w.click("simple-subnet", cx);
+            select_all(w, cx);
+            w.input("8.8.8.0/24", cx);
+            assert_eq!(
+                w.find((ElementId::from("simple-subnet"), "message"))
+                    .label(),
+                Some(t!("UI2-lobby.unsupported_subnet"))
+            );
+        });
     }
 
     #[gpui_kit::test]

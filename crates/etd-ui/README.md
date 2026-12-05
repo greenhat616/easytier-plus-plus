@@ -120,11 +120,22 @@ session when connecting. Choosing the session option in onboarding saves that ch
 
 The Join tab accepts room details, an official invitation link, or an EasytierGame
 share code. The Create tab generates a room name and password. Recent rooms store
-only names. An invitation includes the password and servers, so anyone with the
-link can join. After relaunch the user supplies the password again to share a
-protected room.
+only names. An invitation includes the password, servers and supported virtual
+subnet, so anyone with the link can join. After relaunch the user supplies the
+password again to share a protected room.
 
-Joining a room sends the room name, local device name, servers and optional password.
+The collapsed Advanced section defaults to automatic IPv4 assignment with
+10.126.126.0/24. It supports a custom virtual subnet (the DHCP seed until a
+peer subnet is known) and a fixed IPv4 address, validated as the user edits.
+New simple subnets use private or shared IPv4 space with prefixes 16–30;
+the Advanced header shows the configured subnet even when collapsed.
+An invitation supplies the subnet, not the sender's
+fixed address. The room picker and connected lobby display the configured mode.
+When a current verified node sample reports the local IPv4 from another member,
+the lobby warns about the duplicate; this is not a complete conflict detector.
+
+Joining a room sends the room name, local device name, servers, address settings
+and optional password.
 For a new room the app applies the game preset and requests Running together.
 Leaving the password blank when editing keeps the existing password. Pasting an
 invitation with an explicitly empty password creates a separate room if the

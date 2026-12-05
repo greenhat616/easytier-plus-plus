@@ -6,6 +6,7 @@ pub(super) mod banner;
 mod form;
 
 pub(crate) use form::RoomForm;
+pub(crate) use form::address as room_address;
 
 use std::time::Duration;
 
@@ -143,6 +144,16 @@ pub(crate) fn render(
     if let Some(state) = vm.banner.as_ref() {
         body = body.child(banner::status(state, view, cx));
     }
+    if connected_now && let Some(ip) = vm.duplicate_ipv4 {
+        body = body.child(
+            FluentInfoBar::new(
+                "simple-ip-duplicate",
+                InfoSeverity::Warning,
+                t!("UI2-lobby.ip_duplicate", ip = ip.to_string()),
+            )
+            .render(cx),
+        );
+    }
     // A single outstanding timer updates the retry countdown only while a
     // backoff banner is actually rendered. Closing the window ends the task.
     if matches!(vm.banner, Some(SimpleBanner::Backoff { next_restart_unix_ms }) if banner::retry_seconds(next_restart_unix_ms) > 0)
@@ -276,12 +287,22 @@ pub(crate) fn render(
             form::fields(view, vm.action != SimpleAction::Connect, password_hint, cx),
         ));
     } else if connected_now {
-        content = content.child(div().flex().child(status_badge(
-            "simple-connected",
-            Status::Success,
-            t!("UI2-lobby.connected"),
-            cx,
-        )));
+        content = content.child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(status_badge(
+                    "simple-connected",
+                    Status::Success,
+                    t!("UI2-lobby.connected"),
+                    cx,
+                ))
+                .children(
+                    vm.address_mode
+                        .map(|mode| div().text_sm().child(super::address_mode_label(mode))),
+                ),
+        );
     }
     content = content.child(entrance(
         "simple-action-entrance",

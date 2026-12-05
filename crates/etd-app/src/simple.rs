@@ -1,5 +1,6 @@
 //! Simple-mode projection, network preset and interoperable room invitations.
 //! The host owns the complete configuration and its write-only secret.
+pub mod address;
 pub mod diagnose;
 pub mod public_nodes;
 pub mod room;
@@ -7,6 +8,7 @@ pub mod tray_model;
 pub mod vm;
 
 use crate::{ApplyDraft, Secret, SecretFreeSpec, SecretInput};
+use address::{AddressMode, RoomAddress};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -32,6 +34,8 @@ pub struct SimpleView {
     pub latency_first: bool,
     pub disable_p2p: bool,
     pub private_mode: bool,
+    /// Configured IPv4 settings, independent of the observed address.
+    pub address: RoomAddress,
 }
 
 impl SimpleView {
@@ -44,6 +48,7 @@ impl SimpleView {
             latency_first: spec.flags.as_ref().is_some_and(|f| f.latency_first),
             disable_p2p: spec.flags.as_ref().is_some_and(|f| f.disable_p2p),
             private_mode: spec.flags.as_ref().is_some_and(|f| f.private_mode),
+            address: RoomAddress::from_spec(spec),
         }
     }
 
@@ -56,6 +61,7 @@ impl SimpleView {
             latency_first: false,
             disable_p2p: false,
             private_mode: false,
+            address: RoomAddress::default(),
         }
     }
 
@@ -75,6 +81,7 @@ impl SimpleView {
         }
         spec.hostname.clone_from(&self.hostname);
         spec.peers.clone_from(&self.servers);
+        self.address.write_spec(&mut spec);
         spec.network_secret = None;
         etd_contract::redact_config_secrets(&mut spec);
         if spec.flags.is_some() || self.latency_first || self.disable_p2p || self.private_mode {
@@ -177,6 +184,8 @@ pub struct RoomShare {
     pub room_name: String,
     pub password: Secret,
     pub servers: Vec<String>,
+    /// Optional DHCP bootstrap subnet; absent in legacy invitations.
+    pub subnet: Option<String>,
 }
 
 impl RoomShare {
@@ -273,6 +282,14 @@ struct OfficialRoom {
     public_server: Option<String>,
     #[serde(rename = "68", alias = "peers", default, skip_serializing)]
     peers: Vec<OfficialPeer>,
+    // Upstream's API input enables DHCP implicitly when this seed is present.
+    #[serde(
+        rename = "74",
+        alias = "dhcp_ipv4_cidr",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    subnet: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -288,6 +305,7 @@ struct OfficialPeer {
 pub fn encode_share_link(share: &RoomShare) -> Result<String, ShareError> {
     validate_room_name(&share.room_name)?;
     validate_servers(&share.servers)?;
+    validate_share_subnet(share.subnet.as_deref())?;
     let payload = serde_json::to_vec(&OfficialRoom {
         room: share.room_name.clone(),
         password: share.password.expose().into(),
@@ -295,6 +313,7 @@ pub fn encode_share_link(share: &RoomShare) -> Result<String, ShareError> {
         servers: share.servers.clone(),
         public_server: None,
         peers: Vec::new(),
+        subnet: share.subnet.clone(),
     })
     .map_err(|_| ShareError::Invalid)?;
     if payload.len() > MAX_PAYLOAD {
@@ -312,8 +331,8 @@ pub fn encode_share_link(share: &RoomShare) -> Result<String, ShareError> {
 }
 
 /// Import an official HTTPS comp_cfg link, its `easytierpp://join` form, or an
-/// EasytierGame share code. Only room identity and servers are imported, never
-/// local/professional settings.
+/// EasytierGame share code. Import room identity, servers and DHCP seed, never
+/// the sender's fixed address or other local/professional settings.
 pub fn decode_share(input: &str) -> Result<RoomShare, ShareError> {
     let input = input.trim();
     if input.len() > MAX_INPUT {
@@ -326,7 +345,16 @@ pub fn decode_share(input: &str) -> Result<RoomShare, ShareError> {
     };
     validate_room_name(&share.room_name)?;
     validate_servers(&share.servers)?;
+    validate_share_subnet(share.subnet.as_deref())?;
     Ok(share)
+}
+
+fn validate_share_subnet(subnet: Option<&str>) -> Result<(), ShareError> {
+    if let Some(subnet) = subnet {
+        RoomAddress::configure(AddressMode::Automatic, "", subnet)
+            .map_err(|_| ShareError::Invalid)?;
+    }
+    Ok(())
 }
 
 fn decode_official(input: &str) -> Result<RoomShare, ShareError> {
@@ -400,6 +428,7 @@ fn decode_official(input: &str) -> Result<RoomShare, ShareError> {
         room_name: room.room,
         password: Secret::new(room.password),
         servers,
+        subnet: room.subnet,
     })
 }
 
@@ -475,6 +504,7 @@ fn decode_game(input: &str) -> Result<RoomShare, ShareError> {
         room_name: config.network_name,
         password: Secret::new(config.network_password),
         servers,
+        subnet: None,
     })
 }
 
@@ -796,6 +826,7 @@ mod tests {
             restored.network_name.clone_from(&old.network_name);
             restored.hostname.clone_from(&old.hostname);
             restored.peers.clone_from(&old.peers);
+            RoomAddress::from_spec(&old).write_spec(&mut restored);
             let original_flags = old.flags.clone().unwrap_or_default();
             if let Some(flags) = &mut restored.flags {
                 flags.latency_first = original_flags.latency_first;
@@ -854,6 +885,7 @@ mod tests {
     #[test]
     fn share_round_trip_and_wire_fields() {
         let share = RoomShare {
+            subnet: None,
             room_name: "联机 + ☃".into(),
             password: Secret::new(uuid::Uuid::new_v4().to_string()),
             servers: vec![DEFAULT_SERVER.into()],
@@ -871,6 +903,63 @@ mod tests {
         assert!(value["7"].as_str() == Some(share.password_text()));
         assert_eq!(value["8"], 1);
         assert_eq!(value["10"], serde_json::json!([DEFAULT_SERVER]));
+    }
+
+    #[test]
+    fn fixed_room_invitation_exports_subnet_but_never_the_fixed_ip() {
+        let mut view = SimpleView::new_room("room".into(), "host".into());
+        view.address =
+            RoomAddress::configure(AddressMode::Fixed, "10.20.0.5", "10.20.0.0/24").unwrap();
+        let link = room::invite_link(&view, &Secret::new("")).unwrap();
+        let compressed = URL_SAFE_NO_PAD
+            .decode(link.as_str().split_once("cfg=").unwrap().1)
+            .unwrap();
+        let value: serde_json::Value =
+            serde_json::from_reader(ZlibDecoder::new(compressed.as_slice())).unwrap();
+        assert_eq!(value["74"], "10.20.0.0/24");
+        // Upstream api_input.rs enables DHCP when field 74 is present and
+        // field 2 is absent. Do not share a device's local mode/address.
+        assert!(value.get("2").is_none() && value.get("3").is_none() && value.get("4").is_none());
+        let joined = room::RoomDraft::import(link.as_str(), &view).unwrap();
+        assert_eq!(joined.view.address.mode(), AddressMode::Automatic);
+        assert_eq!(joined.view.address.subnet(), "10.20.0.0/24");
+        let legacy = RoomShare {
+            subnet: None,
+            room_name: "old".into(),
+            password: Secret::new(""),
+            servers: vec![],
+        };
+        let legacy_link = encode_share_link(&legacy).unwrap();
+        assert_eq!(
+            room::RoomDraft::import(&legacy_link, &view)
+                .unwrap()
+                .view
+                .address,
+            RoomAddress::default()
+        );
+
+        for subnet in [
+            "10.20.0.1/24",
+            "10.20.0.0/31",
+            "0.0.0.0/0",
+            "0.0.0.0/1",
+            "8.8.8.0/24",
+            "10.20.0.0/15",
+        ] {
+            let invalid_share = RoomShare {
+                subnet: Some(subnet.into()),
+                ..legacy.clone()
+            };
+            assert_eq!(encode_share_link(&invalid_share), Err(ShareError::Invalid));
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            serde_json::to_writer(&mut encoder, &serde_json::json!({"6":"room", "74":subnet}))
+                .unwrap();
+            let invalid = format!(
+                "{SHARE_URL}?cfg={}",
+                URL_SAFE_NO_PAD.encode(encoder.finish().unwrap())
+            );
+            assert_eq!(decode_share(&invalid), Err(ShareError::Invalid));
+        }
     }
 
     #[test]
@@ -910,6 +999,7 @@ mod tests {
     #[test]
     fn the_app_scheme_carries_the_official_payload() {
         let share = RoomShare {
+            subnet: None,
             room_name: "room".into(),
             password: Secret::new(uuid::Uuid::new_v4().to_string()),
             servers: vec![DEFAULT_SERVER.into()],
@@ -962,6 +1052,7 @@ mod tests {
     #[test]
     fn invitations_validate_peer_authorities_and_supported_schemes() {
         let share = RoomShare {
+            subnet: None,
             room_name: "room".into(),
             password: Secret::new(""),
             servers: [
@@ -1037,6 +1128,7 @@ mod tests {
     #[test]
     fn invitation_room_names_are_bounded_and_safe_to_display() {
         let share = RoomShare {
+            subnet: None,
             room_name: "联机".repeat(MAX_ROOM_NAME_CHARS / 2),
             password: Secret::new(""),
             servers: Vec::new(),

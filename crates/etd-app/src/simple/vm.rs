@@ -1,6 +1,9 @@
 //! Simple-mode read model. The host snapshot is authoritative; the UI only
 //! translates these typed presentation states and sends explicit commands.
-use super::online_preset;
+use super::{
+    address::{AddressMode, RoomAddress},
+    online_preset,
+};
 use crate::{
     ConfigRejection, Failure, HostLink, InstanceCondition, InstanceEntry, LaunchFailure,
     LaunchFailureKind, OperationKind, OperationStatus, StateStore, SyncState, UserCommand,
@@ -10,7 +13,7 @@ use etd_contract::{
     Desired, HostMode, HostPhase, InstanceId, NetworkSpec, QueryKind, RequestId, Role, capability,
     v1::{ManagementAccess, Node},
 };
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// Main lobby presentation, independent of the host's transport state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +101,11 @@ pub struct SimpleVm {
     pub room_name: Option<String>,
     /// Preferred observed address, without CIDR length (IPv4 before IPv6).
     pub ip: Option<String>,
+    /// Configured mode from the desired spec, if the selected room exists.
+    pub address_mode: Option<AddressMode>,
+    /// Another member reports our observed IPv4 in the current node sample.
+    /// Absence does not prove there is no conflict.
+    pub duplicate_ipv4: Option<Ipv4Addr>,
     /// Other currently ready instances. Only these IDs are offered to Stop all.
     pub other_running: Vec<InstanceId>,
     /// False while the host or selected host form is not safe to mutate.
@@ -202,6 +210,8 @@ impl SimpleVm {
             banner,
             room_name: spec.map(|s| s.network_name.clone()),
             ip: entry.and_then(instance_ip),
+            address_mode: spec.map(|spec| RoomAddress::from_spec(spec).mode()),
+            duplicate_ipv4: None,
             other_running: store
                 .instances
                 .iter()
@@ -212,6 +222,12 @@ impl SimpleVm {
             advanced_settings: spec.map_or(0, advanced_setting_count),
             members: members_state(store, entry),
         };
+        if store.link == HostLink::Connected
+            && store.sync == SyncState::Synced
+            && store.unverified_host.is_none()
+        {
+            vm.duplicate_ipv4 = duplicate_ipv4(vm.ip.as_deref(), &vm.members);
+        }
         let connect_action = if host.is_some_and(privileged_host) {
             SimpleAction::Connect
         } else {
@@ -544,6 +560,25 @@ fn members_state(store: &StateStore, entry: Option<&InstanceEntry>) -> MembersSt
         .map_or(MembersState::Loading, MembersState::Ready)
 }
 
+fn duplicate_ipv4(ip: Option<&str>, members: &MembersState) -> Option<Ipv4Addr> {
+    let own: Ipv4Addr = ip?.parse().ok()?;
+    let MembersState::Ready(nodes) = members else {
+        return None;
+    };
+    nodes
+        .iter()
+        .any(|node| {
+            !node.is_self
+                && node
+                    .ipv4_cidr
+                    .split('/')
+                    .next()
+                    .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+                    == Some(own)
+        })
+        .then_some(own)
+}
+
 /// Valid existing choice, automatic sole instance, or a list for the UI's
 /// explicit pro-to-simple selection. Never creates or stops an instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -622,8 +657,8 @@ pub fn advanced_setting_count(spec: &NetworkSpec) -> usize {
         };
     }
     let fields = count_fields!(spec, preset;
-        ipv4, listeners, no_listener, proxy_cidrs, exit_nodes, enable_exit_node, mtu, no_tun,
-        socks5_port, port_forwards, magic_dns, public_ipv6_provider, secure_mode, dhcp_ipv4_cidr,
+        listeners, no_listener, proxy_cidrs, exit_nodes, enable_exit_node, mtu, no_tun,
+        socks5_port, port_forwards, magic_dns, public_ipv6_provider, secure_mode,
         ipv6_cidr, mapped_listeners, stun_servers, stun_servers_v6, tcp_stun_servers,
         relay_network_whitelist, proxy_networks, manual_routes, tcp_whitelist, udp_whitelist,
         managed_credentials,
