@@ -834,6 +834,7 @@ impl FluentInput {
         fill: Hsla,
         hover: Option<Hsla>,
         edge: Option<(Pixels, Hsla)>,
+        focused: bool,
         cx: &App,
     ) -> AnyElement {
         let mut input = Input::new(&self.state)
@@ -865,9 +866,12 @@ impl FluentInput {
             input = input.cleanable(true);
         }
         if self.password {
-            input = input
-                .content_type(InputContentType::Password)
-                .suffix(reveal_button(&self.state, self.disabled, cx));
+            input = input.content_type(InputContentType::Password);
+            // WinUI shows the RevealButton only while the box has focus and
+            // text (PasswordBox_themeresources.xaml ButtonStates: ButtonVisible).
+            if focused && !self.state.read(cx).value().is_empty() {
+                input = input.suffix(reveal_button(&self.state, self.disabled, cx));
+            }
         }
         if let Some(prefix) = self.prefix {
             input = input.prefix(prefix);
@@ -931,6 +935,21 @@ fn reveal_button(state: &Entity<InputState>, disabled: bool, cx: &App) -> AnyEle
         .into_any_element()
 }
 
+/// A revealed password hides again once its box loses focus or the window
+/// is deactivated: the release that would end the peek may never arrive
+/// (Alt+Tab, a UAC prompt, the lock screen while the button is held).
+#[inline(never)]
+fn remask_when_left(state: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    let input = state.read(cx);
+    let shown = !input.presentation().is_masked();
+    if shown && !(window.is_window_active() && input.focus_handle(cx).is_focused(window)) {
+        let state = state.clone();
+        window.defer(cx, move |window, cx| {
+            state.update(cx, |input, cx| input.set_masked(true, window, cx));
+        });
+    }
+}
+
 impl RenderOnce for FluentInput {
     /// WinUI TextBox (TextBox_themeresources.xaml): 4 px corners, a 1 px
     /// `ControlStrokeColorDefault` frame whose bottom edge is
@@ -950,6 +969,9 @@ impl RenderOnce for FluentInput {
     /// except when focused or disabled, as in WinUI's CommonStates.
     #[inline(never)]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.password {
+            remask_when_left(&self.state, window, cx);
+        }
         self.build(window, cx)
     }
 }
@@ -976,7 +998,7 @@ impl FluentInput {
                 (px(1.), crate::theme::control_strong_stroke(cx))
             }
         });
-        self.input(fill, hover, edge, cx)
+        self.input(fill, hover, edge, focused, cx)
     }
 }
 

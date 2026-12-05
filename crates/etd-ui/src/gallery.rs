@@ -1649,6 +1649,15 @@ mod tests {
         let reveal = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
+                // Like WinUI, the button shows only with focus and text.
+                assert!(
+                    window
+                        .within("gallery-password")
+                        .try_find("password-reveal")
+                        .is_none()
+                );
+                window.click("gallery-password", cx);
+                window.render_frame(cx);
                 window
                     .within("gallery-password")
                     .find("password-reveal")
@@ -1660,6 +1669,8 @@ mod tests {
             cx.update(|_, cx| view.read(cx).inputs[2].read(cx).presentation().is_masked())
         };
         let mut vcx = gpui_kit::VisualTestContext::from_window(handle, cx);
+        vcx.update(|w, _| w.activate_window());
+        vcx.run_until_parked();
         assert!(masked(&mut vcx));
         vcx.simulate_mouse_move(reveal, None, Default::default());
         vcx.simulate_mouse_down(reveal, gpui_kit::MouseButton::Left, Default::default());
@@ -1672,6 +1683,38 @@ mod tests {
         vcx.simulate_mouse_move(outside, gpui_kit::MouseButton::Left, Default::default());
         vcx.simulate_mouse_up(outside, gpui_kit::MouseButton::Left, Default::default());
         assert!(masked(&mut vcx));
+        // A peek whose release never arrives ends when the window is
+        // deactivated.
+        vcx.simulate_mouse_down(reveal, gpui_kit::MouseButton::Left, Default::default());
+        assert!(!masked(&mut vcx));
+        vcx.deactivate_window();
+        vcx.run_until_parked();
+        assert!(masked(&mut vcx));
+        vcx.simulate_mouse_up(reveal, gpui_kit::MouseButton::Left, Default::default());
+        // Emptied, the box drops the button; typing brings it back.
+        let reveal_shown = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|w, cx| {
+                w.render_frame(cx);
+                w.within("gallery-password")
+                    .try_find("password-reveal")
+                    .is_some()
+            })
+        };
+        vcx.update(|w, cx| {
+            w.click("gallery-password", cx);
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                },
+                cx,
+            );
+            w.press("backspace", cx);
+        });
+        assert!(!reveal_shown(&mut vcx));
+        vcx.update(|w, cx| w.input("x", cx));
+        assert!(reveal_shown(&mut vcx));
     }
 
     /// The invoke list is one Tab stop with roving focus: arrows move
