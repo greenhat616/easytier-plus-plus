@@ -621,12 +621,33 @@ fn exercise_states(output: Option<&Path>) {
         c.tray_preview("s6-disconnected-menu-preview", false);
         c.click("simple-more-header");
         c.page("s1-options", "simple-more-content");
+        c.scroll_simple_to(3, "simple-subnet");
+        c.page("s1-ip-automatic", "simple-subnet");
+        c.scroll_simple_to(3, "simple-ip-mode-1");
+        c.click("simple-ip-mode-1");
+        c.scroll_simple_to(3, "simple-address-validation");
+        c.page("s1-ip-invalid", "simple-address-validation");
+        c.scroll_simple_to(3, "simple-fixed-ip");
+        c.app
+            .update_window(c.main, |_, window, cx| {
+                window.click("simple-fixed-ip", cx);
+                window.input("10.126.126.5", cx);
+            })
+            .unwrap();
+        c.page("s1-ip-fixed", "simple-fixed-ip");
+        c.scroll_simple_to(3, "simple-more-header");
         c.click("simple-more-header");
+        c.scroll_simple_to(3, "simple-room");
         capture_room_tools(&mut c);
         capture_invite(&mut c);
         c.page("s1-connected", "simple-open-members");
         capture_members(&mut c);
         c.tray_preview("s6-connected-menu-preview", true);
+        let mut duplicate = room_store(InstanceState::ReadyFull);
+        duplicate.watched.as_mut().unwrap().nodes.as_mut().unwrap()[1].ipv4_cidr =
+            "10.126.126.3/24".into();
+        c.store(duplicate);
+        c.page("s1-ip-duplicate", "simple-ip-duplicate");
         let mut store = room_store(InstanceState::ReadyFull);
         let entry = store.instances.values_mut().next().unwrap();
         entry

@@ -1,7 +1,8 @@
 //! Simple-room creation, temporary invitations and secret-free recent names.
 use super::{
-    RoomShare, ShareError, SimpleView, decode_share, encode_share_link, generate_room_name,
-    validate_room_name,
+    RoomShare, ShareError, SimpleView,
+    address::{AddressMode, DEFAULT_SUBNET, RoomAddress},
+    decode_share, encode_share_link, generate_room_name, validate_room_name,
     vm::{can_control, is_ready, privileged_host},
 };
 use crate::{
@@ -33,13 +34,19 @@ impl RoomDraft {
     }
 
     /// Paste an official comp_cfg link or EasytierGame code. Import only
-    /// room identity and servers; keep the local name and three option flags.
+    /// room identity, servers and subnet; keep the local name and option flags.
     /// An invalid invitation leaves the caller's current form untouched.
     pub fn import(input: &str, current: &SimpleView) -> Result<Self, ShareError> {
         let share = decode_share(input)?;
         let mut view = current.clone();
         view.room_name = share.room_name;
         view.servers = share.servers;
+        view.address = RoomAddress::configure(
+            AddressMode::Automatic,
+            "",
+            share.subnet.as_deref().unwrap_or(DEFAULT_SUBNET),
+        )
+        .map_err(|_| ShareError::Invalid)?;
         Ok(Self {
             view,
             password: share.password,
@@ -121,7 +128,7 @@ impl InviteLink {
     }
 }
 
-/// Export only the room name, supplied password and servers. If the password
+/// Export only the room name, supplied password, servers and subnet. If the password
 /// is no longer in memory, the caller must ask the user for it instead of
 /// guessing from a snapshot or looking up a stored credential.
 pub fn invite_link(view: &SimpleView, password: &Secret) -> Result<InviteLink, ShareError> {
@@ -129,6 +136,7 @@ pub fn invite_link(view: &SimpleView, password: &Secret) -> Result<InviteLink, S
         room_name: view.room_name.clone(),
         password: password.clone(),
         servers: view.servers.clone(),
+        subnet: view.address.invitation_subnet(),
     })
     .map(|link| InviteLink(Secret::new(link)))
 }

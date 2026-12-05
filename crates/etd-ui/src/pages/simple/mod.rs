@@ -12,6 +12,7 @@ pub(crate) mod settings_appearance;
 pub(crate) mod settings_connection;
 pub(crate) mod settings_identity;
 pub(crate) mod settings_service;
+pub(crate) use lobby::room_address;
 
 const _: &[crate::pages::PageRenderer] = &[
     create::render,
@@ -40,6 +41,7 @@ use crate::{
 };
 use etd_app::{
     simple::{
+        address::{AddressMode, RoomAddress},
         tray_model::SimpleTrayModel,
         vm::{self, SimplePhase, SimplePick},
     },
@@ -341,12 +343,31 @@ fn picker(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         .iter()
         .map(|(id, entry)| {
             let id = id.clone();
-            let name: gpui_kit::SharedString = entry.display_name().to_owned().into();
+            let name = entry.display_name();
+            let mode = entry
+                .desired
+                .as_ref()
+                .and_then(|d| d.spec.as_ref())
+                .map(|spec| address_mode_label(RoomAddress::from_spec(spec).mode()));
+            let label = mode.map_or_else(
+                || name.to_owned(),
+                |mode| t!("UI2-lobby.room_address_mode", room = name, mode = mode),
+            );
             let weak = weak.clone();
             crate::kit::list::InvokeItem {
                 id: gpui_kit::SharedString::from(format!("simple-pick-{}", id.0)).into(),
-                label: name.clone(),
-                content: div().child(name).into_any_element(),
+                label: label.into(),
+                content: div()
+                    .flex()
+                    .flex_col()
+                    .child(name.to_owned())
+                    .children(mode.map(|mode| {
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(mode)
+                    }))
+                    .into_any_element(),
                 on_invoke: std::rc::Rc::new(move |_, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.controller.pick_instance(id.clone(), cx);
@@ -366,6 +387,14 @@ fn picker(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
             items,
         ))
         .into_any_element()
+}
+
+fn address_mode_label(mode: AddressMode) -> &'static str {
+    match mode {
+        AddressMode::Automatic => t!("UI2-lobby.ip_auto"),
+        AddressMode::Fixed => t!("UI2-lobby.ip_fixed"),
+        AddressMode::Disabled => t!("UI2-lobby.ip_disabled"),
+    }
 }
 
 pub(crate) fn tray_status(tray: &SimpleTrayModel) -> String {

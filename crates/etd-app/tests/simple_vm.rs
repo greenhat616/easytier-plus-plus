@@ -8,7 +8,9 @@ use etd_app::{
     launcher_session::HostChoice,
     reducer::{apply_connection, apply_event, apply_snapshot},
     simple::{
-        SimpleView, online_preset,
+        SimpleView,
+        address::{AddressMode, RoomAddress},
+        online_preset,
         tray_model::{COPY_IP_ID, DISCONNECT_ID, SimpleTrayModel},
         vm::{
             MembersState, SimpleAction as A, SimpleBanner as B, SimpleJoinFailure,
@@ -518,6 +520,7 @@ fn advanced_count_excludes_visible_fields_and_counts_presence() {
     form.latency_first = true;
     form.disable_p2p = true;
     form.private_mode = true;
+    form.address = RoomAddress::configure(AddressMode::Fixed, "10.20.0.5", "10.20.0.0/24").unwrap();
     (spec, _) = form.merge(&spec, None);
     assert_eq!(advanced_setting_count(&spec), 0);
     spec.mtu = 1300;
@@ -525,4 +528,50 @@ fn advanced_count_excludes_visible_fields_and_counts_presence() {
     spec.stun_servers = Some(StringList { values: Vec::new() });
     spec.flags.as_mut().unwrap().disable_upnp = true;
     assert_eq!(advanced_setting_count(&spec), 4);
+}
+
+#[test]
+fn duplicate_warning_requires_a_verified_current_member_sample() {
+    let id = selected();
+    let mut store = store_for(
+        HostMode::Service,
+        &[(1, Desired::Running, InstanceState::ReadyFull)],
+    );
+    let status = store
+        .instances
+        .get_mut(&id)
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap();
+    status.management = ManagementAccess::Available as i32;
+    status.addresses = vec!["10.20.0.5/24".into()];
+    let own = Node {
+        peer_id: 1,
+        is_self: true,
+        ipv4_cidr: "10.20.0.5/24".into(),
+        ..Default::default()
+    };
+    let other = Node {
+        peer_id: 2,
+        ipv4_cidr: "10.20.0.5/16".into(),
+        ..Default::default()
+    };
+    let mut watch = WatchedInstance::new(id);
+    watch.nodes = Some(vec![own.clone()]);
+    store.watched = Some(watch);
+    assert_eq!(vm(&store).duplicate_ipv4, None);
+    store.watched.as_mut().unwrap().nodes = Some(vec![own, other]);
+    assert_eq!(
+        vm(&store).duplicate_ipv4,
+        Some("10.20.0.5".parse().unwrap())
+    );
+    store.sync = SyncState::Stale;
+    assert_eq!(vm(&store).duplicate_ipv4, None);
+    store.sync = SyncState::Synced;
+    store.watched.as_mut().unwrap().errors.push((
+        QueryKind::Nodes,
+        Failure::Call(CallError::Unavailable("test".into())),
+    ));
+    assert_eq!(vm(&store).duplicate_ipv4, None);
 }

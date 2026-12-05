@@ -5,7 +5,11 @@ use super::{
 };
 use etd_app::{
     Secret, UserCommand,
-    simple::{RoomShare, encode_share_link},
+    simple::{
+        RoomShare,
+        address::{AddressMode, RoomAddress},
+        encode_share_link,
+    },
 };
 use etd_contract::{InstanceState, capability, v1::ManagementAccess};
 use gpui_kit::{AppContext as _, ClipboardItem, TestAppContext, test::TestWindowExt as _};
@@ -42,6 +46,95 @@ fn create_generates_a_room_and_only_joins_on_submit(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn fixed_address_form_validates_before_joining(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    harness.push_store(
+        connected_store(&[capability::INSTANCES, capability::TUN]),
+        cx,
+    );
+    harness.drain_commands();
+    cx.update_window(harness.window, |_, w, cx| {
+        assert!(w.try_find("simple-subnet").is_none());
+        w.click("simple-room", cx);
+        w.input("Test room", cx);
+        w.click("simple-more-header", cx);
+        assert_eq!(w.find("simple-subnet").value(), Some("10.126.126.0/24"));
+        assert!(w.try_find("simple-fixed-ip").is_none());
+        w.click("simple-ip-mode-1", cx);
+        w.click("simple-fixed-ip", cx);
+        w.input("10.126.126.255", cx);
+        assert!(w.find("simple-address-validation").visible());
+        w.click("simple-more-header", cx);
+        w.click("simple-primary", cx);
+        assert!(
+            !harness
+                .drain_commands()
+                .iter()
+                .any(|cmd| matches!(cmd, UserCommand::ConnectSimple { .. }))
+        );
+        assert!(w.find("simple-address-validation").visible());
+        w.click("simple-fixed-ip", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        w.input("10.126.126.5", cx);
+        assert!(w.try_find("simple-address-validation").is_none());
+        w.click("simple-more-header", cx);
+        w.click("simple-primary", cx);
+    })
+    .unwrap();
+    let expected =
+        RoomAddress::configure(AddressMode::Fixed, "10.126.126.5", "10.126.126.0/24").unwrap();
+    assert!(harness.drain_commands().iter().any(
+        |cmd| matches!(cmd, UserCommand::ConnectSimple { view, .. } if view.address == expected)
+    ));
+}
+
+#[gpui_kit::test]
+fn stopped_fixed_room_restores_its_network_and_can_switch_to_automatic(cx: &mut TestAppContext) {
+    use etd_contract::v1::network_spec::Ipv4;
+    let harness = harness(cx);
+    let id = etd_app::new_instance_id();
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let mut room = make_entry(
+        id.as_str(),
+        "Existing",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    let spec = room.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.ipv4 = Some(Ipv4::Ipv4Cidr("10.20.0.5/25".into()));
+    store.instances.insert(id.clone(), room);
+    cx.update(|cx| {
+        harness.controller.model.update(cx, |m, cx| {
+            m.simple_instance = Some(id.clone());
+            cx.notify();
+        })
+    });
+    harness.push_store(store, cx);
+    harness.drain_commands();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("simple-more-header", cx);
+        assert_eq!(w.find("simple-fixed-ip").value(), Some("10.20.0.5"));
+        assert_eq!(w.find("simple-subnet").value(), Some("10.20.0.0/25"));
+        w.click("simple-ip-mode-0", cx);
+        assert!(w.try_find("simple-fixed-ip").is_none());
+        assert_eq!(w.find("simple-subnet").value(), Some("10.20.0.0/25"));
+        w.click("simple-more-header", cx);
+        w.click("simple-primary", cx);
+    })
+    .unwrap();
+    let expected = RoomAddress::configure(AddressMode::Automatic, "", "10.20.0.0/25").unwrap();
+    assert!(harness.drain_commands().iter().any(|cmd| matches!(cmd, UserCommand::ConnectSimple { instance, view, .. } if instance == &id && view.address == expected)));
+}
+
+#[gpui_kit::test]
 fn paste_preserves_the_form_on_error_and_imports_an_explicit_empty_password(
     cx: &mut TestAppContext,
 ) {
@@ -60,6 +153,7 @@ fn paste_preserves_the_form_on_error_and_imports_an_explicit_empty_password(
     );
     harness.push_store(store, cx);
     let new_room = RoomShare {
+        subnet: Some("10.20.0.0/24".into()),
         room_name: "Board game".into(),
         servers: vec!["tcp://friends.example:11010".into()],
         password: Secret::new(String::new()),
@@ -77,6 +171,14 @@ fn paste_preserves_the_form_on_error_and_imports_an_explicit_empty_password(
             w.find("simple-room").value(),
             Some(new_room.room_name.as_str())
         );
+        assert_eq!(
+            w.find("simple-subnet-summary").label(),
+            Some("10.20.0.0/24")
+        );
+        w.click("simple-more-header", cx);
+        assert_eq!(w.find("simple-subnet").value(), Some("10.20.0.0/24"));
+        assert!(w.try_find("simple-fixed-ip").is_none());
+        w.click("simple-more-header", cx);
         assert!(w.try_find("simple-import-error").is_none());
         w.click("simple-primary", cx);
     })
@@ -84,7 +186,8 @@ fn paste_preserves_the_form_on_error_and_imports_an_explicit_empty_password(
     assert!(harness.drain_commands().iter().any(|cmd| matches!(cmd,
         UserCommand::ConnectSimple { instance, view, password: Some(p), .. }
         if instance != &old && view.room_name == new_room.room_name
-            && view.servers == new_room.servers && p == &new_room.password)));
+            && view.servers == new_room.servers && p == &new_room.password
+            && view.address.mode() == AddressMode::Automatic && view.address.subnet() == "10.20.0.0/24")));
 }
 
 #[gpui_kit::test]
@@ -94,6 +197,7 @@ fn a_matching_protected_room_distinguishes_a_blank_edit_from_an_open_invitation(
     let harness = harness(cx);
     let id = etd_app::new_instance_id();
     let share = RoomShare {
+        subnet: None,
         room_name: "Board game".into(),
         servers: vec!["tcp://friends.example:11010".into()],
         password: Secret::new(""),

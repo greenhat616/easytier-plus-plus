@@ -1,10 +1,13 @@
 //! The simple room form stays in the window. Only the separate one-shot
 //! password goes to the command, never into a model, spec or preference.
+#[path = "form/address.rs"]
+pub(crate) mod address;
+
 use std::rc::Rc;
 
 use etd_app::{
     Secret,
-    simple::{ShareError, SimpleView, room::RoomDraft},
+    simple::{ShareError, SimpleView, address::RoomAddress, room::RoomDraft},
 };
 use etd_contract::InstanceId;
 use gpui_kit::{
@@ -30,6 +33,7 @@ pub(crate) struct RoomForm {
     pub(crate) room: Entity<InputState>,
     pub(crate) password: Entity<InputState>,
     pub(crate) hostname: Entity<InputState>,
+    address: address::AddressForm,
     /// Server URIs in the host's representation; entries come from a host
     /// snapshot, an invitation, the public directory or the server dialog.
     pub(crate) servers: Vec<String>,
@@ -110,6 +114,7 @@ impl RoomForm {
             room: field("", false, window, cx),
             password,
             hostname: field(&defaults.hostname, false, window, cx),
+            address: address::AddressForm::new(window, cx),
             servers: defaults.servers.clone(),
             server_dialog: None,
             server_menu: None,
@@ -237,6 +242,9 @@ impl RoomForm {
         if switched || self.private_mode == self.baseline.private_mode {
             self.private_mode = next.private_mode;
         }
+        if switched || self.address.matches(&self.baseline.address, cx) {
+            self.address.load(&next.address, window, cx);
+        }
         self.baseline = next.clone();
     }
 
@@ -252,6 +260,13 @@ impl RoomForm {
                 value.trim().to_owned()
             }
         };
+        let address = match self.address.value(&self.baseline.address, cx) {
+            Ok(address) => address,
+            Err(_) => {
+                self.expanded = true;
+                return None;
+            }
+        };
         let fields = SimpleView {
             room_name: visible_name(&room_name, &self.baseline.room_name),
             hostname: visible_name(&hostname, &self.baseline.hostname),
@@ -259,6 +274,7 @@ impl RoomForm {
             latency_first: self.latency_first,
             disable_p2p: self.disable_p2p,
             private_mode: self.private_mode,
+            address,
         };
         Some(fields)
     }
@@ -312,6 +328,7 @@ impl RoomForm {
         self.latency_first = fields.latency_first;
         self.disable_p2p = fields.disable_p2p;
         self.private_mode = fields.private_mode;
+        self.address.load(&fields.address, window, cx);
         self.baseline = fields.clone();
         self.error = None;
         self.user_draft = true;
@@ -323,7 +340,7 @@ impl RoomForm {
             return;
         }
         if creating {
-            let Some(current) = self.current_view(cx) else {
+            let Some(mut current) = self.current_view(cx) else {
                 return;
             };
             let blank = if self.password.read(cx).value().is_empty() {
@@ -332,6 +349,7 @@ impl RoomForm {
                 BlankPassword::Reenter
             };
             self.join_fields = Some((current.clone(), blank));
+            current.address = RoomAddress::default();
             self.load_draft(&RoomDraft::generate(&current), window, cx);
         } else if let Some((fields, explicit)) = self.join_fields.take() {
             self.load_fields(&fields, window, cx);
@@ -363,7 +381,8 @@ impl RoomForm {
     }
 
     /// Fills the join form from a share link or code (pasted, or handed over
-    /// by a second launch). Only the room and servers change.
+    /// by a second launch). Room, servers and subnet change; the sender's
+    /// device address is never copied.
     pub(crate) fn import_invitation(&mut self, text: &str, window: &mut Window, cx: &mut App) {
         // An invitation replaces the room and servers, so malformed old
         // server text must not prevent importing a usable invitation.
@@ -395,6 +414,10 @@ impl RoomForm {
         self.user_draft = true;
         self.blank_password = BlankPassword::Keep;
         self.recent_index = Some(index);
+        if self.baseline.room_name != name {
+            self.baseline.address = RoomAddress::default();
+            self.address.load(&self.baseline.address, window, cx);
+        }
         self.baseline.room_name = name.to_owned();
         self.error = None;
     }
@@ -569,14 +592,17 @@ fn options(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyEl
         "simple-more",
         None,
         t!("UI2-lobby.more"),
-        None,
-        None,
+        Some(address::mode_label(&form.address)),
+        address::summary(form, cx),
         form.expanded,
         Rc::new(cx.listener(|view, _, _, cx| {
             view.simple_form.expanded = !view.simple_form.expanded;
             cx.notify();
         })),
-        options.into_iter().collect(),
+        options
+            .into_iter()
+            .chain([address::render(form, disabled, cx)])
+            .collect(),
         cx,
     )
 }

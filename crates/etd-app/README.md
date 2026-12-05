@@ -231,15 +231,25 @@ both network and display names, but other edits preserve a custom display name.
 values are temporary,
 not part of the preferences or profile schemas. The official `comp_cfg` codec
 uses zlib and unpadded Base64URL of field-number JSON; the EasytierGame decoder
-uses standard Base64 of URI-encoded JSON. Both import only room, password and
-server fields, and reject oversized payloads, unsupported endpoints, userinfo,
-and room names longer than 256 Unicode characters or containing control or bidi
-formatting characters.
+uses standard Base64 of URI-encoded JSON. Both import room, password and
+server fields; official links may also carry the DHCP bootstrap subnet (field 74).
+Neither imports the sender's fixed address. Both reject oversized payloads,
+unsupported endpoints, userinfo, and room names longer than 256 Unicode
+characters or containing control or bidi formatting characters.
+
+`simple::address` validates a private or shared IPv4 network with prefix
+16–30, and, for fixed mode, a host address inside it (excluding the network
+and broadcast addresses). The same bound applies to imported invitation
+subnets, not to unedited professional values.
+Automatic mode maps to DHCP with an optional bootstrap subnet; fixed mode
+maps to the address and prefix and clears the DHCP-only field. Unedited
+professional address values round-trip without changing presence.
 
 `simple::room` generates independent 64-bit grouped room names and UUID-v4
 passwords (122 random bits), preserving server and option choices. Its import
-updates only room identity and servers, keeping the local hostname and
-options. `InviteLink` masks the
+updates room identity, servers and automatic address settings, keeping the local
+hostname and options. Older invitations without a subnet use the default
+10.126.126.0/24. `InviteLink` masks the
 entire URL in Debug and cannot be serialized. An invitation needs an explicit
 in-memory password; a snapshot or preference cannot recover it. After a
 successful join, `remember_connected_room` copies only the name of the selected
