@@ -501,15 +501,11 @@ pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainVie
             disabled,
             cx,
         ),
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_sm().child(t!("UI2-lobby.servers")))
-            .child(crate::pages::simple::server_list::render(
-                form, disabled, cx,
-            ))
-            .into_any_element(),
+        crate::kit::ui::labeled(
+            t!("UI2-lobby.servers"),
+            crate::pages::simple::server_list::render(form, disabled, cx),
+            cx,
+        ),
     ];
     settings_expander(
         "simple-identity",

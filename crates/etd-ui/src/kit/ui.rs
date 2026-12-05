@@ -680,6 +680,31 @@ pub fn password_field(
     description: Option<(&'static str, SharedString)>,
     cx: &App,
 ) -> AnyElement {
+    let description = description.map(|(id, text)| {
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(text.clone())
+            .mt(px(-4.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(crate::theme::text_secondary(cx))
+            .child(text)
+            .into_any_element()
+    });
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(password_input(id, aria_label, state, disabled))
+        .children(description)
+        .into_any_element();
+    labeled(label, content, cx)
+}
+
+/// A control Header over custom content, as WinUI controls lay it out:
+/// BodyTextBlock (14/20) in `TextFillColorPrimary`, 8 px above the content.
+pub fn labeled(label: impl Into<SharedString>, content: AnyElement, cx: &App) -> AnyElement {
     let label: SharedString = label.into();
     div()
         .flex()
@@ -692,18 +717,7 @@ pub fn password_field(
                 .text_color(cx.theme().foreground)
                 .child(label),
         )
-        .child(password_input(id, aria_label, state, disabled))
-        .children(description.map(|(id, text)| {
-            div()
-                .id(id)
-                .test_support()
-                .aria_label(text.clone())
-                .mt(px(-4.))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(crate::theme::text_secondary(cx))
-                .child(text)
-        }))
+        .child(content)
         .into_any_element()
 }
 
