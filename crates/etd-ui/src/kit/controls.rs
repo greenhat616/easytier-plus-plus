@@ -94,6 +94,35 @@ fn settings_header(
         )
 }
 
+/// The heading over a group of settings cards, as on WinUI Gallery's and
+/// the Windows Settings app's settings pages: BodyStrongTextBlockStyle
+/// (14/20 SemiBold) in `TextFillColorPrimary`, 6 px above its cards.
+pub fn settings_section(
+    title: impl Into<SharedString>,
+    content: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let title: SharedString = title.into();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .id(SharedString::from(format!("settings-section-{title}")))
+                .role(Role::Heading)
+                .aria_label(title.clone())
+                .px(px(1.))
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(cx.theme().foreground)
+                .child(title),
+        )
+        .child(content)
+        .into_any_element()
+}
+
 /// Community Toolkit SettingsCard: MinHeight 68, padding 16, corner 4,
 /// `CardBackgroundFillColorDefault` with `CardStrokeColorDefault`. A clickable
 /// card turns `ControlFillColorSecondary` on hover and `ControlFillColorTertiary`

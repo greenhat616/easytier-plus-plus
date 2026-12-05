@@ -8,12 +8,9 @@ use etd_app::{
 };
 use etd_contract::InstanceId;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::{
-        ActiveTheme as _,
-        input::{InputEvent, InputState},
-    },
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
+    Styled as _, Window,
+    component::input::{InputEvent, InputState},
     div,
 };
 
@@ -22,7 +19,7 @@ use crate::{
     kit::{
         controls::settings_expander,
         theme_transition::{Arrival, arrive},
-        ui::{password_input, settings_switch, text_field},
+        ui::{password_field, settings_switch, text_field},
     },
     shell::MainView,
 };
@@ -444,28 +441,15 @@ pub(super) fn fields(
             disabled,
             cx,
         ))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_sm().child(t!("UI2-lobby.password")))
-                .child(password_input(
-                    "simple-password",
-                    t!("UI2-lobby.password"),
-                    &form.password,
-                    disabled,
-                ))
-                .children(password_hint.map(|hint| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .id("simple-password-hint")
-                        .test_support()
-                        .aria_label(hint)
-                        .child(hint)
-                })),
-        )
+        .child(password_field(
+            t!("UI2-lobby.password"),
+            "simple-password",
+            t!("UI2-lobby.password"),
+            &form.password,
+            disabled,
+            password_hint.map(|hint| ("simple-password-hint", hint.into())),
+            cx,
+        ))
         .into_any_element();
     let inputs = if form.tab_changed.is_some() {
         arrive(

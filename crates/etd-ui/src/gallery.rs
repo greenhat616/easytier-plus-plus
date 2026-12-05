@@ -14,7 +14,7 @@ use crate::{
     kit::search::search_box,
     kit::ui::{
         BtnStyle, FluentInfoBar, FluentNavItem, InfoSeverity, action_button, fluent_switch,
-        list_choice_button, list_selection_surface, password_input, progress_ring, text_field,
+        list_choice_button, list_selection_surface, password_field, progress_ring, text_field,
         theme_menu,
     },
     preferences::ThemePreference,
@@ -553,12 +553,14 @@ fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
             true,
             cx,
         ))
-        .child(div().text_sm().child(t!("gallery.masked_input")))
-        .child(password_input(
+        .child(password_field(
+            t!("gallery.masked_input"),
             "gallery-password",
             t!("gallery.demo_masked_text_box"),
             &view.inputs[2],
             false,
+            Some(("gallery-password-hint", t!("gallery.reveal_hint").into())),
+            cx,
         ))
         .child(field(
             "gallery-readonly-input",

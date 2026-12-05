@@ -24,8 +24,8 @@ use crate::kit::{
     controls::{
         Segment, combo_box, combo_box_disabled, dropdown_button, fluent_checkbox,
         fluent_radio_group, fluent_slider, flyout, flyout_item, number_box, segmented_control,
-        segmented_header, settings_card, settings_expander, settings_expander_item, split_button,
-        toggle_button,
+        segmented_header, settings_card, settings_expander, settings_expander_item,
+        settings_section, split_button, toggle_button,
     },
     dialogs::{DialogButtons, DialogResult, content_dialog, flyout_panel, teaching_tip},
     feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
@@ -220,19 +220,6 @@ fn split_colors() -> [&'static str; 3] {
 
 /// BodyStrongTextBlockStyle (14/20 SemiBold) group header, spaced as WinUI
 /// Gallery's settings page (margin 1,30,0,6); cards are 4 px apart.
-fn group_header(text: &'static str, cx: &App) -> AnyElement {
-    div()
-        .mt(px(30.))
-        .mb(px(6.))
-        .ml(px(1.))
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .font_semibold()
-        .text_color(cx.theme().foreground)
-        .child(text)
-        .into_any_element()
-}
-
 fn popup_toggle(
     popup: Popup,
     cx: &mut Context<Gallery>,
@@ -434,39 +421,45 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
             .max_w(px(1000.))
             .flex()
             .flex_col()
-            .child(group_header(t!("sample.appearance_behavior"), cx))
-            .child(cards(vec![
-                settings_card(
-                    "settings-app-theme-card",
-                    Some("fluent/color.svg"),
-                    t!("sample.app_theme"),
-                    Some(t!("sample.theme_hint")),
-                    Some(app_theme),
-                    None,
-                    cx,
-                ),
-                settings_card(
-                    "settings-nav-style-card",
-                    Some("fluent/panel-left.svg"),
-                    t!("sample.navigation_style"),
-                    None,
-                    Some(nav_style),
-                    None,
-                    cx,
-                ),
-                sound,
-                settings_card(
-                    "settings-manage",
-                    Some("fluent/grid.svg"),
-                    t!("sample.manage_samples"),
-                    Some(t!("sample.clear_samples_hint")),
-                    Some(manage),
-                    None,
-                    cx,
-                ),
-            ]))
-            .child(group_header(t!("sample.about"), cx))
-            .child(cards(vec![about, open_basic]))
+            .child(div().mt(px(30.)).child(settings_section(
+                t!("sample.appearance_behavior"),
+                cards(vec![
+                    settings_card(
+                        "settings-app-theme-card",
+                        Some("fluent/color.svg"),
+                        t!("sample.app_theme"),
+                        Some(t!("sample.theme_hint")),
+                        Some(app_theme),
+                        None,
+                        cx,
+                    ),
+                    settings_card(
+                        "settings-nav-style-card",
+                        Some("fluent/panel-left.svg"),
+                        t!("sample.navigation_style"),
+                        None,
+                        Some(nav_style),
+                        None,
+                        cx,
+                    ),
+                    sound,
+                    settings_card(
+                        "settings-manage",
+                        Some("fluent/grid.svg"),
+                        t!("sample.manage_samples"),
+                        Some(t!("sample.clear_samples_hint")),
+                        Some(manage),
+                        None,
+                        cx,
+                    ),
+                ]),
+                cx,
+            )))
+            .child(div().mt(px(30.)).child(settings_section(
+                t!("sample.about"),
+                cards(vec![about, open_basic]),
+                cx,
+            )))
             .into_any_element(),
     ]
 }
@@ -1437,8 +1430,45 @@ pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<
         cx,
     );
 
+    let noop: crate::kit::menus::MenuHandler = Rc::new(|_, _, _| {});
+    let header = crate::kit::layout::page_header(
+        "gallery-page-header",
+        Some(("gallery-page-back".into(), Rc::new(|_, _, _| {}))),
+        t!("gallery.settings"),
+        Some(crate::kit::menus::command_bar(
+            "gallery-page-commands",
+            vec![
+                crate::kit::menus::BarCommand::Button {
+                    id: "gallery-page-check".into(),
+                    label: t!("UI2-diag.open").into(),
+                    icon: "fluent/network-check.svg",
+                    toggled: None,
+                    disabled: false,
+                    on_click: noop.clone(),
+                },
+                crate::kit::menus::BarCommand::Button {
+                    id: "gallery-page-settings".into(),
+                    label: t!("UI2-settings.settings").into(),
+                    icon: "fluent/settings.svg",
+                    toggled: None,
+                    disabled: false,
+                    on_click: noop,
+                },
+            ],
+            None,
+            false,
+            cx,
+        )),
+        cx,
+    );
+
     vec![
         section(t!("sample.navigationview"), [nav], cx),
+        section(
+            t!("sample.page_header"),
+            [div().w(px(400.)).child(header).into_any_element()],
+            cx,
+        ),
         section(
             t!("sample.breadcrumbbar"),
             [crumbs, div().flex().child(reset_crumbs).into_any_element()],

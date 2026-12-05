@@ -395,3 +395,60 @@ pub fn card(id: impl Into<ElementId>, cx: &App) -> ObservedElement<Stateful<Div>
         .border_color(theme::card_stroke(cx))
         .bg(theme::card_fill(cx))
 }
+
+/// The header of a page in a window without a NavigationView: an optional
+/// back button (NavigationBackButton: an icon-only subtle button with the
+/// arrow glyph, named "Back"), the title in SubtitleTextBlockStyle (20/28
+/// SemiBold), and trailing `commands`, usually a compact
+/// [`crate::kit::menus::command_bar`]. A `CardStrokeColorDefault` line
+/// separates it from the page.
+#[inline(never)]
+pub fn page_header(
+    id: impl Into<ElementId>,
+    back: Option<(SharedString, Handler)>,
+    title: impl Into<SharedString>,
+    commands: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    let title: SharedString = title.into();
+    let back = back.map(|(id, on_back)| {
+        crate::kit::ui::action_button(
+            id,
+            crate::i18n::t!("UI1-ui.back"),
+            crate::kit::ui::BtnStyle::new(
+                gpui_kit::component::button::ButtonVariant::Ghost,
+                Size::Medium,
+            )
+            .icon("fluent/arrow-left.svg")
+            .icon_only(),
+            move |event, window, cx| on_back(event, window, cx),
+        )
+    });
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Group)
+        .aria_label(title.clone())
+        .w_full()
+        .min_h(px(48.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .px(px(12.))
+        .border_b_1()
+        .border_color(theme::card_stroke(cx))
+        .children(back)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .px(px(4.))
+                .text_size(px(20.))
+                .line_height(px(28.))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .children(commands.map(|c| div().flex_shrink_0().child(c)))
+        .into_any_element()
+}

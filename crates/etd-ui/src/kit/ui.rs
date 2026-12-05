@@ -699,7 +699,47 @@ pub fn text_field_with_suffix(
         .into_any_element()
 }
 
-/// Builds a masked password [`Input`] with mask toggle in its own stack frame.
+/// WinUI PasswordBox with a Header (BodyTextBlock 14/20, 8 px above the box,
+/// TextBoxTopHeaderMargin) and an optional Description under it in
+/// `TextFillColorSecondary`; `description` is `(id, text)`.
+#[inline(never)]
+pub fn password_field(
+    label: impl Into<SharedString>,
+    id: &'static str,
+    aria_label: &'static str,
+    state: &Entity<InputState>,
+    disabled: bool,
+    description: Option<(&'static str, SharedString)>,
+    cx: &App,
+) -> AnyElement {
+    let label: SharedString = label.into();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .text_color(cx.theme().foreground)
+                .child(label),
+        )
+        .child(password_input(id, aria_label, state, disabled))
+        .children(description.map(|(id, text)| {
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(text.clone())
+                .mt(px(-4.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(crate::theme::text_secondary(cx))
+                .child(text)
+        }))
+        .into_any_element()
+}
+
+/// Builds a masked password [`Input`] with its reveal button in its own stack frame.
 #[inline(never)]
 pub fn password_input(
     id: &'static str,

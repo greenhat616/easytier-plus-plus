@@ -29,7 +29,8 @@ const _: &[crate::pages::PageRenderer] = &[
 use crate::{
     i18n::t,
     kit::{
-        layout::{ScrollSize, scroll_handle, scroll_viewer_area},
+        layout::{ScrollSize, page_header, scroll_handle, scroll_viewer_area},
+        menus::{BarCommand, command_bar},
         page_transition::{PageTransition, page_frame},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -47,7 +48,7 @@ use etd_app::{
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
+    component::{ActiveTheme as _, Size, button::ButtonVariant},
     div,
 };
 
@@ -208,87 +209,86 @@ fn render_page(
         LOBBY | PICK | DIAGNOSE | DIAGNOSE_CLEANUP | PUBLIC_NODES
     ) || settings_route(page).is_some()
     {
-        let mut header = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_4()
-            .py_2()
-            .border_b_1()
-            .border_color(crate::theme::card_stroke(cx));
-        if page == PUBLIC_NODES {
-            header = header
-                .child(action_button(
-                    "public-nodes-back",
-                    t!("UI1-ui.back"),
-                    BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/arrow-left.svg"),
-                    cx.listener(|this, _, _, cx| servers::close(this, cx)),
-                ))
-                .child(div().font_semibold().child(t!("UI2-nodes.title")));
+        let header = if page == PUBLIC_NODES {
+            page_header(
+                "simple-page-header",
+                back("public-nodes-back", servers::close, cx),
+                t!("UI2-nodes.title"),
+                None,
+                cx,
+            )
         } else if matches!(page, DIAGNOSE | DIAGNOSE_CLEANUP) {
-            header = header
-                .child(action_button(
+            page_header(
+                "simple-page-header",
+                back(
                     "diagnose-back",
-                    t!("UI1-ui.back"),
-                    BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/arrow-left.svg"),
-                    cx.listener(move |this, _, _, cx| {
-                        diagnose::back(this, page == DIAGNOSE_CLEANUP, cx)
-                    }),
-                ))
-                .child(div().font_semibold().child(if page == DIAGNOSE {
+                    move |this, cx| diagnose::back(this, page == DIAGNOSE_CLEANUP, cx),
+                    cx,
+                ),
+                if page == DIAGNOSE {
                     t!("UI2-diag.title")
                 } else {
                     t!("UI2-settings.cleanup")
-                }));
+                },
+                None,
+                cx,
+            )
         } else if let Some(settings_page) = settings_route(page) {
-            header = header
-                .child(action_button(
+            page_header(
+                "simple-page-header",
+                back(
                     "simple-settings-back",
-                    t!("UI1-ui.back"),
-                    BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/arrow-left.svg"),
-                    cx.listener(move |this, _, _, cx| {
+                    move |this, cx| {
                         if settings_page == SettingsPage::Root {
                             this.controller.simple_settings(false, cx);
                         } else {
                             this.controller.settings_page(SettingsPage::Root, cx);
                         }
-                    }),
-                ))
-                .child(div().font_semibold().child(settings::title(settings_page)));
+                    },
+                    cx,
+                ),
+                settings::title(settings_page),
+                None,
+                cx,
+            )
         } else {
-            header = header
-                .child(
-                    div()
-                        .text_xl()
-                        .font_semibold()
-                        .child(t!("UI1-ui.lobby_title")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .flex_shrink_0()
-                        .children((page == LOBBY).then(|| {
-                            action_button(
-                                "simple-diagnose",
-                                t!("UI2-diag.open"),
-                                BtnStyle::new(ButtonVariant::Ghost, Size::Small),
-                                cx.listener(|this, _, _, cx| diagnose::run_now(this, cx)),
-                            )
-                        }))
-                        .child(action_button(
-                            "simple-settings",
-                            t!("UI2-settings.settings"),
-                            BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
-                                .icon("fluent/settings.svg")
-                                .icon_only(),
-                            cx.listener(|this, _, _, cx| this.controller.simple_settings(true, cx)),
-                        )),
-                );
-        }
+            let mut commands = Vec::new();
+            if page == LOBBY {
+                commands.push(BarCommand::Button {
+                    id: "simple-diagnose".into(),
+                    label: t!("UI2-diag.open").into(),
+                    icon: "fluent/network-check.svg",
+                    toggled: None,
+                    disabled: false,
+                    on_click: std::rc::Rc::new(cx.listener(
+                        |this, _: &gpui_kit::ClickEvent, _, cx| diagnose::run_now(this, cx),
+                    )),
+                });
+            }
+            commands.push(BarCommand::Button {
+                id: "simple-settings".into(),
+                label: t!("UI2-settings.settings").into(),
+                icon: "fluent/settings.svg",
+                toggled: None,
+                disabled: false,
+                on_click: std::rc::Rc::new(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
+                    this.controller.simple_settings(true, cx)
+                })),
+            });
+            page_header(
+                "simple-page-header",
+                None,
+                t!("UI1-ui.lobby_title"),
+                Some(command_bar(
+                    "simple-header-commands",
+                    commands,
+                    None,
+                    false,
+                    cx,
+                )),
+                cx,
+            )
+        };
         outer = outer.child(header);
     }
     if view.controller.model.read(cx).keep_window_notice {
@@ -319,6 +319,16 @@ fn render_page(
                 .bg(crate::theme::content_layer_fill(cx)),
         )
         .into_any_element()
+}
+
+/// A page header's back button.
+fn back(
+    id: &'static str,
+    on_back: impl Fn(&mut MainView, &mut Context<MainView>) + 'static,
+    cx: &mut Context<MainView>,
+) -> Option<(gpui_kit::SharedString, crate::kit::controls::Handler)> {
+    let listener = cx.listener(move |this, _: &gpui_kit::ClickEvent, _, cx| on_back(this, cx));
+    Some((id.into(), std::rc::Rc::new(listener)))
 }
 
 #[inline(never)]
