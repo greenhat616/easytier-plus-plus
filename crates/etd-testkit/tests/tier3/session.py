@@ -218,11 +218,13 @@ class Session:
                 if p.info["exe"] and Path(p.info["exe"]).name.lower() == "easytier-core.exe"]
 
 
-def machine_delta(before, after, adapter_indices):
+def machine_delta(before, after, adapter_indices, *, fixture_tunnel=False):
     delta = before.delta(after) - managed_service_changes(before, after)
     delta -= runner_noise(before, after) | tun_created(before, after)
     delta -= adapter_defaults(before, after, adapter_indices)
-    delta -= system_policy_changes(before, after, "uninstalled")
+    # The foreign fixture's IPv6 tunnel changes MpsSvc Quarantine on its
+    # own (ruling msg#1502); the tunnel-free jobs judge that group.
+    delta -= system_policy_changes(before, after, "uninstalled", fixture_tunnel=fixture_tunnel)
     # The shared drivers are re-ensured by every host and never deleted.
     for name in SHARED_DRIVERS:
         key = ("service", name)
@@ -347,7 +349,8 @@ def recovery(*, configuration=None, verify_configuration=None, replacement=None,
         after = session.inventory()
         if verify_configuration is not None:
             assert_foreign(before, after, foreign_keys)
-        delta = machine_delta(before, after, session.adapter_indices)
+        delta = machine_delta(before, after, session.adapter_indices,
+                              fixture_tunnel=verify_configuration is not None)
         assert not delta, f"session start to purge differences: {sorted(delta)}"
 
 
