@@ -12,6 +12,10 @@ on:
         description: "Comma-separated WinUI Gallery page names, e.g. TextBox,NumberBox,ComboBox,AutoSuggestBox"
         required: true
         default: "TextBox,NumberBox,ComboBox,AutoSuggestBox"
+      pane_burst:
+        description: "Also capture the gallery's own NavigationView pane toggle as timed frame bursts (light theme)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -202,6 +206,88 @@ jobs:
           }
           Get-Process WinUIGallery -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-ChildItem $out
+
+      - name: Capture pane toggle bursts
+        if: ${{ inputs.pane_burst }}
+        shell: pwsh
+        # The gallery's shell is a NavigationView in Auto mode. Each burst
+        # sizes the window into one display mode, presses PaneToggleButton
+        # and grabs the pane area as fast as the screen copy allows, naming
+        # each frame by its milliseconds after the press. Frame times are
+        # uneven (a copy takes tens of ms); they are what we compare with.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class W {
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hgt, bool repaint);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+            public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+          }
+          "@
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          New-Item -Force -Path $key -ErrorAction SilentlyContinue | Out-Null
+          Set-ItemProperty $key AppsUseLightTheme 1 -Type DWord
+          Set-ItemProperty $key SystemUsesLightTheme 1 -Type DWord
+          $exe = Get-ChildItem gallery -Recurse -Filter WinUIGallery.exe |
+            Where-Object { $_.FullName -notmatch '\\obj\\' } | Select-Object -First 1
+          $out = Join-Path $env:RUNNER_TEMP 'shots'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $AE = [System.Windows.Automation.AutomationElement]
+          $TS = [System.Windows.Automation.TreeScope]
+          # name, window width, how long to record
+          foreach ($run in @(@('expanded-close', 1400, 700), @('compact-open', 900, 900), @('minimal-open', 600, 900))) {
+            $name, $width, $span = $run
+            Get-Process WinUIGallery -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 2
+            # no-window: WinUIGallery is a GUI app, its window is what we capture
+            $p = Start-Process $exe.FullName -PassThru
+            $h = [IntPtr]::Zero
+            for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) {
+              Start-Sleep 1; $p.Refresh(); $h = $p.MainWindowHandle
+            }
+            if ($h -eq [IntPtr]::Zero) { throw "no window for $name" }
+            [W]::ShowWindow($h, 9) | Out-Null
+            [W]::MoveWindow($h, 0, 0, $width, 900, $true) | Out-Null
+            [W]::SetForegroundWindow($h) | Out-Null
+            Start-Sleep 6
+            $root = $AE::FromHandle($h)
+            # Gallery 3 hides NavigationView's own toggle and shows the
+            # TitleBar's, which sets IsPaneOpen; NavigationView's is the fallback.
+            $toggle = $null
+            foreach ($id in @('PART_PaneToggleButton', 'TogglePaneButton')) {
+              if (-not $toggle) {
+                $toggle = $root.FindFirst($TS::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $id)))
+              }
+            }
+            if (-not $toggle) { throw "no pane toggle found for $name" }
+            $b = $toggle.Current.BoundingRectangle
+            Write-Host "$name toggle at $b"
+            $w = [Math]::Min($width, 700)
+            $frames = New-Object System.Collections.Generic.List[object]
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            [W]::Click([int]($b.X + $b.Width / 2), [int]($b.Y + $b.Height / 2))
+            $clock.Restart()
+            while ($clock.ElapsedMilliseconds -lt $span) {
+              $t = $clock.ElapsedMilliseconds
+              $bmp = New-Object System.Drawing.Bitmap $w, 900
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+              $g.Dispose()
+              $frames.Add(@($t, $bmp))
+            }
+            foreach ($f in $frames) {
+              $f[1].Save((Join-Path $out ("NavPane-{0}-{1:d4}ms.png" -f $name, $f[0])), [System.Drawing.Imaging.ImageFormat]::Png)
+              $f[1].Dispose()
+            }
+            Write-Host "${name}: $($frames.Count) frames"
+          }
+          Get-Process WinUIGallery -ErrorAction SilentlyContinue | Stop-Process -Force
 
       - name: Upload screenshots
         if: always()

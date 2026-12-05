@@ -1354,8 +1354,8 @@ pub(super) fn capture_editor_screenshots() {
                 cx,
             );
             assert_eq!(gpui_kit::component::Theme::global(cx).is_dark(), dark);
-            if window.try_find("pro-back-networks").is_some() {
-                window.click("pro-back-networks", cx);
+            if window.try_find("pro-nav-minimal-toggle").is_some() {
+                window.click("pro-nav-minimal-toggle", cx);
             }
             window.click("btn-select-instance-demo", cx);
             window.click("btn-edit-demo", cx);
@@ -1458,7 +1458,7 @@ pub(super) fn capture_editor_screenshots() {
             w.click("editor-cancel", cx);
             w.render_frame(cx);
             if w.try_find("btn-new-network").is_none() {
-                w.click("pro-back-networks", cx);
+                w.click("pro-nav-minimal-toggle", cx);
                 w.render_frame(cx);
             }
             w.click("btn-new-network", cx);

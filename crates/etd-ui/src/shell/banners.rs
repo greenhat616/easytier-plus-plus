@@ -545,7 +545,7 @@ fn pro_host_hint(
                 if verified_snapshot(model)
                     && model.pro_vm().system_pages.contains(&SystemPage::Logs)
                 {
-                    view.narrow_detail = true;
+                    view.close_nav_overlay(cx);
                     view.controller.select_section(Section::HostLogs, cx);
                 }
             }),

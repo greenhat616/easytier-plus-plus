@@ -16,6 +16,7 @@ pub mod log_view;
 pub mod menus;
 pub mod motion;
 pub mod navigation;
+pub mod navigation_view;
 pub mod page_transition;
 pub mod popout;
 pub mod progress;

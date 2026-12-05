@@ -49,7 +49,9 @@ fn divider(cx: &App) -> Hsla {
 /// NavigationViewItemExpandedGlyphFontSize). Hover and pressed take
 /// `SubtleFillColorSecondary` / `Tertiary`; the selected item keeps the
 /// secondary fill with a 3×16 accent pill, 2 px corners
-/// (NavigationViewSelectionIndicatorWidth/Height/Radius).
+/// (NavigationViewSelectionIndicatorWidth/Height/Radius). In a `compact`
+/// pane only the icon shows, with the label as its tooltip
+/// (ClosedCompactAndTopLevelItem).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn nav_view_item(
@@ -59,12 +61,14 @@ pub fn nav_view_item(
     depth: usize,
     selected: bool,
     expanded: Option<bool>,
+    compact: bool,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
     let key = id.clone();
     let fg = cx.theme().foreground;
+    let depth = if compact { 0 } else { depth };
     let mut item = nav_item_frame(id, SharedString::from(label), depth, selected, cx)
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(
@@ -74,8 +78,20 @@ pub fn nav_view_item(
                 .flex()
                 .justify_center()
                 .children(icon.map(|i| glyph(i, 16., fg))),
-        )
-        .child(div().flex_1().min_w_0().ms(px(4.), cx).child(label));
+        );
+    if compact {
+        let item = item.tooltip(crate::kit::feedback::fluent_tooltip(label));
+        return keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element());
+    }
+    item = item.child(
+        div()
+            .id("nav-label")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .ms(px(4.), cx)
+            .child(label),
+    );
     if let Some(open) = expanded {
         item = item
             .aria_expanded(open)

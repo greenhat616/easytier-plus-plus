@@ -817,6 +817,8 @@ fn exercise_states(output: Option<&Path>) {
         c.click("simple-settings");
         c.scroll_settings_to("simple-switch-pro");
         c.click("simple-switch-pro");
+        // The narrow window is LeftMinimal: the pane opens over the page.
+        c.click("pro-nav-minimal-toggle");
         c.click("pro-settings");
         // The narrow window shows the mode button below the fold.
         c.app

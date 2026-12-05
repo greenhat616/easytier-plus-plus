@@ -123,9 +123,7 @@ fn check(view: &mut MainView, w: &mut Window, cx: &mut Context<MainView>) {
     let Some(id) = view.editor.editing_instance.as_ref() else {
         return;
     };
-    if !view.editor_is_current(w, cx)
-        || !view.editor.host_backed
-        || !model.can_apply_editor(Some(id))
+    if !view.editor_is_current(cx) || !view.editor.host_backed || !model.can_apply_editor(Some(id))
     {
         return;
     }
@@ -169,10 +167,10 @@ fn check(view: &mut MainView, w: &mut Window, cx: &mut Context<MainView>) {
     cx.notify();
 }
 
-fn confirm(view: &mut MainView, key: u64, w: &mut Window, cx: &mut Context<MainView>) {
+fn confirm(view: &mut MainView, key: u64, cx: &mut Context<MainView>) {
     let id = view.editor.editing_instance.as_ref();
     let model = view.controller.model.read(cx);
-    if !view.editor_is_current(w, cx) || !view.editor.host_backed || !model.can_apply_editor(id) {
+    if !view.editor_is_current(cx) || !view.editor.host_backed || !model.can_apply_editor(id) {
         return;
     }
     view.editor.reconcile_secret_capabilities(&model.store);
@@ -356,7 +354,7 @@ pub(super) fn render(
                     "runtime-confirm",
                     t!("CD-ui.confirm"),
                     BtnStyle::new(ButtonVariant::Primary, Size::Small),
-                    cx.listener(move |v, _, w, cx| confirm(v, key, w, cx)),
+                    cx.listener(move |v, _, _, cx| confirm(v, key, cx)),
                 ));
             }
             let draft_id = view.editor.new_draft_id.clone();
@@ -364,8 +362,8 @@ pub(super) fn render(
                 "runtime-dismiss",
                 t!("CD-ui.close"),
                 BtnStyle::new(ButtonVariant::Ghost, Size::Small),
-                cx.listener(move |v, _, w, cx| {
-                    if v.editor_is_current(w, cx) && v.editor.new_draft_id == draft_id {
+                cx.listener(move |v, _, _, cx| {
+                    if v.editor_is_current(cx) && v.editor.new_draft_id == draft_id {
                         v.editor.live_review = None;
                         v.controller
                             .try_send_command(UserCommand::CancelRuntimePreview);

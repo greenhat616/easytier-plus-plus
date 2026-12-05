@@ -86,6 +86,8 @@ pub(super) struct DemoState {
     nav_selected: usize,
     nav_prev: usize,
     nav_expanded: bool,
+    nav_mode: usize,
+    pub(super) nav_state: Entity<crate::kit::navigation_view::NavigationState>,
     crumbs: usize,
     selector: usize,
     tabs: Vec<usize>,
@@ -150,6 +152,8 @@ impl DemoState {
             nav_selected: 0,
             nav_prev: 0,
             nav_expanded: true,
+            nav_mode: 1,
+            nav_state: cx.new(|_| crate::kit::navigation_view::NavigationState::default()),
             crumbs: breadcrumb_labels().len(),
             selector: 0,
             tabs: vec![0, 1, 2],
@@ -421,6 +425,15 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
             .max_w(px(1000.))
             .flex()
             .flex_col()
+            .child(
+                div().mt(px(30.)).child(settings_section(
+                    t!("gallery.app_theme"),
+                    card("gallery-theme-card", cx)
+                        .child(crate::kit::ui::theme_menu(cx))
+                        .into_any_element(),
+                    cx,
+                )),
+            )
             .child(div().mt(px(30.)).child(settings_section(
                 t!("sample.appearance_behavior"),
                 cards(vec![
@@ -1267,98 +1280,175 @@ fn selector() -> [&'static str; 3] {
 }
 
 #[inline(never)]
-pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyElement> {
+pub(super) fn navigation_page(
+    view: &Gallery,
+    window: &mut Window,
+    cx: &mut Context<Gallery>,
+) -> Vec<AnyElement> {
+    use crate::kit::navigation_view::{PaneDisplayMode, navigation_view};
     let demo = &view.demo;
-
-    // NavigationView pane with an expandable group.
-    // Where an item sits among those shown; a hidden child's indicator
-    // stays on its group, as in WinUI.
     let navigation = nav_items();
     let documents = tab_names();
-    let shown = |item: usize| {
-        let hidden = |i: usize| navigation[i].2 == Some("child") && !demo.nav_expanded;
-        if hidden(item) {
-            1
-        } else {
-            (0..item).filter(|&i| !hidden(i)).count()
-        }
-    };
-    let mut pane = div()
-        .id("nav-pane")
-        .relative()
-        .w(px(320.))
-        .py(px(4.))
-        .flex()
-        .flex_col();
-    for (ix, (label, icon, kind, depth)) in navigation.iter().enumerate() {
-        if kind == &Some("child") && !demo.nav_expanded {
-            continue;
-        }
-        let is_group = kind == &Some("group");
-        let on_click = {
-            let view = cx.entity().downgrade();
-            move |_: &mut Window, cx: &mut App| {
-                view.update(cx, |this, cx| {
-                    if is_group {
-                        this.demo.nav_expanded = !this.demo.nav_expanded;
-                    } else {
-                        this.demo.nav_prev = this.demo.nav_selected;
-                        this.demo.nav_selected = ix;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }
-        };
-        pane = pane.child(nav_view_item(
-            SharedString::from(format!("nav-item-{ix}")),
-            Some(icon),
-            label,
-            *depth,
-            !is_group && demo.nav_selected == ix,
-            is_group.then_some(demo.nav_expanded),
-            on_click,
-            cx,
-        ));
-    }
-    let pane = pane.child(nav_selection_indicator(
-        "nav-indicator",
-        4.,
-        shown(demo.nav_prev),
-        shown(demo.nav_selected),
-        cx,
-    ));
-    // An item with live content: a status dot, a name and a trailing badge,
-    // as the professional pane lists networks.
-    let network = t!("motion.weekend_lan");
-    let pane = pane.child(nav_view_item_content(
-        "nav-item-network",
-        network,
-        InfoBadge::Dot(Status::Success).render("nav-item-network-dot", network.into(), cx),
-        Some(div().truncate().child(network).into_any_element()),
-        vec![status_badge(
-            "nav-item-network-online",
-            Status::Neutral,
-            t!("UI3-shell.online_count", count = 2),
-            cx,
-        )],
+    const MODES: [PaneDisplayMode; 4] = [
+        PaneDisplayMode::Auto,
+        PaneDisplayMode::Left,
+        PaneDisplayMode::LeftCompact,
+        PaneDisplayMode::LeftMinimal,
+    ];
+    let mode_picker = fluent_radio_group(
+        "nav-mode",
+        t!("sample.pane_display_mode"),
+        &[
+            t!("sample.pane_auto"),
+            t!("sample.pane_left"),
+            t!("sample.pane_left_compact"),
+            t!("sample.pane_left_minimal"),
+        ],
+        demo.nav_mode,
         false,
-        |_, _| {},
+        cx.listener(|this, ix: &usize, _, cx| {
+            this.demo.nav_mode = *ix;
+            cx.notify();
+        }),
         cx,
-    ));
+    );
+
+    // The live NavigationView: items with an expandable group, a network
+    // with live content, and Settings in the footer.
+    let state = demo.nav_state.clone();
+    let (selected, prev, expanded) = (demo.nav_selected, demo.nav_prev, demo.nav_expanded);
+    let entity = cx.entity().downgrade();
+    let pane =
+        move |frame: crate::kit::navigation_view::PaneFrame, _: &mut Window, cx: &mut App| {
+            let children_shown = expanded && !frame.compact;
+            // Where an item sits among those shown; a hidden child's indicator
+            // stays on its group, as in WinUI.
+            let shown = |item: usize| {
+                let hidden = |i: usize| navigation[i].2 == Some("child") && !children_shown;
+                if hidden(item) {
+                    1
+                } else {
+                    (0..item).filter(|&i| !hidden(i)).count()
+                }
+            };
+            let settings = navigation.len() - 1;
+            let item = |ix: usize, cx: &mut App| {
+                let (label, icon, kind, depth) = navigation[ix];
+                let is_group = kind == Some("group");
+                let entity = entity.clone();
+                let state = state.clone();
+                nav_view_item(
+                    SharedString::from(format!("nav-item-{ix}")),
+                    Some(icon),
+                    label,
+                    depth,
+                    !is_group && selected == ix,
+                    is_group.then_some(expanded),
+                    frame.compact,
+                    move |_: &mut Window, cx: &mut App| {
+                        if !is_group {
+                            state.update(cx, |s, _| s.close_overlay());
+                        }
+                        entity
+                            .update(cx, |this, cx| {
+                                if is_group {
+                                    this.demo.nav_expanded = !this.demo.nav_expanded;
+                                } else {
+                                    this.demo.nav_prev = this.demo.nav_selected;
+                                    this.demo.nav_selected = ix;
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                    cx,
+                )
+            };
+            let mut list = div().id("nav-pane").relative().flex().flex_col();
+            for (ix, entry) in navigation.iter().enumerate().take(settings) {
+                if entry.2 == Some("child") && !children_shown {
+                    continue;
+                }
+                list = list.child(item(ix, cx));
+            }
+            if selected != settings {
+                let from = if prev == settings { selected } else { prev };
+                list = list.child(nav_selection_indicator(
+                    "nav-indicator",
+                    0.,
+                    shown(from),
+                    shown(selected),
+                    cx,
+                ));
+            }
+            // An item with live content: a status dot, a name and a trailing
+            // badge, as the professional pane lists networks.
+            let network = t!("motion.weekend_lan");
+            let list = list.child(nav_view_item_content(
+                "nav-item-network",
+                network,
+                InfoBadge::Dot(Status::Success).render("nav-item-network-dot", network.into(), cx),
+                (!frame.compact).then(|| div().truncate().child(network).into_any_element()),
+                vec![status_badge(
+                    "nav-item-network-online",
+                    Status::Neutral,
+                    t!("UI3-shell.online_count", count = 2),
+                    cx,
+                )],
+                false,
+                |_, _| {},
+                cx,
+            ));
+            let mut footer = div().pb_1().child(item(settings, cx));
+            if selected == settings {
+                footer = footer.relative().child(nav_selection_indicator(
+                    "nav-settings-indicator",
+                    0.,
+                    0,
+                    0,
+                    cx,
+                ));
+            }
+            (vec![list.into_any_element()], footer.into_any_element())
+        };
+    let content = div()
+        .size_full()
+        .p(px(16.))
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .bg(crate::theme::content_layer_fill(cx))
+        .child(SharedString::from(t!(
+            "sample.selected",
+            name = navigation[demo.nav_selected].0
+        )))
+        .into_any_element();
+    const FRAME_W: f32 = 760.;
+    let nav_view = navigation_view(
+        "nav-view",
+        &demo.nav_state,
+        MODES[demo.nav_mode],
+        px(FRAME_W),
+        crate::kit::navigation_view::OPEN_PANE_LENGTH,
+        t!("gallery.navigation").into(),
+        pane,
+        content,
+        window,
+        cx,
+    );
     let nav = div()
         .flex()
-        .flex_row()
+        .flex_col()
         .gap(px(16.))
-        .child(pane)
+        .child(mode_picker)
         .child(
             div()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .child(SharedString::from(t!(
-                    "sample.selected",
-                    name = navigation[demo.nav_selected].0
-                ))),
+                .w(px(FRAME_W))
+                .h(px(460.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(crate::theme::card_stroke(cx))
+                .overflow_hidden()
+                .child(nav_view),
         )
         .into_any_element();
 
