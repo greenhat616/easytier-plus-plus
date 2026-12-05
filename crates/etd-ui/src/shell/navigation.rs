@@ -7,8 +7,8 @@ use crate::{
         feedback::{Status, status_badge},
         navigation::{
             InfoBadge, PaneItem, group_header, nav_selection_indicator, nav_view_item_content,
-            navigation_pane,
         },
+        navigation_view::{DisplayMode, NavigationState, PaneFrame},
         ui::{BtnStyle, action_button},
     },
     model::{Section, UiModel},
@@ -16,10 +16,9 @@ use crate::{
 };
 use etd_app::pro::vm::{NetworkRow, StatusDot, SystemPage};
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, Window,
-    base::LogicalStyledExt as _,
-    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    component::{Size, button::ButtonVariant},
     div, px,
 };
 
@@ -56,12 +55,32 @@ fn dot(meaning: StatusDot) -> Status {
     }
 }
 
+/// Where the pane's commands report: the shell and its NavigationView.
+#[derive(Clone)]
+struct Target {
+    view: WeakEntity<MainView>,
+    nav: Entity<NavigationState>,
+}
+
+impl Target {
+    /// Invoking an item closes an overlay pane, as in WinUI.
+    fn invoke(
+        &self,
+        cx: &mut App,
+        f: impl FnOnce(&mut MainView, &mut gpui_kit::Context<MainView>),
+    ) {
+        self.nav.update(cx, |s, _| s.close_overlay());
+        let _ = self.view.update(cx, f);
+    }
+}
+
 fn network_item(
     network: NetworkRow,
     selected: bool,
     compact: bool,
     narrow: bool,
-    cx: &mut Context<MainView>,
+    target: Target,
+    cx: &mut App,
 ) -> AnyElement {
     let name = &network.name;
     let source = !compact && (!selected || narrow);
@@ -97,14 +116,12 @@ fn network_item(
         cx,
     );
     let muted = theme::text_secondary(cx);
-    let entity = cx.entity().downgrade();
     let tip: SharedString = accessible.into();
     let on_click = move |_: &mut Window, cx: &mut App| {
-        let _ = entity.update(cx, |view, cx| {
+        target.invoke(cx, |view, cx| {
             if source {
                 connected::prepare(origin.clone(), ConnectedConfig::Direct, cx);
             }
-            view.narrow_detail = true;
             view.controller
                 .select_instance(Some(network.id.clone()), cx);
         });
@@ -174,7 +191,8 @@ fn system_item(
     active: Section,
     cleanup: usize,
     compact: bool,
-    cx: &mut Context<MainView>,
+    target: Target,
+    cx: &mut App,
 ) -> AnyElement {
     let (id, label, icon) = match page {
         SystemPage::Logs => (
@@ -200,7 +218,6 @@ fn system_item(
         ),
     };
     let section = Section::from(page);
-    let entity = cx.entity().downgrade();
     inset(
         PaneItem {
             label: label.into(),
@@ -216,25 +233,19 @@ fn system_item(
         .render(
             id,
             compact,
-            move |_, cx| {
-                let _ = entity.update(cx, |view, cx| {
-                    view.narrow_detail = true;
-                    view.controller.select_section(section, cx);
-                });
-            },
+            move |_, cx| target.invoke(cx, |view, cx| view.controller.select_section(section, cx)),
             cx,
         ),
     )
 }
 
+/// The pane's items for the shell's NavigationView: networks, the new
+/// network command and the system pages, with Settings in the footer.
 pub(super) fn pane(
     view: &mut MainView,
     active: Section,
-    narrow: bool,
-    window: &mut Window,
-    cx: &mut Context<MainView>,
-) -> AnyElement {
-    let compact = !narrow && view.sidebar_collapsed;
+    cx: &mut gpui_kit::Context<MainView>,
+) -> impl FnOnce(PaneFrame, &mut Window, &mut App) -> (Vec<AnyElement>, AnyElement) + use<> {
     let model = view.controller.model.read(cx);
     let vm = model.pro_vm();
     let selected = model.selected_instance.clone();
@@ -244,127 +255,102 @@ pub(super) fn pane(
         .position(|row| active == Section::Instances && Some(&row.id) == selected.as_ref());
     view.nav_indicator = selected_index
         .map(|index| Indicator::selected(view.nav_indicator.as_ref(), &vm.networks, index));
-    let mut list = div().relative().flex().flex_col();
-    for (index, row) in vm.networks.into_iter().enumerate() {
-        list = list.child(network_item(
-            row,
-            selected_index == Some(index),
-            compact,
-            narrow,
-            cx,
-        ));
+    let indicator = view
+        .nav_indicator
+        .as_ref()
+        .map(|indicator| (indicator.from, indicator.to));
+    let can_open = view.can_open_editor(cx);
+    let target = Target {
+        view: cx.entity().downgrade(),
+        nav: view.nav.clone(),
+    };
+    move |frame: PaneFrame, _: &mut Window, cx: &mut App| {
+        let compact = frame.compact;
+        let narrow = frame.display == DisplayMode::Minimal;
+        let mut list = div().relative().flex().flex_col();
+        for (index, row) in vm.networks.into_iter().enumerate() {
+            list = list.child(network_item(
+                row,
+                selected_index == Some(index),
+                compact,
+                narrow,
+                target.clone(),
+                cx,
+            ));
+        }
+        if let Some((from, to)) = indicator {
+            list = list.child(nav_selection_indicator(
+                "pro-network-indicator",
+                0.,
+                if cx.reduce_motion() { to } else { from },
+                to,
+                cx,
+            ));
+        }
+        let mut new_style = BtnStyle::new(ButtonVariant::Ghost, Size::Small)
+            .icon("fluent/add.svg")
+            .disabled(!can_open);
+        if compact {
+            new_style = new_style.icon_only();
+        }
+        // A row container keeps the command at its own width, starting where
+        // the item labels start, instead of stretching it across the pane.
+        let mut new_network = div().px_1().py(px(2.)).flex();
+        if compact {
+            new_network = new_network.justify_center();
+        }
+        let open = target.clone();
+        let new_network = new_network
+            .child(action_button(
+                "btn-new-network",
+                t!("shell.new_network"),
+                new_style,
+                move |_, window, cx| open.invoke(cx, |view, cx| view.open_new_editor(window, cx)),
+            ))
+            .into_any_element();
+        let mut body = vec![
+            inset(group_header(
+                "nav-instances",
+                t!("UI3-shell.networks"),
+                compact,
+                cx,
+            )),
+            list.into_any_element(),
+            new_network,
+        ];
+        if vm.system_pages.iter().any(|p| *p != SystemPage::Settings) {
+            body.push(inset(group_header(
+                "nav-system",
+                t!("UI3-shell.system"),
+                compact,
+                cx,
+            )));
+        }
+        for page in vm
+            .system_pages
+            .into_iter()
+            .filter(|p| *p != SystemPage::Settings)
+        {
+            body.push(system_item(
+                page,
+                active,
+                vm.cleanup_count,
+                compact,
+                target.clone(),
+                cx,
+            ));
+        }
+        let footer = div()
+            .pb_1()
+            .child(system_item(
+                SystemPage::Settings,
+                active,
+                0,
+                compact,
+                target,
+                cx,
+            ))
+            .into_any_element();
+        (body, footer)
     }
-    if let Some(indicator) = &view.nav_indicator {
-        list = list.child(nav_selection_indicator(
-            "pro-network-indicator",
-            0.,
-            if cx.reduce_motion() {
-                indicator.to
-            } else {
-                indicator.from
-            },
-            indicator.to,
-            cx,
-        ));
-    }
-    let mut new_style = BtnStyle::new(ButtonVariant::Ghost, Size::Small)
-        .icon("fluent/add.svg")
-        .disabled(!view.can_open_editor(cx));
-    if compact {
-        new_style = new_style.icon_only();
-    }
-    // A row container keeps the command at its own width, starting where
-    // the item labels start, instead of stretching it across the pane.
-    let mut new_network = div().px_1().py(px(2.)).flex();
-    if compact {
-        new_network = new_network.justify_center();
-    }
-    let new_network = new_network
-        .child(action_button(
-            "btn-new-network",
-            t!("shell.new_network"),
-            new_style,
-            cx.listener(|view, _, w, cx| view.open_new_editor(w, cx)),
-        ))
-        .into_any_element();
-    let mut body = vec![
-        inset(group_header(
-            "nav-instances",
-            t!("UI3-shell.networks"),
-            compact,
-            cx,
-        )),
-        list.into_any_element(),
-        new_network,
-    ];
-    if vm.system_pages.iter().any(|p| *p != SystemPage::Settings) {
-        body.push(inset(group_header(
-            "nav-system",
-            t!("UI3-shell.system"),
-            compact,
-            cx,
-        )));
-    }
-    for page in vm
-        .system_pages
-        .into_iter()
-        .filter(|p| *p != SystemPage::Settings)
-    {
-        body.push(system_item(page, active, vm.cleanup_count, compact, cx));
-    }
-    let footer = div()
-        .pb_1()
-        .child(system_item(SystemPage::Settings, active, 0, compact, cx))
-        .into_any_element();
-    let header = div()
-        .id("pane-title")
-        .test_support()
-        .flex_row_dir(cx)
-        .h(px(40.))
-        .items_center()
-        // PaneToggleButton: a 40 px slot inside the 4 px item margin, so the
-        // glyph lines up with the item icons in both pane widths.
-        .ps(px(4.), cx)
-        .children((!narrow).then(|| {
-            div()
-                .w(px(40.))
-                .flex()
-                .justify_center()
-                .child(action_button(
-                    "collapse",
-                    if compact {
-                        t!("shell.expand_navigation")
-                    } else {
-                        t!("shell.collapse_navigation")
-                    },
-                    BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
-                        .icon("fluent/navigation.svg")
-                        .icon_only(),
-                    cx.listener(|view, _, _, cx| {
-                        view.sidebar_collapsed = !view.sidebar_collapsed;
-                        cx.notify();
-                    }),
-                ))
-        }))
-        .children((!compact).then(|| div().px_2().font_semibold().child(t!("shell.title"))));
-    let mut pane = div()
-        .h_full()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .bg(theme::chrome_fill(cx, cx.theme().sidebar))
-        .child(header)
-        .child(div().flex_1().min_h_0().child(navigation_pane(
-            "sidebar-nav",
-            body,
-            footer,
-            window,
-            cx,
-        )));
-    if narrow {
-        pane = pane.w_full();
-    } else {
-        pane = pane.flex_shrink_0().w(px(if compact { 48. } else { 248. }));
-    }
-    pane.into_any_element()
 }

@@ -299,8 +299,8 @@ fn exercise(output: Option<&Path>) {
             ] {
                 app.update_window(main, |_, w, cx| {
                     w.render_frame(cx);
-                    if width < 700. && page != "kernels" {
-                        w.click("pro-back-networks", cx);
+                    if w.try_find("pro-nav-minimal-toggle").is_some() {
+                        w.click("pro-nav-minimal-toggle", cx);
                     }
                     w.click(destination, cx);
                 })

@@ -888,8 +888,8 @@ pub(super) fn capture_ce_screenshots() {
                     gpui_kit::component::Theme::global(cx).is_dark(),
                     theme == "dark"
                 );
-                if w.try_find("pro-back-networks").is_some() {
-                    w.click("pro-back-networks", cx);
+                if w.try_find("pro-nav-minimal-toggle").is_some() {
+                    w.click("pro-nav-minimal-toggle", cx);
                 }
                 w.click("btn-select-instance-ce-demo", cx);
                 w.click("btn-edit-ce-demo", cx);

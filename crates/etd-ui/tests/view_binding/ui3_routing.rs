@@ -228,8 +228,11 @@ fn service_access_page_is_removed_when_the_role_or_host_form_changes(cx: &mut Te
     .unwrap();
 }
 
+/// Below 641 px the pane is LeftMinimal: the page stays visible (and
+/// watched) under the closed pane, the toggle opens the pane over it, and
+/// picking an item closes the pane and shows that page.
 #[gpui_kit::test]
-fn narrow_navigation_list_releases_the_hidden_page_watches(cx: &mut TestAppContext) {
+fn minimal_navigation_opens_over_the_page_and_closes_on_a_pick(cx: &mut TestAppContext) {
     let h = harness(cx);
     h.push_store(live_store(), cx);
     let id = InstanceId("live".into());
@@ -240,31 +243,34 @@ fn narrow_navigation_list_releases_the_hidden_page_watches(cx: &mut TestAppConte
     );
     cx.update_window(h.window, |_, w, cx| {
         w.render_frame(cx);
+        assert!(w.try_find("btn-select-instance-live").is_none());
+        assert!(w.find("tab-logs").visible());
+        assert_eq!(h.drain_commands(), []);
+        w.click("pro-nav-minimal-toggle", cx);
+        w.render_frame(cx);
         assert!(w.find("btn-select-instance-live").visible());
-        assert!(w.try_find("tab-logs").is_none());
-        assert_eq!(h.drain_commands(), [UserCommand::Watch(None)]);
-        w.click("btn-select-instance-live", cx);
-        w.click("tab-logs", cx);
+        assert!(w.find("pro-nav-light-dismiss").visible());
+        w.click("nav-host-logs", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("pro-nav-light-dismiss").is_none());
+        assert!(w.try_find("nav-host-logs").is_none());
         assert_eq!(
             h.drain_commands(),
             [
-                UserCommand::Watch(Some(id.clone())),
-                UserCommand::WatchLogs(Some(LogTarget::Instance(id)))
+                UserCommand::Watch(None),
+                UserCommand::WatchLogs(Some(LogTarget::Host))
             ]
         );
-        w.click("pro-back-networks", cx);
-        assert!(w.try_find("tab-logs").is_none());
+        w.click("pro-nav-minimal-toggle", cx);
+        w.render_frame(cx);
+        w.click("btn-select-instance-live", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("btn-select-instance-live").is_none());
+        assert!(w.find("tab-logs").visible());
         assert_eq!(
             h.drain_commands(),
-            [UserCommand::Watch(None), UserCommand::WatchLogs(None)]
+            [UserCommand::Watch(Some(id)), UserCommand::WatchLogs(None)]
         );
-        w.click("nav-host-logs", cx);
-        assert_eq!(
-            h.drain_commands(),
-            [UserCommand::WatchLogs(Some(LogTarget::Host))]
-        );
-        w.click("pro-back-networks", cx);
-        assert_eq!(h.drain_commands(), [UserCommand::WatchLogs(None)]);
     })
     .unwrap();
 }

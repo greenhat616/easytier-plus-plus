@@ -115,7 +115,7 @@ fn pane_and_page_header_share_top_edge_and_banners_are_in_content(cx: &mut TestA
     cx.simulate_window_resize(harness.window, gpui_kit::size(px(1600.), px(900.)));
     cx.update_window(harness.window, |_, window, cx| {
         window.render_frame(cx);
-        let pane = window.find("pane-title").bounds();
+        let pane = window.find("pro-nav-pane").bounds();
         let header = window.find("app-header").bounds();
         let content = window.find("page-content").bounds();
         let notification = window.find("banner-no-host").bounds();
@@ -199,11 +199,19 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
         assert!(window.try_find("pro-network-indicator").is_none());
         window.click("nav-host-logs", cx);
         assert_eq!(window.find("nav-host-logs").selected(), Some(true));
-        window.click("collapse", cx);
-        assert_eq!(window.find("collapse").label(), Some("Expand navigation"));
+        window.click("pro-nav-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("pro-nav-toggle").label(),
+            Some("Open Navigation")
+        );
         assert!(window.find("btn-select-instance-a").visible());
-        window.click("collapse", cx);
-        assert_eq!(window.find("collapse").label(), Some("Collapse navigation"));
+        window.click("pro-nav-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("pro-nav-toggle").label(),
+            Some("Close Navigation")
+        );
         assert!(window.try_find("theme-0").is_none());
         window.click("pro-settings", cx);
         assert!(window.find("theme-0").visible());
@@ -229,7 +237,7 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
     cx.simulate_window_resize(harness.window, gpui_kit::size(px(1600.), px(900.)));
     cx.update_window(harness.window, |_, w, cx| {
         w.render_frame(cx);
-        let pane = w.find("pane-title").bounds();
+        let pane = w.find("pro-nav-pane").bounds();
         let row = w.find("btn-select-instance-a").bounds();
         assert_eq!(row.origin.x, pane.origin.x + px(4.));
         assert_eq!(row.right(), pane.right() - px(4.));
@@ -246,14 +254,14 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
         }
         // The pane toggle sits in a 40 px slot inside the same 4 px margin, in
         // both widths.
-        let toggle = w.find("collapse").bounds();
+        let toggle = w.find("pro-nav-toggle").bounds();
         assert!(toggle.origin.x >= row.origin.x);
         assert_eq!(toggle.center().x, row.origin.x + px(20.));
-        w.click("collapse", cx);
+        w.click("pro-nav-toggle", cx);
         w.render_frame(cx);
-        let toggle = w.find("collapse").bounds();
+        let toggle = w.find("pro-nav-toggle").bounds();
         assert_eq!(toggle.center().x, row.origin.x + px(20.));
-        w.click("collapse", cx);
+        w.click("pro-nav-toggle", cx);
         w.render_frame(cx);
         // A command, not a selectable row: it keeps its own width.
         let new_network = w.find("btn-new-network").bounds();

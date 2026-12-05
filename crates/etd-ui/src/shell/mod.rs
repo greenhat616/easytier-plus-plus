@@ -12,10 +12,10 @@ use etd_app::UserCommand;
 use etd_app::ui_prefs::UiMode;
 use etd_contract::{Desired, InstanceId, NetworkSpec, capability};
 use gpui_kit::{
-    AnyElement, App, Context, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, TestSupportExt as _, Window,
-    base::{LayoutDirection, LogicalStyledExt as _},
-    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
+    AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, TestSupportExt as _, Window,
+    base::LayoutDirection,
+    component::{ActiveTheme as _, StyledExt as _},
     div, px,
 };
 
@@ -25,7 +25,6 @@ use crate::{
     kit::{
         layout::{ScrollSize, scroll_handle, scroll_viewer_area},
         page_transition::{PageTransition, page_frame},
-        ui::{BtnStyle, action_button},
     },
     model::Section,
 };
@@ -49,8 +48,8 @@ pub struct MainView {
     pub(crate) core_error: Option<&'static str>,
     pub(crate) wireguard: pro::wireguard::WireGuardPageState,
     pub(crate) purge_review: Option<pro::settings::PurgeReview>,
-    sidebar_collapsed: bool,
-    narrow_detail: bool,
+    /// The pro shell's NavigationView: its pane state and open overlay.
+    nav: Entity<crate::kit::navigation_view::NavigationState>,
     pub(crate) host_status_open: bool,
     /// The selected network's "More" commands are open.
     pub(crate) network_more_open: bool,
@@ -60,6 +59,10 @@ pub struct MainView {
     pub(crate) last_detail_tab: crate::model::DetailTab,
     nav_indicator: Option<navigation::Indicator>,
 }
+
+/// The pro pane's open width (NavigationView OpenPaneLength): the app's
+/// own, narrower than WinUI's 320 px default.
+const PANE_LENGTH: f32 = 248.;
 
 impl MainView {
     /// Integration tests and gallery only: enable the picker against a fake bridge.
@@ -93,7 +96,7 @@ impl MainView {
         })
         .detach();
         cx.subscribe(&controller.model, |view, _, _: &ShowProDetail, cx| {
-            view.narrow_detail = true;
+            view.close_nav_overlay(cx);
             cx.notify();
         })
         .detach();
@@ -126,8 +129,7 @@ impl MainView {
             core_error: None,
             purge_review: None,
             wireguard: Default::default(),
-            sidebar_collapsed: false,
-            narrow_detail: false,
+            nav: cx.new(|_| Default::default()),
             host_status_open: false,
             network_more_open: false,
             last_page: None,
@@ -138,11 +140,16 @@ impl MainView {
         }
     }
 
+    /// A page opened from outside the pane closes an overlay pane over it.
+    pub(crate) fn close_nav_overlay(&self, cx: &mut App) {
+        self.nav.update(cx, |s, _| s.close_overlay());
+    }
+
     pub fn open_new_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_open_editor(cx) {
             return;
         }
-        self.narrow_detail = true;
+        self.close_nav_overlay(cx);
         let tun_available = self
             .controller
             .model
@@ -169,7 +176,7 @@ impl MainView {
         if !self.can_open_editor(cx) {
             return;
         }
-        self.narrow_detail = true;
+        self.close_nav_overlay(cx);
         let host_backed = {
             let model = self.controller.model.read(cx);
             model.store.link == etd_app::HostLink::Connected
@@ -204,17 +211,16 @@ impl MainView {
         cx.notify();
     }
 
-    pub(crate) fn editor_is_current(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+    pub(crate) fn editor_is_current(&self, cx: &gpui_kit::App) -> bool {
         let m = self.controller.model.read(cx);
         m.mode == Some(UiMode::Pro)
             && !m.choosing_privilege
             && !m.simple_settings
             && m.active_section == Section::Editor
-            && (window.viewport_size().width >= px(700.) || self.narrow_detail)
     }
 
     pub fn submit_editor(&mut self, desired: Desired, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editor_is_current(window, cx) {
+        if !self.editor_is_current(cx) {
             self.editor.clear_secret(window, cx);
             return;
         }
@@ -283,7 +289,7 @@ impl MainView {
     /// Commit the user-selected local save. A new connection requires the user
     /// to click the newly rendered host action before the draft may be applied.
     pub(crate) fn save_local_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editor_is_current(window, cx) {
+        if !self.editor_is_current(cx) {
             self.editor.clear_secret(window, cx);
             return;
         }
@@ -428,7 +434,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.editor_is_current(window, cx) {
+        if !self.editor_is_current(cx) {
             self.transfer.clear();
             self.editor.stop_observing_draft();
         } else {
@@ -444,7 +450,7 @@ impl Render for MainView {
             .last_page
             .as_ref()
             .is_some_and(|(page, _)| *page == Section::Editor)
-            && !self.editor_is_current(window, cx)
+            && !self.editor_is_current(cx)
         {
             self.cancel_live_review();
             self.editor.clear_secret(window, cx);
@@ -456,8 +462,7 @@ impl Render for MainView {
         self.editor.reconcile_secret_capabilities(&model.store);
         self.wireguard.reconcile(
             model,
-            self.controller.pro_page_visible(Section::Instances, cx)
-                && (window.viewport_size().width >= px(700.) || self.narrow_detail),
+            self.controller.pro_page_visible(Section::Instances, cx),
         );
         if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
             self.last_page = None;
@@ -465,7 +470,6 @@ impl Render for MainView {
             self.core_error = None;
             self.purge_review = None;
             self.nav_indicator = None;
-            self.narrow_detail = false;
             self.host_status_open = false;
             return simple::frame(self, cx);
         }
@@ -475,9 +479,9 @@ impl Render for MainView {
         } else {
             model.active_section
         };
-        let narrow = window.viewport_size().width < px(700.);
-        self.controller
-            .set_pro_content_visible(!narrow || self.narrow_detail, cx);
+        // Every NavigationView mode keeps the page visible beside or under
+        // the pane.
+        self.controller.set_pro_content_visible(true, cx);
         if !self.controller.pro_page_visible(Section::Cores, cx) {
             self.core_confirmation = None;
             self.core_error = None;
@@ -503,48 +507,28 @@ impl Render for MainView {
             .bg(background)
             .text_color(foreground)
             .overflow_hidden();
-        if narrow && !self.narrow_detail {
-            self.last_page = None;
-            return root
-                .flex_col()
-                .child(header)
-                .child(banners::render_banners(self, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(navigation::pane(self, section, true, window, cx)),
-                )
-                .into_any_element();
-        }
-        let back = narrow.then(|| {
-            action_button(
-                "pro-back-networks",
-                t!("UI3-shell.navigation"),
-                BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/navigation.svg"),
-                cx.listener(|view, _, _, cx| {
-                    view.wireguard.clear();
-                    view.transfer.clear();
-                    view.narrow_detail = false;
-                    cx.notify();
-                }),
-            )
-        });
         let content = self.professional_content(section, cx);
-        let pane = (!narrow).then(|| navigation::pane(self, section, false, window, cx));
-        root.flex_row_dir(cx)
-            .children(pane)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(header)
-                    .children(back)
-                    .child(content),
-            )
-            .into_any_element()
+        let column = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(content)
+            .into_any_element();
+        let pane = navigation::pane(self, section, cx);
+        let nav = self.nav.clone();
+        root.child(crate::kit::navigation_view::navigation_view(
+            "pro-nav",
+            &nav,
+            crate::kit::navigation_view::PaneDisplayMode::Auto,
+            window.viewport_size().width,
+            PANE_LENGTH,
+            t!("shell.title").into(),
+            pane,
+            column,
+            window,
+            cx,
+        ))
+        .into_any_element()
     }
 }

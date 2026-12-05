@@ -125,7 +125,7 @@ impl Controls<'_> {
         move |w, cx| {
             let _ = view.update(cx, |v, cx| {
                 if !active
-                    || !v.editor_is_current(w, cx)
+                    || !v.editor_is_current(cx)
                     || v.editor.new_draft_id != draft
                     || super::SecretScope::current(&v.controller.model.read(cx).store) != scope
                     || selection_keys(&v.editor.acl) != selection
