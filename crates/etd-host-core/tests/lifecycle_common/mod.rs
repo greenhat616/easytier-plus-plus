@@ -196,6 +196,20 @@ pub struct PlanExtras {
     /// Windows: the driver services every kernel shares (product scope),
     /// which upstream reports without a creation credential.
     pub shared_drivers: bool,
+    /// Windows: the per-interface firewall rules (instance scope), which
+    /// upstream creates with the interface, just before its address.
+    pub interface_rules: bool,
+}
+
+/// Names of the per-interface firewall rules (as upstream names them).
+pub fn interface_rule_keys(interface: &str) -> Vec<ObjectKey> {
+    ["TCP Protocol (Inbound)", "TCP Protocol (Outbound)"]
+        .iter()
+        .map(|r| ObjectKey::Rule {
+            name: format!("EasyTier {interface} - {r}"),
+            group: Some(FIREWALL_GROUP.into()),
+        })
+        .collect()
 }
 
 /// Keys of the shared driver services (as upstream names them).
@@ -278,6 +292,24 @@ impl CoreDriver for TestDriver {
                 });
                 plan.readiness.condition = ReadinessCondition::OwnedInterfaceAddress;
             }
+            if extras.interface_rules {
+                let interface = plan.effects.iter().find_map(|e| match &e.key {
+                    ObjectKey::Interface { name: Some(n), .. } => Some(n.clone()),
+                    _ => None,
+                });
+                for key in interface_rule_keys(&interface.expect("a named interface")) {
+                    plan.effects.push(EffectIntent {
+                        scope: EffectScope::Instance {
+                            instance: ctx.instance.clone(),
+                            epoch: ctx.epoch,
+                        },
+                        kind: EffectKind::WinFirewallRule,
+                        key,
+                        undo: Undo::EnsureAbsent,
+                        persistence: Persistence::Persistent,
+                    });
+                }
+            }
             if extras.program_rules {
                 let sha256: String = ctx
                     .inputs
@@ -341,6 +373,10 @@ pub struct KernelBehaviour {
     /// A third party adds a second rule of the same name right after the
     /// kernel recreated each program firewall rule.
     pub duplicate_program_rules: bool,
+    /// The per-interface firewall rules are not created at the spawn: the
+    /// test creates them ([`World::create_interface_rules`]) after the
+    /// address is up, as a slow upstream start does (topic#136).
+    pub late_interface_rules: bool,
 }
 
 impl Default for KernelBehaviour {
@@ -352,6 +388,7 @@ impl Default for KernelBehaviour {
             squatter: None,
             no_credentials: false,
             duplicate_program_rules: false,
+            late_interface_rules: false,
         }
     }
 }
@@ -405,6 +442,9 @@ impl ProcessEngine for KernelSim {
                     // its own (a fresh GUID on every start).
                     if intent.kind == EffectKind::WinProgramFirewallRule {
                         while self.sys.vanish(intent.kind, &intent.key) {}
+                    }
+                    if b.late_interface_rules && intent.kind == EffectKind::WinFirewallRule {
+                        continue;
                     }
                     // A driver service already registered is used as it is.
                     if intent.kind == EffectKind::Driver
@@ -817,6 +857,7 @@ impl World {
             stop_grace: Duration::from_secs(2),
             readiness_tick: Duration::from_millis(100),
             start_timeout: Duration::from_secs(10),
+            readback_grace: Duration::from_secs(2),
             full_ready_timeout: Duration::from_secs(1),
             reclaim_retry: Duration::from_millis(500),
             log_lines: 100,
@@ -965,6 +1006,33 @@ impl World {
         }
         let boot = self.sys.reboot();
         self.ledger.inner.set_boot_id(boot);
+    }
+
+    /// The latest kernel of `instance` creates its per-interface firewall
+    /// rules now (with [`KernelBehaviour::late_interface_rules`]).
+    pub fn create_interface_rules(&self, instance: &str) {
+        let dir = self.dirs.run_dir.join(instance);
+        let (id, cmd) = self
+            .kernel
+            .spawned
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(_, cmd)| cmd.cwd.as_ref().is_some_and(|c| c.starts_with(&dir)))
+            .cloned()
+            .expect("a kernel of this instance was spawned");
+        let plan = self
+            .test_driver
+            .plan_for(cmd.cwd.as_deref().unwrap())
+            .expect("its plan");
+        for intent in plan
+            .effects
+            .iter()
+            .filter(|e| e.kind == EffectKind::WinFirewallRule)
+        {
+            self.sys.apply_intent_with_pid(intent, Some(id.pid));
+        }
     }
 
     pub fn extras(&self, extras: PlanExtras) {
