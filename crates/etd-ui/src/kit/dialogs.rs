@@ -489,7 +489,7 @@ pub fn teaching_tip(
 }
 
 /// Fluent 2 shadow16, as on menus and flyouts.
-fn shadow16(cx: &App) -> Vec<BoxShadow> {
+pub(crate) fn shadow16(cx: &App) -> Vec<BoxShadow> {
     let dark = cx.theme().is_dark();
     let black = Hsla::from(gpui_kit::rgb(0));
     vec![

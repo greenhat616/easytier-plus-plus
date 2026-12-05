@@ -34,6 +34,7 @@ pub fn table_of_contents(
             0,
             index == current,
             None,
+            false,
             move |window, _| {
                 scroll.scroll_to_top_of_item(index);
                 window.refresh();

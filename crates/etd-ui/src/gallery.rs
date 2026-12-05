@@ -779,7 +779,10 @@ impl Render for Gallery {
             ),
             Page::Menus => (t!("gallery.menus_toolbars"), pages::menus_page(self, cx)),
             Page::Dialogs => (t!("gallery.dialogs_flyouts"), pages::dialogs_page(self, cx)),
-            Page::Navigation => (t!("gallery.navigation"), pages::navigation_page(self, cx)),
+            Page::Navigation => (
+                t!("gallery.navigation"),
+                pages::navigation_page(self, window, cx),
+            ),
             Page::Layout => (t!("gallery.layout"), pages::layout_page(self, window, cx)),
             Page::Feedback => (t!("gallery.status_info"), pages::feedback_page(self, cx)),
             Page::Transitions => (
@@ -1483,6 +1486,114 @@ mod tests {
             assert_eq!(x, px(200.));
         })
         .unwrap();
+    }
+
+    /// The NavigationView sample: display modes, the pane toggle, the
+    /// SplitView transition timing, and closing an overlay pane.
+    #[gpui_kit::test]
+    fn navigation_view_modes_toggle_and_close_like_winui(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let (handle, _view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            cx.set_reduce_motion(false);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(1440.), px(1300.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Gallery::new(window, cx)),
+            )
+            .unwrap()
+        });
+        let step = |cx: &mut TestAppContext, ms: u64| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        };
+        let act = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                f(window, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+        };
+        let width = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, _| {
+                window
+                    .try_find("nav-view-pane")
+                    .map(|pane| f32::from(pane.bounds().size.width))
+            })
+            .unwrap()
+        };
+        let has = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle, |_, window, _| window.try_find(id).is_some())
+                .unwrap()
+        };
+        act(cx, &|w, cx| w.click("gallery-nav-navigation", cx));
+        // Left: the pane is open, with no motion on first show.
+        assert_eq!(width(cx), Some(320.));
+        // Inline close: 200 ms on 0,0.35 0.15,1; the pane is mid-way at 50 ms.
+        act(cx, &|w, cx| w.click("nav-view-toggle", cx));
+        step(cx, 50);
+        let mid = width(cx).unwrap();
+        assert!(mid > 48. && mid < 320., "closing at 50 ms: {mid}");
+        step(cx, 160);
+        assert_eq!(width(cx), Some(48.));
+        act(cx, &|w, cx| w.click("nav-view-toggle", cx));
+        step(cx, 210);
+        assert_eq!(width(cx), Some(320.));
+
+        // LeftCompact: the 48 px column; the toggle opens an overlay over
+        // 350 ms; Escape closes it within 120 ms.
+        act(cx, &|w, cx| w.click("nav-mode-2", cx));
+        assert_eq!(width(cx), Some(48.));
+        assert!(!has(cx, "nav-view-light-dismiss"));
+        act(cx, &|w, cx| w.click("nav-view-toggle", cx));
+        step(cx, 100);
+        let opening = width(cx).unwrap();
+        assert!(
+            opening > 48. && opening < 320.,
+            "opening at 100 ms: {opening}"
+        );
+        step(cx, 260);
+        assert_eq!(width(cx), Some(320.));
+        assert!(has(cx, "nav-view-light-dismiss"));
+        act(cx, &|w, cx| w.press("escape", cx));
+        step(cx, 130);
+        assert_eq!(width(cx), Some(48.));
+        assert!(!has(cx, "nav-view-light-dismiss"));
+        // A press outside the pane closes it, and so does invoking an item.
+        act(cx, &|w, cx| w.click("nav-view-toggle", cx));
+        step(cx, 360);
+        act(cx, &|w, cx| w.click("nav-view-light-dismiss", cx));
+        step(cx, 130);
+        assert_eq!(width(cx), Some(48.));
+        act(cx, &|w, cx| w.click("nav-view-toggle", cx));
+        step(cx, 360);
+        act(cx, &|w, cx| w.click("nav-item-4", cx));
+        step(cx, 130);
+        assert_eq!(width(cx), Some(48.));
+
+        // LeftMinimal: no pane until the toggle above the content opens it.
+        act(cx, &|w, cx| w.click("nav-mode-3", cx));
+        assert_eq!(width(cx), None);
+        act(cx, &|w, cx| w.click("nav-view-minimal-toggle", cx));
+        step(cx, 360);
+        assert_eq!(width(cx), Some(320.));
+        act(cx, &|w, cx| w.press("escape", cx));
+        step(cx, 130);
+        assert_eq!(width(cx), None);
+
+        // Auto in the 760 px sample frame is Compact (641 to 1007 px).
+        act(cx, &|w, cx| w.click("nav-mode-0", cx));
+        assert_eq!(width(cx), Some(48.));
     }
 
     #[gpui_kit::test]
@@ -2726,6 +2837,43 @@ mod tests {
                 cx.advance_clock(Duration::from_millis(400));
                 cx.run_until_parked();
                 cx.run_until_parked();
+                // NavigationView pane: the overlay opening in LeftCompact
+                // (350 ms) and the inline pane closing in Left (200 ms).
+                for (mode, label, frames) in [
+                    ("nav-mode-2", "overlay-open", [0, 60, 120, 350]),
+                    ("nav-mode-1", "inline-close", [0, 50, 100, 200]),
+                ] {
+                    cx.update_window(handle, |_, window, cx| {
+                        window.click("gallery-nav-navigation", cx);
+                        window.render_frame(cx);
+                        window.click(mode, cx);
+                        window.render_frame(cx);
+                        window.click("nav-view-toggle", cx);
+                        window.render_frame(cx);
+                    })
+                    .unwrap();
+                    let mut at = 0;
+                    for ms in frames {
+                        cx.advance_clock(Duration::from_millis(ms - at));
+                        at = ms;
+                        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                            .unwrap();
+                        cx.capture_screenshot(handle)
+                            .unwrap()
+                            .save(output.join(format!("gallery-motion-nav-{label}-{ms}ms.png")))
+                            .unwrap();
+                    }
+                    cx.advance_clock(Duration::from_millis(400));
+                    cx.run_until_parked();
+                }
+                // Back to the open Left pane for the static shots.
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("nav-view-toggle", cx);
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.advance_clock(Duration::from_millis(400));
+                cx.run_until_parked();
                 cx.update(|cx| cx.set_reduce_motion(true));
             }
             // Navigation page.
@@ -2744,6 +2892,29 @@ mod tests {
                 .unwrap()
                 .save(output.join(format!("gallery-navigation-{name}.png")))
                 .unwrap();
+            // The other display modes: LeftCompact with its overlay open,
+            // LeftMinimal closed and open; then back to Left.
+            for (clicks, shot) in [
+                (&["nav-mode-2", "nav-view-toggle"][..], "compact-open"),
+                (&["nav-mode-3"][..], "minimal"),
+                (&["nav-view-minimal-toggle"][..], "minimal-open"),
+                (&["nav-mode-1"][..], ""),
+            ] {
+                cx.update_window(handle, |_, window, cx| {
+                    for id in clicks {
+                        window.click(*id, cx);
+                        window.render_frame(cx);
+                    }
+                })
+                .unwrap();
+                cx.run_until_parked();
+                if !shot.is_empty() {
+                    cx.capture_screenshot(handle)
+                        .unwrap()
+                        .save(output.join(format!("gallery-navigation-{name}-{shot}.png")))
+                        .unwrap();
+                }
+            }
 
             for (page, id) in pages::Specimen::PAGES {
                 cx.update_window(handle, |_, window, cx| {
