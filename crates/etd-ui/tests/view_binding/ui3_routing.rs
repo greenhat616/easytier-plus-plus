@@ -228,6 +228,36 @@ fn service_access_page_is_removed_when_the_role_or_host_form_changes(cx: &mut Te
     .unwrap();
 }
 
+/// A resize that changes the display mode closes an open overlay pane and
+/// returns keyboard focus to the new mode's pane toggle.
+#[gpui_kit::test]
+fn a_resize_closes_the_overlay_pane_and_refocuses_the_toggle(cx: &mut TestAppContext) {
+    let h = harness(cx);
+    h.push_store(live_store(), cx);
+    cx.simulate_window_resize(
+        h.window,
+        gpui_kit::size(gpui_kit::px(800.), gpui_kit::px(720.)),
+    );
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("pro-nav-toggle", cx);
+        w.render_frame(cx);
+        assert!(w.find("pro-nav-light-dismiss").visible());
+    })
+    .unwrap();
+    cx.simulate_window_resize(
+        h.window,
+        gpui_kit::size(gpui_kit::px(600.), gpui_kit::px(720.)),
+    );
+    cx.run_until_parked();
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("pro-nav-light-dismiss").is_none());
+        assert_eq!(w.find("pro-nav-minimal-toggle").focused(), Some(true));
+    })
+    .unwrap();
+}
+
 /// Below 641 px the pane is LeftMinimal: the page stays visible (and
 /// watched) under the closed pane, the toggle opens the pane over it, and
 /// picking an item closes the pane and shows that page.

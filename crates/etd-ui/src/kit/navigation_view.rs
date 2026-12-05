@@ -157,8 +157,9 @@ fn openness(
         let fresh = s.display != Some(display);
         s.display = Some(display);
         if fresh {
-            // A new layout starts with its overlay closed and no motion.
-            s.overlay_open = false;
+            // A new layout starts with its overlay closed and no motion;
+            // closing it this way also returns focus to the toggle.
+            s.close_overlay();
             let open = display == DisplayMode::Expanded && s.pane_open;
             s.motion = None;
             s.shown = if open { 1. } else { 0. };
