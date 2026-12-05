@@ -257,8 +257,15 @@ jobs:
             [W]::SetForegroundWindow($h) | Out-Null
             Start-Sleep 6
             $root = $AE::FromHandle($h)
-            $toggle = $root.FindFirst($TS::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'TogglePaneButton')))
-            if (-not $toggle) { throw "TogglePaneButton not found for $name" }
+            # Gallery 3 hides NavigationView's own toggle and shows the
+            # TitleBar's, which sets IsPaneOpen; NavigationView's is the fallback.
+            $toggle = $null
+            foreach ($id in @('PART_PaneToggleButton', 'TogglePaneButton')) {
+              if (-not $toggle) {
+                $toggle = $root.FindFirst($TS::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $id)))
+              }
+            }
+            if (-not $toggle) { throw "no pane toggle found for $name" }
             $b = $toggle.Current.BoundingRectangle
             Write-Host "$name toggle at $b"
             $w = [Math]::Min($width, 700)
