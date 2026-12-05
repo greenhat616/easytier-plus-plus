@@ -9,13 +9,13 @@ use std::time::Duration;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    base::{LogicalStyledExt as _, animation::cubic_bezier},
+    base::{FocusTrapElement as _, LogicalStyledExt as _, animation::cubic_bezier},
     component::{Size, button::ButtonVariant},
     div, px,
 };
 
 use crate::i18n::t;
-use crate::kit::ui::{BtnStyle, action_button};
+use crate::kit::ui::{BtnStyle, action_button_focusable};
 use crate::theme;
 
 /// `PaneDisplayMode` for the left pane.
@@ -79,6 +79,8 @@ pub struct NavigationState {
     motion: Option<(bool, f32, std::time::Instant)>,
     /// How open the pane was last frame, 0 to 1.
     shown: f32,
+    /// An overlay pane just closed: focus goes back to the pane toggle.
+    restore_focus: bool,
 }
 
 impl Default for NavigationState {
@@ -89,6 +91,7 @@ impl Default for NavigationState {
             display: None,
             motion: None,
             shown: 1.,
+            restore_focus: false,
         }
     }
 }
@@ -96,7 +99,10 @@ impl Default for NavigationState {
 impl NavigationState {
     /// Closes an overlay pane, as NavigationView does when an item is
     /// invoked in Compact or Minimal mode (ClosePaneIfNeccessaryAfterItemIsClicked).
+    /// Keyboard focus then returns to the pane toggle, as SplitView returns
+    /// it to the element focused before the pane opened.
     pub fn close_overlay(&mut self) {
+        self.restore_focus |= self.overlay_open;
         self.overlay_open = false;
     }
 
@@ -232,19 +238,38 @@ pub fn navigation_view(
     let pane_w = closed_len + (open_pane_length - closed_len) * f;
     let compact = f == 0.;
     let overlay = display != DisplayMode::Expanded;
-    // Opening an overlay pane moves focus into the NavigationView, so
-    // Escape reaches it as it does from WinUI's pane.
-    let focus = window
-        .use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| {
-            cx.focus_handle()
-        })
-        .read(cx)
-        .clone();
+    // Opening an overlay pane moves focus into it and Tab stays inside it;
+    // closing it returns focus to the toggle that opened it, unless the
+    // page took focus meanwhile.
+    let mut handle = |name: &str| {
+        window
+            .use_keyed_state(SharedString::from(format!("{id}-{name}")), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone()
+    };
+    let pane_focus = handle("pane-focus");
+    let toggle_focus = handle("toggle-focus");
+    let minimal_focus = handle("minimal-focus");
+    let restore = state.update(cx, |s, _| {
+        let restore = s.restore_focus && !s.overlay_open;
+        s.restore_focus &= !restore;
+        restore
+    });
+    if restore && (window.focused(cx).is_none() || pane_focus.contains_focused(window, cx)) {
+        let target = if display == DisplayMode::Minimal {
+            minimal_focus.clone()
+        } else {
+            toggle_focus.clone()
+        };
+        window.defer(cx, move |window, cx| window.focus(&target, cx));
+    }
 
     let toggle = {
         let state = state.clone();
-        let focus = focus.clone();
-        action_button(
+        let focus = pane_focus.clone();
+        action_button_focusable(
             SharedString::from(format!("{id}-toggle")),
             if open {
                 t!("kit.close_navigation")
@@ -254,14 +279,18 @@ pub fn navigation_view(
             BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
                 .icon("fluent/navigation.svg")
                 .icon_only(),
+            &toggle_focus,
             move |_, window, cx| {
                 let opened = state.update(cx, |s, _| {
                     if s.display == Some(DisplayMode::Expanded) {
                         s.pane_open = !s.pane_open;
                         false
+                    } else if s.overlay_open {
+                        s.close_overlay();
+                        false
                     } else {
-                        s.overlay_open = !s.overlay_open;
-                        s.overlay_open
+                        s.overlay_open = true;
+                        true
                     }
                 });
                 if opened {
@@ -359,24 +388,31 @@ pub fn navigation_view(
     } else {
         0.
     };
-    let mut body = div()
+    // The content goes straight into its positioned column, with no wrapper
+    // level: every level costs main-thread stack in layout. Minimal's toggle
+    // row is a sibling above it.
+    let minimal = display == DisplayMode::Minimal;
+    let body = div()
         .absolute()
-        .top_0()
+        .top(px(if minimal { HEADER_ROW } else { 0. }))
         .bottom_0()
         .inset_s(px(content_start + slide), cx)
         .w(width - px(content_start))
         .flex()
-        .flex_col();
-    if display == DisplayMode::Minimal {
+        .flex_col()
+        .child(content);
+    let mut minimal_row = None;
+    if minimal {
         let minimal_toggle = {
             let state = state.clone();
-            let focus = focus.clone();
-            action_button(
+            let focus = pane_focus.clone();
+            action_button_focusable(
                 SharedString::from(format!("{id}-minimal-toggle")),
                 t!("kit.open_navigation"),
                 BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
                     .icon("fluent/navigation.svg")
                     .icon_only(),
+                &minimal_focus,
                 move |_, window, cx| {
                     state.update(cx, |s, _| s.overlay_open = true);
                     window.focus(&focus, cx);
@@ -384,18 +420,24 @@ pub fn navigation_view(
                 },
             )
         };
-        body = body.child(header(minimal_toggle, true, cx));
+        minimal_row = Some(
+            div()
+                .absolute()
+                .top_0()
+                .inset_s(px(0.), cx)
+                .w(width)
+                .child(header(minimal_toggle, true, cx)),
+        );
     }
-    let body = body.child(div().flex_1().min_h_0().child(content));
 
     let mut root = div()
         .id(id)
         .test_support()
-        .track_focus(&focus)
         .relative()
         .size_full()
         .overflow_hidden()
-        .child(body);
+        .child(body)
+        .children(minimal_row);
     if overlay && open {
         let dismiss = state.clone();
         root = root.child(
@@ -405,7 +447,7 @@ pub fn navigation_view(
                 .absolute()
                 .inset_0()
                 .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
-                    dismiss.update(cx, |s, _| s.overlay_open = false);
+                    dismiss.update(cx, |s, _| s.close_overlay());
                     window.refresh();
                     cx.stop_propagation();
                 }),
@@ -413,14 +455,20 @@ pub fn navigation_view(
         let escape = state.clone();
         root = root.on_key_down(move |event, window, cx| {
             if event.keystroke.key == "escape" {
-                escape.update(cx, |s, _| s.overlay_open = false);
+                escape.update(cx, |s, _| s.close_overlay());
                 window.refresh();
                 cx.stop_propagation();
             }
         });
     }
     if show_pane {
-        root = root.child(pane_el);
+        let pane_el = pane_el.track_focus(&pane_focus);
+        // The trap takes the pane's own id: it stands in for the pane element.
+        root = if overlay && open {
+            root.child(pane_el.focus_trap(SharedString::from(format!("{id}-pane")), &pane_focus))
+        } else {
+            root.child(pane_el)
+        };
     }
     root.into_any_element()
 }

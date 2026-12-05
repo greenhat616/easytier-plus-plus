@@ -1544,10 +1544,34 @@ mod tests {
         step(cx, 260);
         assert_eq!(width(cx), Some(320.));
         assert!(has(cx, "nav-view-light-dismiss"));
+        // Tab cycles inside the open pane and never reaches the page behind
+        // it: from the toggle it comes back to the toggle.
+        let focused = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle, |_, window, _| window.find(id).focused())
+                .unwrap()
+                == Some(true)
+        };
+        act(cx, &|w, cx| w.press("tab", cx));
+        let mut back = false;
+        for _ in 0..16 {
+            act(cx, &|w, cx| w.press("tab", cx));
+            for outside in ["nav-mode-0", "nav-mode-1", "nav-mode-2", "nav-mode-3"] {
+                assert!(!focused(cx, outside), "Tab left the pane for {outside}");
+            }
+            if focused(cx, "nav-view-toggle") {
+                back = true;
+                break;
+            }
+        }
+        assert!(back, "Tab never came back to the pane toggle");
+        // Closing returns focus to the toggle, as SplitView does.
+        act(cx, &|w, cx| w.press("tab", cx));
+        assert!(!focused(cx, "nav-view-toggle"));
         act(cx, &|w, cx| w.press("escape", cx));
         step(cx, 130);
         assert_eq!(width(cx), Some(48.));
         assert!(!has(cx, "nav-view-light-dismiss"));
+        assert!(focused(cx, "nav-view-toggle"));
         // A press outside the pane closes it, and so does invoking an item.
         act(cx, &|w, cx| w.click("nav-view-toggle", cx));
         step(cx, 360);

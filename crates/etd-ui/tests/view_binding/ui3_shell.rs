@@ -523,11 +523,13 @@ fn elevated_user_host_refused_offers_the_service(cx: &mut TestAppContext) {
 fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_overflow() {
     // etd-ui reserves an 8 MiB main-thread stack (build.rs; Windows' default is
     // 1 MiB, macOS and Linux give 8 MiB). Win32 WndProc / gpui_windows dispatch
-    // uses some of it before GPUI renders, and unoptimized debug builds have very
-    // large render frames (FluentButton::render alone reserves ~330 KiB). Run the
-    // full GPUI render + banners + editor + reclaim flow on a 2 MiB thread: about
-    // three times today's debug need, so a runaway frame or recursion still
-    // overflows deterministically in CI on every OS, well before 8 MiB would.
+    // uses some of it before GPUI renders, and unoptimized debug builds have
+    // large render frames, and each element level costs stack in layout. Run
+    // the full GPUI render + banners + editor + reclaim flow on a 2 MiB thread.
+    // Measured on Windows (dev profile, debuginfo off, 2026-12): this test
+    // fails at 752 KiB and passes at 780 KiB, so 2 MiB is about 2.6 times the
+    // need; a runaway frame or recursion still overflows deterministically in
+    // CI on every OS, well before 8 MiB would.
     let handle = std::thread::Builder::new()
         .name("win-constrained-stack-repro".into())
         .stack_size(2 * 1024 * 1024)
