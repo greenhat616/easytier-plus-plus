@@ -328,11 +328,13 @@ pub fn navigation_view(
         );
     if overlay && f > 0. {
         // NavigationViewDefaultPaneBackground: in-app acrylic (its fallback
-        // colour), over the content with the flyout stroke and shadow.
+        // colour), over the content with the flyout stroke and shadow, and
+        // the SplitView's OverlayCornerRadius (8) on its end corners.
         // It takes the pointer, so a press on it never reaches the
         // light-dismiss layer beneath.
         pane_el = pane_el
             .occlude()
+            .rounded_e(px(8.), cx)
             .bg(theme::flyout_fill(cx))
             .border_e(px(1.), cx)
             .border_color(theme::flyout_stroke(cx))
