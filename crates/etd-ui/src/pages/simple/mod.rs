@@ -324,23 +324,38 @@ fn render_page(
 #[inline(never)]
 fn picker(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let m = view.controller.model.read(cx);
-    let mut list = div()
+    let weak = cx.entity().downgrade();
+    let items = m
+        .store
+        .instances
+        .iter()
+        .map(|(id, entry)| {
+            let id = id.clone();
+            let name: gpui_kit::SharedString = entry.display_name().to_owned().into();
+            let weak = weak.clone();
+            crate::kit::list::InvokeItem {
+                id: gpui_kit::SharedString::from(format!("simple-pick-{}", id.0)).into(),
+                label: name.clone(),
+                content: div().child(name).into_any_element(),
+                on_invoke: std::rc::Rc::new(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.controller.pick_instance(id.clone(), cx);
+                    });
+                }),
+            }
+        })
+        .collect();
+    div()
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_lg().child(t!("UI1-ui.pick")));
-    for (id, entry) in &m.store.instances {
-        let id = id.clone();
-        list = list.child(action_button(
-            gpui_kit::SharedString::from(format!("simple-pick-{}", id.0)),
-            entry.display_name().to_owned(),
-            BtnStyle::new(ButtonVariant::Default, Size::Medium).full_width(),
-            cx.listener(move |this, _, _, cx| {
-                this.controller.pick_instance(id.clone(), cx);
-            }),
-        ));
-    }
-    list.into_any_element()
+        .child(div().text_lg().child(t!("UI1-ui.pick")))
+        .child(crate::kit::list::invoke_list(
+            "simple-pick",
+            t!("UI1-ui.pick"),
+            items,
+        ))
+        .into_any_element()
 }
 
 pub(crate) fn tray_status(tray: &SimpleTrayModel) -> String {

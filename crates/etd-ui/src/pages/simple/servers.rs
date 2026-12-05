@@ -2,6 +2,7 @@
 use crate::{
     i18n::t,
     kit::{
+        list::list_item,
         progress::{empty_state, loading_state},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -16,7 +17,7 @@ use etd_app::{
 };
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, TestSupportExt as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div,
 };
@@ -73,18 +74,11 @@ fn node_card(
 ) -> AnyElement {
     let uri = node.uri.clone();
     let muted = cx.theme().muted_foreground;
-    div()
-        .id(("public-node", index))
-        .test_support()
-        .w_full()
+    let details = div()
+        .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_1()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
         .child(
             div()
                 .id(("public-node-name", index))
@@ -121,30 +115,45 @@ fn node_card(
                 .text_xs()
                 .text_color(muted)
                 .child(t!("UI2-nodes.no_relay"))
-        }))
-        .child(action_button(
-            SharedString::from(format!("public-node-select-{index}")),
-            t!("UI2-nodes.choose"),
-            BtnStyle::new(ButtonVariant::Default, Size::Small)
-                .full_width()
-                .disabled(disabled),
-            cx.listener(move |this, _, _, cx| {
-                let current = this.controller.model.read(cx);
-                if !this.simple_form.public_nodes_open
-                    || (!this.simple_form.public_nodes_from_settings
-                        && current.simple_vm().action != SimpleAction::Connect)
-                    || !matches!(&current.store.public_nodes, PublicNodesState::Ready(nodes)
+        }));
+    let choose = action_button(
+        SharedString::from(format!("public-node-select-{index}")),
+        t!("UI2-nodes.choose"),
+        BtnStyle::new(ButtonVariant::Default, Size::Small).disabled(disabled),
+        cx.listener(move |this, _, _, cx| {
+            let current = this.controller.model.read(cx);
+            if !this.simple_form.public_nodes_open
+                || (!this.simple_form.public_nodes_from_settings
+                    && current.simple_vm().action != SimpleAction::Connect)
+                || !matches!(&current.store.public_nodes, PublicNodesState::Ready(nodes)
                         if nodes.iter().any(|node| node.uri == uri))
-                {
-                    return;
-                }
-                if !this.simple_form.servers.contains(&uri) {
-                    this.simple_form.servers.push(uri.clone());
-                }
-                close(this, cx);
-            }),
-        ))
-        .into_any_element()
+            {
+                return;
+            }
+            if !this.simple_form.servers.contains(&uri) {
+                this.simple_form.servers.push(uri.clone());
+            }
+            close(this, cx);
+        }),
+    );
+    let label = [Some(node.name.clone()), Some(node.uri.clone())]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(t!("host.list_separator"));
+    list_item(
+        ("public-node", index),
+        label,
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(details)
+            .child(div().flex_shrink_0().child(choose))
+            .into_any_element(),
+        cx,
+    )
 }
 
 #[inline(never)]
@@ -206,9 +215,21 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             ));
         }
         PublicNodesState::Ready(nodes) => {
-            for (index, node) in nodes.iter().enumerate() {
-                body = body.child(node_card(index, node, disabled, cx));
-            }
+            let rows = nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| node_card(index, node, disabled, cx))
+                .collect::<Vec<_>>();
+            body = body.child(
+                div()
+                    .id("public-nodes-list")
+                    .test_support()
+                    .role(gpui_kit::Role::List)
+                    .aria_label(t!("UI2-nodes.title"))
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            );
         }
         PublicNodesState::Failed(error) => {
             body = body.child(
