@@ -359,15 +359,21 @@ pub fn navigation_view(
     } else {
         0.
     };
-    let mut body = div()
+    // The content goes straight into its positioned column, with no wrapper
+    // level: every level costs main-thread stack in layout. Minimal's toggle
+    // row is a sibling above it.
+    let minimal = display == DisplayMode::Minimal;
+    let body = div()
         .absolute()
-        .top_0()
+        .top(px(if minimal { HEADER_ROW } else { 0. }))
         .bottom_0()
         .inset_s(px(content_start + slide), cx)
         .w(width - px(content_start))
         .flex()
-        .flex_col();
-    if display == DisplayMode::Minimal {
+        .flex_col()
+        .child(content);
+    let mut minimal_row = None;
+    if minimal {
         let minimal_toggle = {
             let state = state.clone();
             let focus = focus.clone();
@@ -384,9 +390,15 @@ pub fn navigation_view(
                 },
             )
         };
-        body = body.child(header(minimal_toggle, true, cx));
+        minimal_row = Some(
+            div()
+                .absolute()
+                .top_0()
+                .inset_s(px(0.), cx)
+                .w(width)
+                .child(header(minimal_toggle, true, cx)),
+        );
     }
-    let body = body.child(div().flex_1().min_h_0().child(content));
 
     let mut root = div()
         .id(id)
@@ -395,7 +407,8 @@ pub fn navigation_view(
         .relative()
         .size_full()
         .overflow_hidden()
-        .child(body);
+        .child(body)
+        .children(minimal_row);
     if overlay && open {
         let dismiss = state.clone();
         root = root.child(
