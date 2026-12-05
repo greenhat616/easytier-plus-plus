@@ -85,7 +85,8 @@ fn onboarding_remembers_session_without_starting_a_host_and_modes_switch_live(
     cx.update_window(harness.window, |_, window, cx| {
         window.click("simple-settings", cx);
         for _ in 0..12 {
-            if window.find("simple-switch-pro").visible() {
+            let viewport = window.find("simple-scroll-4").bounds();
+            if window.find("simple-switch-pro").bounds().bottom() <= viewport.bottom() {
                 break;
             }
             window.scroll(

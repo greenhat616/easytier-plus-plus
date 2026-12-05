@@ -1941,9 +1941,9 @@ mod tests {
             assert_eq!(view.read(cx).clicks, 1);
             window.click("gallery-switch-0", cx);
             assert_eq!(window.find("gallery-switch-0").checked(), Some(true));
-            window.click("theme-dark", cx);
+            window.click("theme-2", cx);
             assert!(cx.theme().is_dark());
-            window.click("theme-light", cx);
+            window.click("theme-1", cx);
             assert!(!cx.theme().is_dark());
             assert!(window.find("gallery-info-actionbar-0").visible());
             window.click("gallery-info-close-0", cx);

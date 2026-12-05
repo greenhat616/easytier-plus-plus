@@ -204,9 +204,9 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
         assert!(window.find("btn-select-instance-a").visible());
         window.click("collapse", cx);
         assert_eq!(window.find("collapse").label(), Some("Collapse navigation"));
-        assert!(window.try_find("theme-follow-system").is_none());
+        assert!(window.try_find("theme-0").is_none());
         window.click("pro-settings", cx);
-        assert!(window.find("theme-follow-system").visible());
+        assert!(window.find("theme-0").visible());
     })
     .unwrap();
 }
@@ -308,21 +308,18 @@ fn theme_menu_switches_live_without_reopening_window(cx: &mut TestAppContext) {
 
     cx.update_window(harness.window, |_, window, cx| {
         window.click("pro-settings", cx);
-        assert_eq!(
-            window.find("theme-follow-system").label(),
-            Some("Follow system (selected)")
-        );
+        assert_eq!(window.find("theme-0").label(), Some("Follow system"));
+        assert_eq!(window.find("theme-0").checked(), Some(true));
         let system_dark = ThemeMode::from(window.appearance()).is_dark();
-        for (id, choice, expected) in [
-            ("theme-dark", "Dark", true),
-            ("theme-light", "Light", false),
-            ("theme-follow-system", "Follow system", system_dark),
+        for (id, expected) in [
+            ("theme-2", true),
+            ("theme-1", false),
+            ("theme-0", system_dark),
         ] {
             window.click(id, cx);
             assert_eq!(Theme::global(cx).is_dark(), expected);
             window.render_frame(cx);
-            let label = format!("{choice} (selected)");
-            assert_eq!(window.find(id).label(), Some(label.as_str()));
+            assert_eq!(window.find(id).checked(), Some(true));
         }
     })
     .unwrap();

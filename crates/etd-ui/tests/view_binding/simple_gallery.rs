@@ -797,7 +797,13 @@ fn exercise_states(output: Option<&Path>) {
         c.scroll_settings_to("simple-switch-pro");
         c.click("simple-switch-pro");
         c.click("pro-settings");
-        c.click("pro-simple-mode");
+        // The narrow window shows the mode button below the fold.
+        c.app
+            .update_window(c.main, |_, w, cx| {
+                super::harness::click_scrolled(w, "pro-settings-page", "pro-simple-mode", cx)
+            })
+            .unwrap();
+        c.app.run_until_parked();
         c.page("s5-preexisting-room", "simple-room-not-owned");
         c.click("simple-room-not-owned-dismiss");
         // The receiver belongs to the fake bridge only. Capture the single

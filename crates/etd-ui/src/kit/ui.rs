@@ -505,46 +505,37 @@ pub fn theme_menu(cx: &App) -> AnyElement {
     theme_menu_when(|_| true, cx)
 }
 
+/// The app theme as WinUI RadioButtons under an "Appearance" header, in a
+/// card: Follow system, Light, Dark (ids `theme-0` to `theme-2`).
 pub(crate) fn theme_menu_when(
     writable: impl Fn(&App) -> bool + Clone + 'static,
     cx: &App,
 ) -> AnyElement {
     use crate::{preferences::ThemePreference, theme};
+    const CHOICES: [ThemePreference; 3] = [
+        ThemePreference::FollowSystem,
+        ThemePreference::Light,
+        ThemePreference::Dark,
+    ];
     let current = theme::preference(cx);
-    let mut menu = div()
-        .mt_auto()
-        .pt_3()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("control.appearance")),
-        );
-    for (id, choice) in [
-        ("theme-follow-system", ThemePreference::FollowSystem),
-        ("theme-light", ThemePreference::Light),
-        ("theme-dark", ThemePreference::Dark),
-    ] {
-        let writable = writable.clone();
-        menu = menu.child(FluentAlignedRow {
-            id: id.into(),
-            label: crate::preferences::theme_label(choice).into(),
-            selected: current == choice,
-            appearance_choice: true,
-            disabled: !writable(cx),
-            on_click: Box::new(move |_, window, cx| {
+    let labels = CHOICES.map(crate::preferences::theme_label);
+    let selected = CHOICES.iter().position(|c| *c == current).unwrap_or(0);
+    let disabled = !writable(cx);
+    crate::kit::layout::card("theme-card", cx)
+        .child(crate::kit::controls::fluent_radio_group(
+            "theme",
+            t!("control.appearance"),
+            &labels,
+            selected,
+            disabled,
+            move |ix, window, cx| {
                 if writable(cx) {
-                    crate::theme::set_preference(choice, window, cx);
+                    crate::theme::set_preference(CHOICES[*ix], window, cx);
                 }
-            }),
-        });
-    }
-    menu.into_any_element()
+            },
+            cx,
+        ))
+        .into_any_element()
 }
 
 /// Start-aligned row button for clickable list entries. The containing card
@@ -559,7 +550,6 @@ pub fn list_choice_button(
         id: id.into(),
         label: label.into(),
         selected,
-        appearance_choice: false,
         disabled: false,
         on_click: Box::new(on_click),
     }
@@ -571,7 +561,6 @@ struct FluentAlignedRow {
     id: ElementId,
     label: SharedString,
     selected: bool,
-    appearance_choice: bool,
     disabled: bool,
     on_click: ClickHandler,
 }
@@ -584,12 +573,7 @@ impl RenderOnce for FluentAlignedRow {
         let subtle = crate::theme::subtle_fill_secondary(cx);
         let pressed = crate::theme::subtle_fill_tertiary(cx);
         let selected = self.selected;
-        let appearance = self.appearance_choice;
-        let aria_label = if appearance && selected {
-            t!("control.selected", label = self.label).into()
-        } else {
-            self.label.clone()
-        };
+        let aria_label = self.label.clone();
         // BodyTextBlockStyle 14/20: an explicit line box keeps descenders
         // of Segoe UI Variable inside truncate()'s overflow clip.
         let label = div()
@@ -617,25 +601,9 @@ impl RenderOnce for FluentAlignedRow {
             } else {
                 t.foreground
             })
-            .bg(if appearance && selected {
-                subtle
-            } else {
-                t.transparent
-            })
+            .bg(t.transparent)
             .hover(|s| s.bg(subtle))
             .active(|s| s.bg(pressed))
-            .children(appearance.then(|| {
-                let slot = div().size(px(16.)).flex_shrink_0();
-                if selected {
-                    slot.child(
-                        Icon::default()
-                            .path("fluent/checkmark.svg")
-                            .with_size(Size::Medium),
-                    )
-                } else {
-                    slot
-                }
-            }))
             .child(if selected {
                 label.font_semibold()
             } else {
@@ -648,7 +616,7 @@ impl RenderOnce for FluentAlignedRow {
             .min_w_0()
             .child(btn)
             .children(focus_visual(focus.is_focused(window), window, cx));
-        if appearance { row } else { row.flex_1() }
+        row.flex_1()
     }
 }
 
