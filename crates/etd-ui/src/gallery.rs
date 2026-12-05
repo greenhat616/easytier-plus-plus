@@ -1633,6 +1633,45 @@ mod tests {
         panic!("Tab never reached {id}");
     }
 
+    /// The PasswordBox reveal button unmasks only while held down.
+    #[gpui_kit::test]
+    fn password_reveal_button_unmasks_only_while_held(cx: &mut TestAppContext) {
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Gallery::new(window, cx))
+            })
+            .unwrap()
+        });
+        let reveal = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .within("gallery-password")
+                    .find("password-reveal")
+                    .bounds()
+                    .center()
+            })
+            .unwrap();
+        let masked = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).inputs[2].read(cx).presentation().is_masked())
+        };
+        let mut vcx = gpui_kit::VisualTestContext::from_window(handle, cx);
+        assert!(masked(&mut vcx));
+        vcx.simulate_mouse_move(reveal, None, Default::default());
+        vcx.simulate_mouse_down(reveal, gpui_kit::MouseButton::Left, Default::default());
+        assert!(!masked(&mut vcx));
+        vcx.simulate_mouse_up(reveal, gpui_kit::MouseButton::Left, Default::default());
+        assert!(masked(&mut vcx));
+        // Released outside the button, it hides the password too.
+        vcx.simulate_mouse_down(reveal, gpui_kit::MouseButton::Left, Default::default());
+        let outside = reveal + gpui_kit::point(px(0.), px(200.));
+        vcx.simulate_mouse_move(outside, gpui_kit::MouseButton::Left, Default::default());
+        vcx.simulate_mouse_up(outside, gpui_kit::MouseButton::Left, Default::default());
+        assert!(masked(&mut vcx));
+    }
+
     /// The invoke list is one Tab stop with roving focus: arrows move
     /// between rows, Enter invokes, and Tab leaves the list from any row.
     #[gpui_kit::test]

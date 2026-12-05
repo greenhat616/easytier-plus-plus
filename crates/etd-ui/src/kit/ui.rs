@@ -844,7 +844,9 @@ impl FluentInput {
             input = input.cleanable(true);
         }
         if self.password {
-            input = input.content_type(InputContentType::Password).mask_toggle();
+            input = input
+                .content_type(InputContentType::Password)
+                .suffix(reveal_button(&self.state, self.disabled, cx));
         }
         if let Some(prefix) = self.prefix {
             input = input.prefix(prefix);
@@ -860,6 +862,52 @@ impl FluentInput {
         }
         frame.child(input).into_any_element()
     }
+}
+
+/// WinUI PasswordBox's RevealButton (PasswordRevealMode Peek): an eye glyph
+/// at the end of the box that shows the password while it is held down and
+/// hides it again on release. Like WinUI's, it is not a Tab stop.
+#[inline(never)]
+fn reveal_button(state: &Entity<InputState>, disabled: bool, cx: &App) -> AnyElement {
+    let ink = if disabled {
+        crate::theme::text_disabled(cx)
+    } else {
+        crate::theme::text_secondary(cx)
+    };
+    let hover = crate::theme::subtle_fill_secondary(cx);
+    let pressed = crate::theme::subtle_fill_tertiary(cx);
+    let show = state.clone();
+    let hide = state.clone();
+    let hide_out = state.clone();
+    let button = div()
+        .id("password-reveal")
+        .test_support()
+        .role(gpui_kit::Role::Button)
+        .aria_label(t!("kit.reveal_password"))
+        .w(px(30.))
+        .h(px(24.))
+        .rounded(px(4.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(super::navigation::glyph("fluent/eye.svg", 14., ink));
+    if disabled {
+        return button.into_any_element();
+    }
+    button
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(pressed))
+        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            show.update(cx, |input, cx| input.set_masked(false, window, cx));
+            cx.stop_propagation();
+        })
+        .on_mouse_up(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            hide.update(cx, |input, cx| input.set_masked(true, window, cx));
+        })
+        .on_mouse_up_out(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            hide_out.update(cx, |input, cx| input.set_masked(true, window, cx));
+        })
+        .into_any_element()
 }
 
 impl RenderOnce for FluentInput {
