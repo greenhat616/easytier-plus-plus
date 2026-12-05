@@ -10,8 +10,7 @@ use crate::{
 };
 use etd_app::simple::vm::SimpleAction;
 use gpui_kit::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _,
-    component::ActiveTheme as _, div, px,
+    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
 };
 use std::rc::Rc;
 
@@ -64,20 +63,9 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     if rows.is_empty() {
         return div().into_any_element();
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("UI2-lobby.recent_rooms")),
-        )
-        .child(invoke_list(
-            "simple-recent",
-            t!("UI2-lobby.recent_rooms"),
-            rows,
-        ))
-        .into_any_element()
+    crate::kit::ui::labeled(
+        t!("UI2-lobby.recent_rooms"),
+        invoke_list("simple-recent", t!("UI2-lobby.recent_rooms"), rows).into_any_element(),
+        cx,
+    )
 }

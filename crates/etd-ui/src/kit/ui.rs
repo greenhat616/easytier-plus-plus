@@ -505,8 +505,9 @@ pub fn theme_menu(cx: &App) -> AnyElement {
     theme_menu_when(|_| true, cx)
 }
 
-/// The app theme as WinUI RadioButtons under an "Appearance" header, in a
-/// card: Follow system, Light, Dark (ids `theme-0` to `theme-2`).
+/// The app theme as WinUI RadioButtons under an "Appearance" header:
+/// Follow system, Light, Dark (ids `theme-0` to `theme-2`). Bare, like the
+/// language RadioButtons it sits under in settings.
 pub(crate) fn theme_menu_when(
     writable: impl Fn(&App) -> bool + Clone + 'static,
     cx: &App,
@@ -521,21 +522,19 @@ pub(crate) fn theme_menu_when(
     let labels = CHOICES.map(crate::preferences::theme_label);
     let selected = CHOICES.iter().position(|c| *c == current).unwrap_or(0);
     let disabled = !writable(cx);
-    crate::kit::layout::card("theme-card", cx)
-        .child(crate::kit::controls::fluent_radio_group(
-            "theme",
-            t!("control.appearance"),
-            &labels,
-            selected,
-            disabled,
-            move |ix, window, cx| {
-                if writable(cx) {
-                    crate::theme::set_preference(CHOICES[*ix], window, cx);
-                }
-            },
-            cx,
-        ))
-        .into_any_element()
+    crate::kit::controls::fluent_radio_group(
+        "theme",
+        t!("control.appearance"),
+        &labels,
+        selected,
+        disabled,
+        move |ix, window, cx| {
+            if writable(cx) {
+                crate::theme::set_preference(CHOICES[*ix], window, cx);
+            }
+        },
+        cx,
+    )
 }
 
 /// Start-aligned row button for clickable list entries. The containing card
