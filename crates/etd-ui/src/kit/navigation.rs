@@ -83,7 +83,15 @@ pub fn nav_view_item(
         let item = item.tooltip(crate::kit::feedback::fluent_tooltip(label));
         return keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element());
     }
-    item = item.child(div().flex_1().min_w_0().ms(px(4.), cx).child(label));
+    item = item.child(
+        div()
+            .id("nav-label")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .ms(px(4.), cx)
+            .child(label),
+    );
     if let Some(open) = expanded {
         item = item
             .aria_expanded(open)

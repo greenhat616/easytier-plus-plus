@@ -19,12 +19,11 @@ use gpui_kit::{
         SwitchThumb, SwitchTrack,
     },
     component::{
-        ActiveTheme as _, Collapsible, Disableable as _, FocusableExt as _, Icon, Selectable as _,
-        Sizable as _, Size, StyledExt as _,
+        ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, Selectable as _, Sizable as _,
+        Size, StyledExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
         input::{Input, InputContentType, InputState},
         progress::ProgressCircle,
-        sidebar::SidebarItem,
     },
     div, point, px, rgb,
 };
@@ -1236,145 +1235,6 @@ impl RenderOnce for FluentSwitch {
                     })
                     .child(label)
             }))
-    }
-}
-
-type NavClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-/// Navigation row used by the Kit Sidebar. It owns only the appearance;
-/// Sidebar handles the expanded/icon-only transition, scrolling and layout.
-#[derive(Clone)]
-pub struct FluentNavItem {
-    id: ElementId,
-    label: SharedString,
-    regular_icon: &'static str,
-    filled_icon: &'static str,
-    selected: bool,
-    collapsed: bool,
-    handler: NavClickHandler,
-}
-
-impl FluentNavItem {
-    pub fn new(
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        regular_icon: &'static str,
-        filled_icon: &'static str,
-        selected: bool,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            regular_icon,
-            filled_icon,
-            selected,
-            collapsed: false,
-            handler: std::rc::Rc::new(handler),
-        }
-    }
-}
-
-impl Collapsible for FluentNavItem {
-    fn is_collapsed(&self) -> bool {
-        self.collapsed
-    }
-    fn collapsed(mut self, collapsed: bool) -> Self {
-        self.collapsed = collapsed;
-        self
-    }
-}
-
-impl SidebarItem for FluentNavItem {
-    #[inline(never)]
-    fn render(
-        self,
-        _id: impl Into<ElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        let focus = focus_for(&self.id, window, cx);
-        let t = cx.theme();
-        let selected = self.selected;
-        let collapsed = self.collapsed;
-        let subtle = crate::theme::subtle_fill_secondary(cx);
-        let pressed = crate::theme::subtle_fill_tertiary(cx);
-        let bg = if selected { subtle } else { t.transparent };
-        let icon = if selected {
-            self.filled_icon
-        } else {
-            self.regular_icon
-        };
-        let handler = self.handler;
-        let rtl = LayoutDirection::global(cx).is_rtl();
-        let pill = div()
-            .id("fluent-nav-pill")
-            .test_support()
-            .absolute()
-            .top(px(8.))
-            .w(px(3.))
-            .h(px(16.))
-            .rounded_full()
-            .bg(t.primary);
-        let pill = if rtl { pill.right_0() } else { pill.left_0() };
-        let mut btn = BaseButton::new(self.id)
-            .track_focus(&focus)
-            .accessibility_label(self.label.clone())
-            .selected(selected)
-            .aria_selected(selected)
-            .relative()
-            .w_full()
-            .h(px(32.))
-            .rounded(px(4.))
-            .bg(bg)
-            .text_sm()
-            .text_color(t.sidebar_foreground)
-            .flex_row_dir(cx)
-            .items_center()
-            .gap_2()
-            .hover(|s| s.bg(subtle))
-            .active(|s| s.bg(pressed))
-            .on_click(move |event, window, cx| handler(event, window, cx));
-        btn = if collapsed {
-            btn.justify_center()
-        } else {
-            btn.px_3().justify_start()
-        };
-        btn = btn.child(
-            Icon::default()
-                .path(icon)
-                .with_size(Size::Medium)
-                .text_color(if selected {
-                    t.primary
-                } else {
-                    t.sidebar_foreground
-                }),
-        );
-        if !collapsed {
-            let label = div()
-                .id("nav-label")
-                .test_support()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .child(self.label);
-            btn = btn.child(if selected {
-                label.font_semibold()
-            } else {
-                label
-            });
-        }
-        if selected {
-            btn = btn.child(pill);
-        }
-        div()
-            .relative()
-            .w_full()
-            .my_0p5()
-            .child(btn)
-            .children(focus_visual(focus.is_focused(window), window, cx))
     }
 }
 

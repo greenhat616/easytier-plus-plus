@@ -13,9 +13,8 @@ use crate::{
     kit::field::{FieldState, field},
     kit::search::search_box,
     kit::ui::{
-        BtnStyle, FluentInfoBar, FluentNavItem, InfoSeverity, action_button, fluent_switch,
-        list_choice_button, list_selection_surface, password_field, progress_ring, text_field,
-        theme_menu,
+        BtnStyle, FluentInfoBar, InfoSeverity, action_button, fluent_switch, list_choice_button,
+        list_selection_surface, password_field, progress_ring, text_field,
     },
     preferences::ThemePreference,
     theme,
@@ -26,10 +25,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, TitlebarOptions, Window,
     WindowBounds, WindowOptions,
     base::LogicalStyledExt as _,
-    component::{
-        ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant, input::InputState,
-        sidebar::Sidebar,
-    },
+    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant, input::InputState},
     div, px, size,
 };
 
@@ -109,7 +105,10 @@ struct Gallery {
     editor: editor_pages::Demo,
     data: data_pages::Demo,
     list_selected: usize,
-    collapsed: bool,
+    /// The gallery's own NavigationView.
+    nav: Entity<crate::kit::navigation_view::NavigationState>,
+    /// The page the selection indicator moves from.
+    nav_from: usize,
     closed: [bool; 4],
     clicks: usize,
     pseudo: bool,
@@ -145,7 +144,8 @@ impl Gallery {
             editor: editor_pages::Demo::new(window, cx),
             data: data_pages::Demo::new(window, cx),
             list_selected: 1,
-            collapsed: false,
+            nav: cx.new(|_| crate::kit::navigation_view::NavigationState::default()),
+            nav_from: 0,
             closed: [false; 4],
             clicks: 0,
             pseudo: false,
@@ -154,244 +154,230 @@ impl Gallery {
     }
 }
 
-#[inline(never)]
-fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -> AnyElement {
-    let toggle = action_button(
-        "gallery-collapse",
-        if view.collapsed {
-            t!("gallery.expand_gallery_navigation")
-        } else {
-            t!("gallery.collapse_gallery_navigation")
-        },
-        BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
-            .icon("fluent/navigation.svg")
-            .icon_only(),
-        cx.listener(|this, _, _, cx| {
-            this.collapsed = !this.collapsed;
-            cx.notify();
-        }),
-    );
-    let header = div()
-        .flex_row_dir(cx)
-        .items_center()
-        .gap_2()
-        .h(px(40.))
-        .child(toggle)
-        .children((!view.collapsed).then(|| {
-            div()
-                .font_semibold()
-                .text_size(px(14.))
-                .child(t!("gallery.fluent_gallery"))
-        }));
-    // The icon, gap and sidebar/button insets take 72 px. Measure all
-    // translated labels before choosing the expanded width so changing
-    // pages never shifts the content, including in the pseudo-locale.
-    let mut sidebar_width = px(220.);
-    let mut nav_style = window.text_style();
-    nav_style.font_family = cx.theme().font_family.clone();
-    nav_style.font_weight = gpui_kit::FontWeight::SEMIBOLD;
-    let mut nav = |page: Page,
-                   id: &'static str,
-                   label: &'static str,
-                   icon: &'static str,
-                   filled: &'static str,
-                   cx: &mut Context<Gallery>| {
-        let run = nav_style.to_run(label.len());
-        let line = window
-            .text_system()
-            .shape_line(label.into(), px(14.), &[run], None);
-        sidebar_width = sidebar_width.max(line.width.ceil() + px(72.));
-        FluentNavItem::new(
-            id,
-            label,
-            icon,
-            filled,
-            view.page == page
+/// The gallery's pages in pane order: page, item id, label, icon. Settings
+/// is last and sits in the pane footer.
+fn gallery_pages() -> [(Page, &'static str, &'static str, &'static str); 18] {
+    [
+        (
+            Page::Controls,
+            "gallery-nav-controls",
+            t!("gallery.controls"),
+            "fluent/globe.svg",
+        ),
+        (
+            Page::BasicInput,
+            "gallery-nav-basic-input",
+            t!("gallery.basic_input"),
+            "fluent/checkmark-circle.svg",
+        ),
+        (
+            Page::Menus,
+            "gallery-nav-menus",
+            t!("gallery.menus_toolbars"),
+            "fluent/more-horizontal.svg",
+        ),
+        (
+            Page::Dialogs,
+            "gallery-nav-dialogs",
+            t!("gallery.dialogs_flyouts"),
+            "fluent/chat.svg",
+        ),
+        (
+            Page::Navigation,
+            "gallery-nav-navigation",
+            t!("gallery.navigation"),
+            "fluent/navigation.svg",
+        ),
+        (
+            Page::Layout,
+            "gallery-nav-layout",
+            t!("gallery.layout"),
+            "fluent/grid.svg",
+        ),
+        (
+            Page::Feedback,
+            "gallery-nav-feedback",
+            t!("gallery.status_info"),
+            "fluent/info.svg",
+        ),
+        (
+            Page::Kit(pages::Specimen::Index),
+            "gallery-nav-kit",
+            t!("kit.shell_data"),
+            "fluent/grid.svg",
+        ),
+        (
+            Page::Editor(editor_pages::Specimen::Index),
+            "gallery-nav-editor",
+            t!("kit.editor_inputs"),
+            "fluent/edit.svg",
+        ),
+        (
+            Page::Data(data_pages::Specimen::Index),
+            "gallery-nav-data",
+            t!("kit.charts_logs"),
+            "fluent/grid.svg",
+        ),
+        (
+            Page::Transitions,
+            "gallery-nav-page-transitions",
+            t!("gallery.page_transitions"),
+            "fluent/arrow-right.svg",
+        ),
+        (
+            Page::ThemeTransitions,
+            "gallery-nav-theme-transitions",
+            t!("gallery.theme_transitions"),
+            "fluent/arrow-sync.svg",
+        ),
+        (
+            Page::Implicit,
+            "gallery-nav-implicit",
+            t!("gallery.implicit_transitions"),
+            "fluent/arrow-clockwise.svg",
+        ),
+        (
+            Page::Parallax,
+            "gallery-nav-parallax",
+            t!("gallery.parallaxview"),
+            "fluent/grid.svg",
+        ),
+        (
+            Page::Connected,
+            "gallery-nav-connected",
+            t!("gallery.connected_animation"),
+            "fluent/link.svg",
+        ),
+        (
+            Page::Composition,
+            "gallery-nav-composition",
+            t!("gallery.composition"),
+            "fluent/color.svg",
+        ),
+        (
+            Page::Easing,
+            "gallery-nav-easing",
+            t!("gallery.easing_functions"),
+            "fluent/play.svg",
+        ),
+        (
+            Page::Settings,
+            "gallery-nav-settings",
+            t!("gallery.settings"),
+            "fluent/settings.svg",
+        ),
+    ]
+}
+
+/// Where `page` sits in [`gallery_pages`]; specimen pages select their group.
+fn gallery_page_index(page: Page) -> usize {
+    gallery_pages()
+        .iter()
+        .position(|(p, ..)| {
+            *p == page
                 || matches!(
-                    (view.page, page),
+                    (page, *p),
                     (Page::Kit(_), Page::Kit(_))
                         | (Page::Editor(_), Page::Editor(_))
                         | (Page::Data(_), Page::Data(_))
-                ),
-            cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
-            }),
-        )
-    };
-    let first = nav(
-        Page::Controls,
-        "gallery-nav-controls",
-        t!("gallery.controls"),
-        "fluent/globe.svg",
-        "fluent/globe-filled.svg",
-        cx,
-    );
-    let kit = nav(
-        Page::Kit(pages::Specimen::Index),
-        "gallery-nav-kit",
-        t!("kit.shell_data"),
-        "fluent/grid.svg",
-        "fluent/grid.svg",
-        cx,
-    );
-    let editor = nav(
-        Page::Editor(editor_pages::Specimen::Index),
-        "gallery-nav-editor",
-        t!("kit.editor_inputs"),
-        "fluent/edit.svg",
-        "fluent/edit.svg",
-        cx,
-    );
-    let data = nav(
-        Page::Data(data_pages::Specimen::Index),
-        "gallery-nav-data",
-        t!("kit.charts_logs"),
-        "fluent/grid.svg",
-        "fluent/grid.svg",
-        cx,
-    );
-    let settings = nav(
-        Page::Settings,
-        "gallery-nav-settings",
-        t!("gallery.settings"),
-        "fluent/settings.svg",
-        "fluent/settings.svg",
-        cx,
-    );
-    let basic = nav(
-        Page::BasicInput,
-        "gallery-nav-basic-input",
-        t!("gallery.basic_input"),
-        "fluent/checkmark-circle.svg",
-        "fluent/checkmark-circle-filled.svg",
-        cx,
-    );
-    let menus = nav(
-        Page::Menus,
-        "gallery-nav-menus",
-        t!("gallery.menus_toolbars"),
-        "fluent/more-horizontal.svg",
-        "fluent/more-horizontal.svg",
-        cx,
-    );
-    let dialogs = nav(
-        Page::Dialogs,
-        "gallery-nav-dialogs",
-        t!("gallery.dialogs_flyouts"),
-        "fluent/chat.svg",
-        "fluent/chat.svg",
-        cx,
-    );
-    let navigation = nav(
-        Page::Navigation,
-        "gallery-nav-navigation",
-        t!("gallery.navigation"),
-        "fluent/navigation.svg",
-        "fluent/navigation.svg",
-        cx,
-    );
-    let layout = nav(
-        Page::Layout,
-        "gallery-nav-layout",
-        t!("gallery.layout"),
-        "fluent/grid.svg",
-        "fluent/grid.svg",
-        cx,
-    );
-    let feedback = nav(
-        Page::Feedback,
-        "gallery-nav-feedback",
-        t!("gallery.status_info"),
-        "fluent/info.svg",
-        "fluent/info.svg",
-        cx,
-    );
-    let page_transitions = nav(
-        Page::Transitions,
-        "gallery-nav-page-transitions",
-        t!("gallery.page_transitions"),
-        "fluent/arrow-right.svg",
-        "fluent/arrow-right.svg",
-        cx,
-    );
-    let theme_transitions = nav(
-        Page::ThemeTransitions,
-        "gallery-nav-theme-transitions",
-        t!("gallery.theme_transitions"),
-        "fluent/arrow-sync.svg",
-        "fluent/arrow-sync.svg",
-        cx,
-    );
-    let implicit = nav(
-        Page::Implicit,
-        "gallery-nav-implicit",
-        t!("gallery.implicit_transitions"),
-        "fluent/arrow-clockwise.svg",
-        "fluent/arrow-clockwise.svg",
-        cx,
-    );
-    let parallax = nav(
-        Page::Parallax,
-        "gallery-nav-parallax",
-        t!("gallery.parallaxview"),
-        "fluent/grid.svg",
-        "fluent/grid.svg",
-        cx,
-    );
-    let connected = nav(
-        Page::Connected,
-        "gallery-nav-connected",
-        t!("gallery.connected_animation"),
-        "fluent/link.svg",
-        "fluent/link.svg",
-        cx,
-    );
-    let composition = nav(
-        Page::Composition,
-        "gallery-nav-composition",
-        t!("gallery.composition"),
-        "fluent/color.svg",
-        "fluent/color.svg",
-        cx,
-    );
-    let easing = nav(
-        Page::Easing,
-        "gallery-nav-easing",
-        t!("gallery.easing_functions"),
-        "fluent/play.svg",
-        "fluent/play.svg",
-        cx,
-    );
-    let mut sidebar = Sidebar::new("gallery-sidebar")
-        .w(sidebar_width)
-        .h_full()
-        .bg(theme::chrome_fill(cx, cx.theme().sidebar))
-        .border_0()
-        .collapsed(view.collapsed)
-        .header(header)
-        .child(first)
-        .child(basic)
-        .child(menus)
-        .child(dialogs)
-        .child(navigation)
-        .child(layout)
-        .child(feedback)
-        .child(kit)
-        .child(editor)
-        .child(data)
-        .child(page_transitions)
-        .child(theme_transitions)
-        .child(implicit)
-        .child(parallax)
-        .child(connected)
-        .child(composition)
-        .child(easing)
-        .child(settings);
-    if !view.collapsed {
-        sidebar = sidebar.footer(div().w_full().child(theme_menu(cx)));
+                )
+        })
+        .unwrap_or(0)
+}
+
+/// The gallery shell: the kit NavigationView (Auto) around `content`.
+#[inline(never)]
+fn gallery_shell(
+    view: &Gallery,
+    content: AnyElement,
+    window: &mut Window,
+    cx: &mut Context<Gallery>,
+) -> AnyElement {
+    use crate::kit::navigation::{nav_selection_indicator, nav_view_item};
+    use crate::kit::navigation_view::{OPEN_PANE_LENGTH, PaneDisplayMode, navigation_view};
+    let entries = gallery_pages();
+    // Measure the translated labels (pseudo-locale included) so the open
+    // pane fits the longest; the icon column, gaps and margins take 80 px.
+    let mut style = window.text_style();
+    style.font_family = cx.theme().font_family.clone();
+    let mut open_len = OPEN_PANE_LENGTH;
+    for (_, _, label, _) in &entries {
+        let run = style.to_run(label.len());
+        let line = window
+            .text_system()
+            .shape_line((*label).into(), px(14.), &[run], None);
+        open_len = open_len.max(f32::from(line.width.ceil()) + 80.);
     }
-    sidebar.into_any_element()
+    let selected = gallery_page_index(view.page);
+    let from = view.nav_from;
+    let settings = entries.len() - 1;
+    let entity = cx.entity().downgrade();
+    let state = view.nav.clone();
+    let pane =
+        move |frame: crate::kit::navigation_view::PaneFrame, _: &mut Window, cx: &mut App| {
+            let item = |ix: usize, cx: &mut App| {
+                let (page, id, label, icon) = entries[ix];
+                let entity = entity.clone();
+                let state = state.clone();
+                nav_view_item(
+                    id,
+                    Some(icon),
+                    label,
+                    0,
+                    ix == selected,
+                    None,
+                    frame.compact,
+                    move |_: &mut Window, cx: &mut App| {
+                        state.update(cx, |s, _| s.close_overlay());
+                        entity
+                            .update(cx, |this, cx| {
+                                this.nav_from = gallery_page_index(this.page);
+                                this.page = page;
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                    cx,
+                )
+            };
+            let mut list = div().relative().flex().flex_col();
+            for ix in 0..settings {
+                list = list.child(item(ix, cx));
+            }
+            if selected != settings {
+                let from = if from == settings { selected } else { from };
+                list = list.child(nav_selection_indicator(
+                    "gallery-nav-indicator",
+                    0.,
+                    from,
+                    selected,
+                    cx,
+                ));
+            }
+            let mut footer = div().relative().pb_1().child(item(settings, cx));
+            if selected == settings {
+                footer = footer.child(nav_selection_indicator(
+                    "gallery-nav-settings-indicator",
+                    0.,
+                    0,
+                    0,
+                    cx,
+                ));
+            }
+            (vec![list.into_any_element()], footer.into_any_element())
+        };
+    navigation_view(
+        "gallery-nav-view",
+        &view.nav,
+        PaneDisplayMode::Auto,
+        window.viewport_size().width,
+        open_len,
+        t!("gallery.fluent_gallery").into(),
+        pane,
+        content,
+        window,
+        cx,
+    )
 }
 
 #[inline(never)]
@@ -753,7 +739,6 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar = gallery_sidebar(self, window, cx);
         let (title, body): (&str, Vec<AnyElement>) = match self.page {
             Page::Controls => (
                 t!("gallery.component_gallery"),
@@ -814,95 +799,89 @@ impl Render for Gallery {
                 motion_pages::easing_page(self, window, cx),
             ),
         };
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(52.))
+                    .flex_shrink_0()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .justify_between()
+                    .px(px(24.))
+                    .child(div().font_semibold().text_size(px(24.)).child(title))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(24.))
+                            // Doc#24's +40 % pseudo-locale check.
+                            .child(crate::kit::ui::fluent_switch(
+                                "gallery-pseudo",
+                                t!("gallery.pseudo_locale"),
+                                self.pseudo,
+                                false,
+                                cx.listener(|this, on: &bool, window, cx| {
+                                    this.pseudo = *on;
+                                    crate::i18n::pseudo::set(*on);
+                                    this.kit.localize(window, cx);
+                                    for (input, hint) in this.inputs.iter().zip([
+                                        t!("gallery.type_here"),
+                                        t!("gallery.filled"),
+                                        t!("gallery.demo_only"),
+                                    ]) {
+                                        input.update(cx, |input, cx| {
+                                            input.set_placeholder(hint, window, cx)
+                                        });
+                                    }
+                                    // Only the disabled sample is ours to replace. Preserve editable user input.
+                                    this.inputs[1].update(cx, |input, cx| {
+                                        input.set_value(t!("gallery.example_value"), window, cx)
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("gallery.actions", count = self.clicks)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("gallery-scroll")
+                    .test_support()
+                    .track_focus(&self.kit.content_focus)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .bg(theme::content_layer_fill(cx))
+                    .rounded_tl(px(8.))
+                    .border_t_1()
+                    .border_l_1()
+                    .border_color(theme::card_stroke(cx))
+                    .px(px(24.))
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .children(body),
+            );
+        let shell = gallery_shell(self, content.into_any_element(), window, cx);
         crate::i18n::root()
             .id("gallery-root")
             .test_support()
             .size_full()
-            .flex_row_dir(cx)
             .bg(theme::chrome_fill(cx, cx.theme().background))
             .text_color(cx.theme().foreground)
-            .child(sidebar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .h(px(52.))
-                            .flex_shrink_0()
-                            .flex_row_dir(cx)
-                            .items_center()
-                            .justify_between()
-                            .px(px(24.))
-                            .child(div().font_semibold().text_size(px(24.)).child(title))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(24.))
-                                    // Doc#24's +40 % pseudo-locale check.
-                                    .child(crate::kit::ui::fluent_switch(
-                                        "gallery-pseudo",
-                                        t!("gallery.pseudo_locale"),
-                                        self.pseudo,
-                                        false,
-                                        cx.listener(|this, on: &bool, window, cx| {
-                                            this.pseudo = *on;
-                                            crate::i18n::pseudo::set(*on);
-                                            this.kit.localize(window, cx);
-                                            for (input, hint) in this.inputs.iter().zip([
-                                                t!("gallery.type_here"),
-                                                t!("gallery.filled"),
-                                                t!("gallery.demo_only"),
-                                            ]) {
-                                                input.update(cx, |input, cx| {
-                                                    input.set_placeholder(hint, window, cx)
-                                                });
-                                            }
-                                            // Only the disabled sample is ours to replace. Preserve editable user input.
-                                            this.inputs[1].update(cx, |input, cx| {
-                                                input.set_value(
-                                                    t!("gallery.example_value"),
-                                                    window,
-                                                    cx,
-                                                )
-                                            });
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(t!("gallery.actions", count = self.clicks)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("gallery-scroll")
-                            .test_support()
-                            .track_focus(&self.kit.content_focus)
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .bg(theme::content_layer_fill(cx))
-                            .rounded_tl(px(8.))
-                            .border_t_1()
-                            .border_l_1()
-                            .border_color(theme::card_stroke(cx))
-                            .px(px(24.))
-                            .py_4()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .children(body),
-                    ),
-            )
+            .child(shell)
     }
 }
 
@@ -2095,10 +2074,14 @@ mod tests {
             assert_eq!(view.read(cx).clicks, 1);
             window.click("gallery-switch-0", cx);
             assert_eq!(window.find("gallery-switch-0").checked(), Some(true));
+            window.click("gallery-nav-settings", cx);
+            window.render_frame(cx);
             window.click("theme-2", cx);
             assert!(cx.theme().is_dark());
             window.click("theme-1", cx);
             assert!(!cx.theme().is_dark());
+            window.click("gallery-nav-controls", cx);
+            window.render_frame(cx);
             assert!(window.find("gallery-info-actionbar-0").visible());
             window.click("gallery-info-close-0", cx);
             assert!(window.try_find("gallery-info-actionbar-0").is_none());

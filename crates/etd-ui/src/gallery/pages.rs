@@ -425,6 +425,15 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
             .max_w(px(1000.))
             .flex()
             .flex_col()
+            .child(
+                div().mt(px(30.)).child(settings_section(
+                    t!("gallery.app_theme"),
+                    card("gallery-theme-card", cx)
+                        .child(crate::kit::ui::theme_menu(cx))
+                        .into_any_element(),
+                    cx,
+                )),
+            )
             .child(div().mt(px(30.)).child(settings_section(
                 t!("sample.appearance_behavior"),
                 cards(vec![
