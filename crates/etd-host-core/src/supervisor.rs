@@ -2162,8 +2162,15 @@ impl Supervisor {
             )
         });
         let mut assigned: Option<InterfaceInfo> = None;
-        if unnamed && let Ok(found) = deps.observer.interfaces_owned_by(live.pid).await {
-            assigned = found.into_iter().next();
+        if unnamed {
+            let lookup = deps.observer.interfaces_owned_by(live.pid);
+            let found = match deadline {
+                Some(d) => tokio::time::timeout_at(d, lookup).await.ok(),
+                None => Some(lookup.await),
+            };
+            if let Some(Ok(found)) = found {
+                assigned = found.into_iter().next();
+            }
         }
         let mut still = Vec::new();
         for e in std::mem::take(&mut live.pending) {
@@ -2198,15 +2205,10 @@ impl Supervisor {
                         name: Some(info.name.clone()),
                         guid: guid.clone(),
                     };
-                    deps.observer
-                        .observe(e.kind, &key)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|mut o| {
-                            o.key = Some(key);
-                            o
-                        })
+                    observe(e.kind, &key).await.ok().flatten().map(|mut o| {
+                        o.key = Some(key);
+                        o
+                    })
                 }
                 (ObjectKey::RoutesVia { interface: None }, Some(info)) => {
                     let key = ObjectKey::RoutesVia {
