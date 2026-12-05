@@ -794,7 +794,14 @@ fn capture_product_layout_screenshots() {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("pro-settings", cx);
-            window.click(gpui_kit::SharedString::from(format!("theme-{theme}")), cx);
+            window.click(
+                if theme == "dark" {
+                    "theme-2"
+                } else {
+                    "theme-1"
+                },
+                cx,
+            );
             window.click("btn-new-network", cx);
             window.render_frame(cx);
             assert!(window.find("banner-no-host").visible());
