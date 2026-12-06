@@ -165,15 +165,11 @@ impl Column {
     fn value(self, n: &Node) -> String {
         match self {
             Name => {
-                let mut name = if n.hostname.is_empty() {
+                return if n.hostname.is_empty() {
                     t!("UI3-detail.members.peer", id = n.peer_id)
                 } else {
                     n.hostname.clone()
                 };
-                if n.is_self {
-                    name.push_str(t!("UI3-detail.network.self"));
-                }
-                return name;
             }
             Ipv4 if !n.ipv4_cidr.is_empty() => return n.ipv4_cidr.clone(),
             Ipv6 if !n.ipv6_cidr.is_empty() => return n.ipv6_cidr.clone(),
@@ -270,10 +266,11 @@ impl NodeTable {
             let mut fields = COLUMNS
                 .iter()
                 .map(|c| {
-                    (
-                        SharedString::from(c.metadata().1),
-                        SharedString::from(c.value(node)),
-                    )
+                    let mut val = c.value(node);
+                    if *c == Name && node.is_self {
+                        val.push_str(t!("UI3-detail.network.self"));
+                    }
+                    (SharedString::from(c.metadata().1), SharedString::from(val))
                 })
                 .collect::<Vec<_>>();
             fields.push((
@@ -288,7 +285,9 @@ impl NodeTable {
                 },
             ));
             styles.push(RowStyle {
-                accent: node.is_self,
+                tag: node
+                    .is_self
+                    .then(|| SharedString::from(t!("UI3-detail.network.self_tag"))),
                 leaving: row.left_at,
                 numeric: self.visible.iter().map(|c| c.numeric(node)).collect(),
             });
@@ -301,12 +300,18 @@ impl NodeTable {
                 let (_, label, min_width) = c.metadata();
                 let mut width = px(min_width);
                 if matches!(c, Name | Ipv4 | Ipv6 | Latency | Traffic) {
-                    for (_, row) in &rows {
+                    for ((_, row), style) in rows.iter().zip(&styles) {
                         let measured = table::padded_text_width(&row.cells[ix], window);
-                        // The first column also contains the expander and its gap.
-                        // Bound long hostnames so they cannot displace the address columns.
+                        // The first column also contains the expander, its gap,
+                        // and the own-node tag pill when present. Bound long
+                        // hostnames so they cannot displace the address columns.
                         let needed = if *c == Name {
-                            (measured + px(20.)).min(px(280.))
+                            let tag_extra = style
+                                .tag
+                                .as_ref()
+                                .map(|tag| table::padded_text_width(tag, window) + px(6.))
+                                .unwrap_or(px(0.));
+                            (measured + px(20.) + tag_extra).min(px(300.))
                         } else {
                             measured
                         };
@@ -321,7 +326,7 @@ impl NodeTable {
             .collect();
         let height = (window.viewport_size().height - px(120.))
             .clamp(px(90.), px(430.))
-            .min(px(58. + snapshots.len().min(12) as f32 * 44.))
+            .min(px(40. + snapshots.len().min(12) as f32 * 36.))
             .max(px(60.));
         let table = LiveTable {
             id: "nodes-table",

@@ -2515,11 +2515,15 @@ fn demo_table(cx: &mut Context<Gallery>) -> Entity<DataTable> {
                     label: t!("UI3-detail.network.addresses").into(),
                     width: px(200.),
                 },
+                Column {
+                    label: t!("kit.transport").into(),
+                    width: px(120.),
+                },
             ],
             NODES
                 .iter()
                 .map(|&(name, ip, protocol)| Row {
-                    cells: vec![name.into(), ip.into()],
+                    cells: vec![name.into(), ip.into(), protocol.into()],
                     details: vec![
                         (
                             t!("kit.connection").into(),

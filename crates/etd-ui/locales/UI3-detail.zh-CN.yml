@@ -73,6 +73,7 @@ UI3-detail.network.secret_configured: "由后台服务保管（应用不会保�
 UI3-detail.network.select_hint: "选择左侧的网络以查看状态和活动。"
 UI3-detail.network.select_instance: "请选择网络以查看详情"
 UI3-detail.network.self: "（本机）"
+UI3-detail.network.self_tag: "本机"
 UI3-detail.network.start: "启动"
 UI3-detail.network.start_deferred: "另一个网络正在使用共享资源，启动已推迟。"
 UI3-detail.network.state: "状态"
