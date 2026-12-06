@@ -6,10 +6,10 @@ use crate::{
         connected::{self, ConnectedConfig},
         feedback::{Status, status_badge},
         navigation::{
-            InfoBadge, PaneItem, group_header, nav_selection_indicator, nav_view_item_content,
+            InfoBadge, NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, group_header,
+            nav_command_item, nav_view_item_content,
         },
         navigation_view::{DisplayMode, NavigationState, PaneFrame},
-        ui::{BtnStyle, action_button},
     },
     model::{Section, UiModel},
     theme,
@@ -17,31 +17,78 @@ use crate::{
 use etd_app::pro::vm::{NetworkRow, StatusDot, SystemPage};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window,
-    component::{Size, button::ButtonVariant},
-    div, px,
+    SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
+/// A selectable row of the pane.
+#[derive(Clone, PartialEq)]
+enum Pick {
+    Network(etd_contract::InstanceId),
+    NewNetwork,
+    Page(SystemPage),
+    /// Settings, the footer's one item.
+    Settings,
+}
+
+/// The pane body's rows in order, each one [`NAV_ITEM_STRIDE`] slot:
+/// the two group headers (which a compact pane collapses) and the items;
+/// Settings heads the footer.
+struct Layout {
+    networks: Vec<etd_contract::InstanceId>,
+    pages: Vec<SystemPage>,
+}
+
+impl Layout {
+    /// Where `pick`'s row starts.
+    fn slot(&self, pick: &Pick, compact: bool) -> Option<PaneSlot> {
+        if *pick == Pick::Settings {
+            return Some(PaneSlot::Footer(0.));
+        }
+        self.top(pick, compact).map(PaneSlot::Body)
+    }
+
+    /// Where a body `pick`'s slot starts, in px down the body.
+    fn top(&self, pick: &Pick, compact: bool) -> Option<f32> {
+        let header = if compact { 0. } else { NAV_ITEM_STRIDE };
+        let n = self.networks.len() as f32;
+        let slot = |items: f32, headers: f32| items * NAV_ITEM_STRIDE + headers * header;
+        match pick {
+            Pick::Network(id) => self
+                .networks
+                .iter()
+                .position(|row| row == id)
+                .map(|ix| slot(ix as f32, 1.)),
+            Pick::NewNetwork => Some(slot(n, 1.)),
+            Pick::Page(page) => self
+                .pages
+                .iter()
+                .position(|p| p == page)
+                .map(|ix| slot(n + 1. + ix as f32, 2.)),
+            Pick::Settings => None,
+        }
+    }
+}
+
+/// The pane's selection and the one it moves from, so the indicator can
+/// slide between any two rows, footer included, as NavigationView's does.
 pub(super) struct Indicator {
-    id: etd_contract::InstanceId,
-    from: usize,
-    to: usize,
+    from: Pick,
+    to: Pick,
+    /// Where `to` sat in the open pane.
+    top: PaneSlot,
 }
 
 impl Indicator {
-    fn selected(previous: Option<&Self>, networks: &[NetworkRow], to: usize) -> Self {
-        let id = networks[to].id.clone();
+    fn selected(previous: Option<&Self>, to: Pick, layout: &Layout) -> Option<Self> {
+        let top = layout.slot(&to, false)?;
         let from = match previous {
-            // Reordering the same selection moves its marker with the row.
-            Some(prev) if prev.id == id && prev.to != to => to,
-            Some(prev) if prev.id == id => prev.from,
-            Some(prev) => networks
-                .iter()
-                .position(|row| row.id == prev.id)
-                .unwrap_or(to),
-            None => to,
+            // Rows inserted above the selection move its marker with the row.
+            Some(prev) if prev.to == to && prev.top != top => to.clone(),
+            Some(prev) if prev.to == to => prev.from.clone(),
+            Some(prev) => prev.to.clone(),
+            None => to.clone(),
         };
-        Self { id, from, to }
+        Some(Self { from, to, top })
     }
 }
 
@@ -131,40 +178,38 @@ fn network_item(
         let name = SharedString::from(network.name.clone());
         let label = if source {
             connected::connected(title_key, move |_, _| {
-                div()
-                    .truncate()
-                    .text_sm()
-                    .child(name.clone())
-                    .into_any_element()
+                div().truncate().child(name.clone()).into_any_element()
             })
         } else {
-            div().truncate().text_sm().child(name).into_any_element()
+            div().truncate().child(name).into_any_element()
         };
-        if network.simple {
-            trailing.push(status_badge(
-                SharedString::from(format!("network-simple-{key}")),
-                Status::Neutral,
-                t!("UI3-shell.simple_badge"),
-                cx,
-            ));
+        // The open pane is too narrow for the name and several badges: one
+        // badge stays, the most telling one, and the rest are in the
+        // tooltip and on the network's page.
+        let badge = if network.saved_only {
+            Some(("network-local-only", state.to_owned()))
+        } else if let Some(count) = count {
+            Some(("network-online", count))
+        } else {
+            network
+                .simple
+                .then(|| ("network-simple", t!("UI3-shell.simple_badge").to_owned()))
+        };
+        if let Some((id, text)) = badge {
+            trailing.push(
+                div()
+                    .flex_shrink_0()
+                    .max_w(px(96.))
+                    .child(status_badge(
+                        SharedString::from(format!("{id}-{key}")),
+                        Status::Neutral,
+                        text,
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
         }
-        if network.saved_only {
-            trailing.push(status_badge(
-                SharedString::from(format!("network-local-only-{key}")),
-                Status::Neutral,
-                state,
-                cx,
-            ));
-        }
-        if let Some(count) = count {
-            trailing.push(status_badge(
-                SharedString::from(format!("network-online-{key}")),
-                Status::Neutral,
-                count,
-                cx,
-            ));
-        }
-        let label = div().h(px(20.)).child(label);
+        let label = div().h(px(20.)).min_w(px(72.)).child(label);
         if network.saved_only {
             label.text_color(muted).into_any_element()
         } else {
@@ -178,12 +223,6 @@ fn network_item(
             button_id, tip, badge, label, trailing, selected, on_click, cx,
         ))
         .into_any_element()
-}
-
-/// The 4 px start/end and 2 px top/bottom item margin (NavigationViewItemButtonMargin
-/// 4,2) that network rows apply themselves; the pane has no padding of its own.
-fn inset(item: AnyElement) -> AnyElement {
-    div().px_1().py(px(2.)).child(item).into_any_element()
 }
 
 fn system_item(
@@ -218,47 +257,84 @@ fn system_item(
         ),
     };
     let section = Section::from(page);
-    inset(
-        PaneItem {
-            label: label.into(),
-            icon,
-            selected: active == section,
-            badge: (page == SystemPage::Cleanup && cleanup > 0).then(|| {
-                (
-                    InfoBadge::Count(cleanup),
-                    t!("shell.reclaim_count", reclaim_count = cleanup).into(),
-                )
-            }),
-        }
-        .render(
-            id,
-            compact,
-            move |_, cx| target.invoke(cx, |view, cx| view.controller.select_section(section, cx)),
+    let selected = active == section;
+    let on_click = move |_: &mut Window, cx: &mut App| {
+        target.invoke(cx, |view, cx| view.controller.select_section(section, cx))
+    };
+    // The cleanup count is an InfoBadge at the item's end; the compact
+    // pane shows it on the icon.
+    if page == SystemPage::Cleanup && cleanup > 0 {
+        let badge = InfoBadge::Count(cleanup).render(
+            (gpui_kit::ElementId::from(id), "badge"),
+            t!("shell.reclaim_count", reclaim_count = cleanup).into(),
             cx,
-        ),
-    )
+        );
+        let fg = gpui_kit::component::ActiveTheme::theme(cx).foreground;
+        let glyph = crate::kit::navigation::glyph(icon, 16., fg);
+        let (icon, trailing) = if compact {
+            (
+                div()
+                    .relative()
+                    .child(glyph)
+                    .child(div().absolute().top(px(-8.)).left(px(8.)).child(badge))
+                    .into_any_element(),
+                vec![],
+            )
+        } else {
+            (glyph.into_any_element(), vec![badge])
+        };
+        return nav_view_item_content(
+            id,
+            label,
+            icon,
+            (!compact).then(|| div().truncate().child(label).into_any_element()),
+            trailing,
+            selected,
+            on_click,
+            cx,
+        );
+    }
+    nav_command_item(id, icon, label, selected, true, compact, on_click, cx)
 }
 
 /// The pane's items for the shell's NavigationView: networks, the new
-/// network command and the system pages, with Settings in the footer.
+/// network command and the system pages, with Settings in the footer. One
+/// selection indicator moves across the body's rows.
 pub(super) fn pane(
     view: &mut MainView,
     active: Section,
     cx: &mut gpui_kit::Context<MainView>,
-) -> impl FnOnce(PaneFrame, &mut Window, &mut App) -> (Vec<AnyElement>, AnyElement) + use<> {
+) -> impl FnOnce(PaneFrame, &mut Window, &mut App) -> PaneParts + use<> {
     let model = view.controller.model.read(cx);
     let vm = model.pro_vm();
     let selected = model.selected_instance.clone();
-    let selected_index = vm
-        .networks
-        .iter()
-        .position(|row| active == Section::Instances && Some(&row.id) == selected.as_ref());
-    view.nav_indicator = selected_index
-        .map(|index| Indicator::selected(view.nav_indicator.as_ref(), &vm.networks, index));
+    let editing = view.editor.editing_instance.clone();
+    let pick = match active {
+        Section::Instances => selected.map(Pick::Network),
+        Section::Editor => Some(editing.map_or(Pick::NewNetwork, Pick::Network)),
+        Section::Settings => Some(Pick::Settings),
+        section => vm
+            .system_pages
+            .iter()
+            .copied()
+            .find(|page| Section::from(*page) == section)
+            .map(Pick::Page),
+    };
+    let layout = Layout {
+        networks: vm.networks.iter().map(|row| row.id.clone()).collect(),
+        pages: vm
+            .system_pages
+            .iter()
+            .copied()
+            .filter(|p| *p != SystemPage::Settings)
+            .collect(),
+    };
+    view.nav_indicator =
+        pick.and_then(|to| Indicator::selected(view.nav_indicator.as_ref(), to, &layout));
     let indicator = view
         .nav_indicator
         .as_ref()
-        .map(|indicator| (indicator.from, indicator.to));
+        .map(|indicator| (indicator.from.clone(), indicator.to.clone()));
     let can_open = view.can_open_editor(cx);
     let target = Target {
         view: cx.entity().downgrade(),
@@ -267,71 +343,45 @@ pub(super) fn pane(
     move |frame: PaneFrame, _: &mut Window, cx: &mut App| {
         let compact = frame.compact;
         let narrow = frame.display == DisplayMode::Minimal;
-        let mut list = div().relative().flex().flex_col();
-        for (index, row) in vm.networks.into_iter().enumerate() {
-            list = list.child(network_item(
+        let mut body = div().relative().flex().flex_col().child(group_header(
+            "nav-instances",
+            t!("UI3-shell.networks"),
+            compact,
+            cx,
+        ));
+        for row in vm.networks {
+            let selected =
+                indicator.as_ref().map(|(_, to)| to) == Some(&Pick::Network(row.id.clone()));
+            body = body.child(network_item(
                 row,
-                selected_index == Some(index),
+                selected,
                 compact,
                 narrow,
                 target.clone(),
                 cx,
             ));
         }
-        if let Some((from, to)) = indicator {
-            list = list.child(nav_selection_indicator(
-                "pro-network-indicator",
-                0.,
-                if cx.reduce_motion() { to } else { from },
-                to,
-                cx,
-            ));
-        }
-        let mut new_style = BtnStyle::new(ButtonVariant::Ghost, Size::Small)
-            .icon("fluent/add.svg")
-            .disabled(!can_open);
-        if compact {
-            new_style = new_style.icon_only();
-        }
-        // A row container keeps the command at its own width, starting where
-        // the item labels start, instead of stretching it across the pane.
-        let mut new_network = div().px_1().py(px(2.)).flex();
-        if compact {
-            new_network = new_network.justify_center();
-        }
         let open = target.clone();
-        let new_network = new_network
-            .child(action_button(
-                "btn-new-network",
-                t!("shell.new_network"),
-                new_style,
-                move |_, window, cx| open.invoke(cx, |view, cx| view.open_new_editor(window, cx)),
-            ))
-            .into_any_element();
-        let mut body = vec![
-            inset(group_header(
-                "nav-instances",
-                t!("UI3-shell.networks"),
-                compact,
-                cx,
-            )),
-            list.into_any_element(),
-            new_network,
-        ];
-        if vm.system_pages.iter().any(|p| *p != SystemPage::Settings) {
-            body.push(inset(group_header(
+        body = body.child(nav_command_item(
+            "btn-new-network",
+            "fluent/add.svg",
+            t!("shell.new_network"),
+            indicator.as_ref().map(|(_, to)| to) == Some(&Pick::NewNetwork),
+            can_open,
+            compact,
+            move |window, cx| open.invoke(cx, |view, cx| view.open_new_editor(window, cx)),
+            cx,
+        ));
+        if !layout.pages.is_empty() {
+            body = body.child(group_header(
                 "nav-system",
                 t!("UI3-shell.system"),
                 compact,
                 cx,
-            )));
+            ));
         }
-        for page in vm
-            .system_pages
-            .into_iter()
-            .filter(|p| *p != SystemPage::Settings)
-        {
-            body.push(system_item(
+        for page in layout.pages.iter().copied() {
+            body = body.child(system_item(
                 page,
                 active,
                 vm.cleanup_count,
@@ -340,6 +390,14 @@ pub(super) fn pane(
                 cx,
             ));
         }
+        let selection = indicator.as_ref().and_then(|(from, to)| {
+            let to = layout.slot(to, compact)?;
+            Some(PaneSelection {
+                id: "pro-nav-indicator",
+                from: layout.slot(from, compact).unwrap_or(to),
+                to,
+            })
+        });
         let footer = div()
             .pb_1()
             .child(system_item(
@@ -351,6 +409,10 @@ pub(super) fn pane(
                 cx,
             ))
             .into_any_element();
-        (body, footer)
+        PaneParts {
+            body: vec![body.into_any_element()],
+            footer,
+            selection,
+        }
     }
 }

@@ -118,10 +118,16 @@ macro_rules! t {
 }
 pub(crate) use t;
 
+/// WinUI's Body text size in px (BodyTextBlockStyle), every window's default.
+pub(crate) const BODY_TEXT: f32 = 14.;
+
 /// Keep the theme's primary font. Explicit Han fallback selects SC glyphs even
 /// on a desktop whose own language would select a different regional variant.
+/// Text defaults to WinUI's Body size, 14 px
+/// (ControlContentThemeFontSize, BodyTextBlockStyle), rather than the
+/// 16 px rem; headings and captions set their own sizes.
 pub(crate) fn root() -> Div {
-    let mut root = div();
+    let mut root = div().text_size(gpui_kit::px(BODY_TEXT));
     if &*rust_i18n::locale() == ZH_CN {
         static FONTS: LazyLock<FontFallbacks> = LazyLock::new(|| {
             let families: &[&str] = if cfg!(windows) {

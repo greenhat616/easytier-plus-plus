@@ -150,7 +150,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                         r.cost.to_string().into(),
                         latency.into(),
                     ],
-                    details: None,
+                    details: Vec::new(),
                 },
             )
         })

@@ -35,8 +35,8 @@ use crate::kit::{
         menu_flyout,
     },
     navigation::{
-        IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item,
-        nav_view_item_content, selector_bar, tab_view,
+        IndexHandler, NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, Tab, breadcrumb_bar,
+        nav_view_item, nav_view_item_content, selector_bar, tab_view,
     },
     progress::{
         CardChoice, ProgressState, empty_state, loading_state, progress_bar, selection_cards,
@@ -1318,73 +1318,71 @@ pub(super) fn navigation_page(
     let state = demo.nav_state.clone();
     let (selected, prev, expanded) = (demo.nav_selected, demo.nav_prev, demo.nav_expanded);
     let entity = cx.entity().downgrade();
-    let pane =
-        move |frame: crate::kit::navigation_view::PaneFrame, _: &mut Window, cx: &mut App| {
-            let children_shown = expanded && !frame.compact;
-            // Where an item sits among those shown; a hidden child's indicator
-            // stays on its group, as in WinUI.
-            let shown = |item: usize| {
-                let hidden = |i: usize| navigation[i].2 == Some("child") && !children_shown;
-                if hidden(item) {
-                    1
-                } else {
-                    (0..item).filter(|&i| !hidden(i)).count()
-                }
-            };
-            let settings = navigation.len() - 1;
-            let item = |ix: usize, cx: &mut App| {
-                let (label, icon, kind, depth) = navigation[ix];
-                let is_group = kind == Some("group");
-                let entity = entity.clone();
-                let state = state.clone();
-                nav_view_item(
-                    SharedString::from(format!("nav-item-{ix}")),
-                    Some(icon),
-                    label,
-                    depth,
-                    !is_group && selected == ix,
-                    is_group.then_some(expanded),
-                    frame.compact,
-                    move |_: &mut Window, cx: &mut App| {
-                        if !is_group {
-                            state.update(cx, |s, _| s.close_overlay());
-                        }
-                        entity
-                            .update(cx, |this, cx| {
-                                if is_group {
-                                    this.demo.nav_expanded = !this.demo.nav_expanded;
-                                } else {
-                                    this.demo.nav_prev = this.demo.nav_selected;
-                                    this.demo.nav_selected = ix;
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                    },
-                    cx,
-                )
-            };
-            let mut list = div().id("nav-pane").relative().flex().flex_col();
-            for (ix, entry) in navigation.iter().enumerate().take(settings) {
-                if entry.2 == Some("child") && !children_shown {
-                    continue;
-                }
-                list = list.child(item(ix, cx));
+    let pane = move |frame: crate::kit::navigation_view::PaneFrame,
+                     _: &mut Window,
+                     cx: &mut App| {
+        let children_shown = expanded && !frame.compact;
+        // Where an item sits among those shown; a hidden child's indicator
+        // stays on its group, as in WinUI.
+        let shown = |item: usize| {
+            let hidden = |i: usize| navigation[i].2 == Some("child") && !children_shown;
+            if hidden(item) {
+                1
+            } else {
+                (0..item).filter(|&i| !hidden(i)).count()
             }
-            if selected != settings {
-                let from = if prev == settings { selected } else { prev };
-                list = list.child(nav_selection_indicator(
-                    "nav-indicator",
-                    0.,
-                    shown(from),
-                    shown(selected),
-                    cx,
-                ));
+        };
+        let settings = navigation.len() - 1;
+        let item = |ix: usize, cx: &mut App| {
+            let (label, icon, kind, depth) = navigation[ix];
+            let is_group = kind == Some("group");
+            let entity = entity.clone();
+            let state = state.clone();
+            nav_view_item(
+                SharedString::from(format!("nav-item-{ix}")),
+                Some(icon),
+                label,
+                depth,
+                !is_group && selected == ix,
+                is_group.then_some(expanded),
+                frame.compact,
+                move |_: &mut Window, cx: &mut App| {
+                    if !is_group {
+                        state.update(cx, |s, _| s.close_overlay());
+                    }
+                    entity
+                        .update(cx, |this, cx| {
+                            if is_group {
+                                this.demo.nav_expanded = !this.demo.nav_expanded;
+                            } else {
+                                this.demo.nav_prev = this.demo.nav_selected;
+                                this.demo.nav_selected = ix;
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                },
+                cx,
+            )
+        };
+        let mut list = div().id("nav-pane").flex().flex_col();
+        for (ix, entry) in navigation.iter().enumerate().take(settings) {
+            if entry.2 == Some("child") && !children_shown {
+                continue;
             }
-            // An item with live content: a status dot, a name and a trailing
-            // badge, as the professional pane lists networks.
-            let network = t!("motion.weekend_lan");
-            let list = list.child(nav_view_item_content(
+            list = list.child(item(ix, cx));
+        }
+        // An item with live content: a status dot, a name and a trailing
+        // badge, as the professional pane lists networks.
+        let network = t!("motion.weekend_lan");
+        let list = list
+            .child(crate::kit::navigation::group_header(
+                "nav-item-networks",
+                t!("kit.networks"),
+                frame.compact,
+                cx,
+            ))
+            .child(nav_view_item_content(
                 "nav-item-network",
                 network,
                 InfoBadge::Dot(Status::Success).render("nav-item-network-dot", network.into(), cx),
@@ -1399,18 +1397,25 @@ pub(super) fn navigation_page(
                 |_, _| {},
                 cx,
             ));
-            let mut footer = div().pb_1().child(item(settings, cx));
-            if selected == settings {
-                footer = footer.relative().child(nav_selection_indicator(
-                    "nav-settings-indicator",
-                    0.,
-                    0,
-                    0,
-                    cx,
-                ));
+        let footer = div().pb_1().child(item(settings, cx));
+        // One indicator moves between any two rows, Settings included.
+        let slot = |ix: usize| {
+            if ix == settings {
+                PaneSlot::Footer(0.)
+            } else {
+                PaneSlot::Body(shown(ix) as f32 * NAV_ITEM_STRIDE)
             }
-            (vec![list.into_any_element()], footer.into_any_element())
         };
+        PaneParts {
+            body: vec![list.into_any_element()],
+            footer: footer.into_any_element(),
+            selection: Some(PaneSelection {
+                id: "nav-indicator",
+                from: slot(prev),
+                to: slot(selected),
+            }),
+        }
+    };
     let content = div()
         .size_full()
         .p(px(16.))
@@ -1566,7 +1571,87 @@ pub(super) fn navigation_page(
         ),
         section(t!("sample.selectorbar"), [selector], cx),
         section(t!("sample.tabview"), [tab_view], cx),
+        section(t!("kit.toc"), [toc_sample(view, window, cx)], cx),
     ]
+}
+
+/// The table of contents sample: NavigationView items over a scrolling
+/// column of sections.
+fn toc_sample(view: &Gallery, window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
+    let headings = [
+        t!("UI3-detail.network.overview"),
+        t!("UI3-detail.network.nodes"),
+        t!("UI3-detail.network.routes"),
+    ];
+    let mut scroll = div()
+        .id("section-scroll")
+        .test_support()
+        .h(px(140.))
+        .overflow_y_scroll()
+        .track_scroll(&view.kit.anchors);
+    for (ix, title) in headings.iter().enumerate() {
+        scroll = scroll.child(
+            div()
+                .id(("anchor", ix))
+                .test_support()
+                .min_h(px(140.))
+                .p_2()
+                .bg(crate::theme::card_fill(cx))
+                .child(*title),
+        );
+    }
+    div()
+        .flex()
+        .flex_row()
+        .gap_4()
+        .child(table_of_contents(
+            "section-links",
+            t!("kit.toc"),
+            &headings,
+            &view.kit.anchors,
+            window,
+            cx,
+        ))
+        .child(scroll.flex_1())
+        .into_any_element()
+}
+
+/// InfoBadge in its three forms, each beside the caption it annotates.
+fn info_badges(cx: &mut Context<Gallery>) -> AnyElement {
+    let mut row = div().flex().flex_row().flex_wrap().gap_4();
+    for (id, badge, label) in [
+        (
+            "badge-count",
+            InfoBadge::Count(2),
+            t!("kit.pending", count = 2),
+        ),
+        (
+            "badge-dot",
+            InfoBadge::Dot(Status::Critical),
+            t!("kit.attention").to_owned(),
+        ),
+        (
+            "badge-icon",
+            InfoBadge::Icon("fluent/info.svg"),
+            t!("gallery.information").to_owned(),
+        ),
+    ] {
+        row = row.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .id((gpui_kit::ElementId::from(id), "caption"))
+                        .test_support()
+                        .child(label.clone()),
+                )
+                .child(badge.render(id, label.into(), cx)),
+        );
+    }
+    row.into_any_element()
 }
 
 fn tab_names() -> [&'static str; 5] {
@@ -2097,6 +2182,7 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         section(t!("sample.empty_state"), [empty], cx),
         section(t!("sample.selection_cards"), [cards], cx),
         section(t!("sample.pop_out_window"), [popout], cx),
+        section(t!("kit.badges"), [info_badges(cx)], cx),
     ]
 }
 
@@ -2333,26 +2419,18 @@ impl Gallery {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Specimen {
     Index,
-    Groups,
-    Footer,
-    Badges,
     List,
     Table,
     Search,
-    Toc,
     Description,
     Statistics,
 }
 
 impl Specimen {
-    pub(super) const PAGES: [(Self, &'static str); 9] = [
-        (Self::Groups, "kit-groups"),
-        (Self::Footer, "kit-footer"),
-        (Self::Badges, "kit-badges"),
+    pub(super) const PAGES: [(Self, &'static str); 5] = [
         (Self::List, "kit-list"),
         (Self::Table, "kit-table"),
         (Self::Search, "kit-search"),
-        (Self::Toc, "kit-toc"),
         (Self::Description, "kit-description"),
         (Self::Statistics, "kit-statistics"),
     ];
@@ -2360,13 +2438,9 @@ impl Specimen {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Index => t!("kit.shell_data"),
-            Self::Groups => t!("kit.group_headers"),
-            Self::Footer => t!("kit.footer"),
-            Self::Badges => t!("kit.badges"),
             Self::List => t!("kit.list"),
             Self::Table => t!("kit.table"),
             Self::Search => t!("kit.search"),
-            Self::Toc => t!("kit.toc"),
             Self::Description => t!("kit.description"),
             Self::Statistics => t!("kit.statistics"),
         }
@@ -2379,7 +2453,7 @@ use crate::kit::{
         InvokeItem, ListRow, invoke_list, list_view, list_view_item, selectable_list,
         virtual_list_item, virtual_list_view,
     },
-    navigation::{InfoBadge, PaneItem, navigation_pane},
+    navigation::InfoBadge,
     search::search_box,
     table::{Column, DataTable, ElementColumn, Row, element_table, element_table_row},
     toc::table_of_contents,
@@ -2402,7 +2476,6 @@ pub(super) struct KitDemo {
     selected: Option<usize>,
     /// The row last invoked in the invoke-list sample.
     invoked: Option<usize>,
-    pane_item: usize,
     anchors: ScrollHandle,
     /// The virtualized ListView sample.
     events: UniformListScrollHandle,
@@ -2429,7 +2502,13 @@ fn demo_table(cx: &mut Context<Gallery>) -> Entity<DataTable> {
                 .iter()
                 .map(|&(name, ip, protocol)| Row {
                     cells: vec![name.into(), ip.into()],
-                    details: Some(format!("{} · {} {ip}", t!("kit.connection"), protocol).into()),
+                    details: vec![
+                        (
+                            t!("kit.connection").into(),
+                            format!("{protocol} {ip}").into(),
+                        ),
+                        (t!("kit.transport").into(), protocol.into()),
+                    ],
                 })
                 .collect(),
             px(204.),
@@ -2447,7 +2526,6 @@ impl KitDemo {
             rows: ListState::new(2, ListAlignment::Top, px(24.)),
             selected: Some(0),
             invoked: None,
-            pane_item: 0,
             anchors: ScrollHandle::default(),
             events: UniformListScrollHandle::new(),
             cells: ScrollHandle::new(),
@@ -2475,58 +2553,6 @@ fn specimen_link(id: &'static str, page: Specimen, cx: &Context<Gallery>) -> Any
             cx.notify();
         }),
     )
-}
-
-fn pane_sample(
-    view: &Gallery,
-    compact: bool,
-    footer_sample: bool,
-    window: &mut Window,
-    cx: &mut Context<Gallery>,
-) -> AnyElement {
-    use crate::kit::navigation::group_header;
-    let select = index_handler(cx, |this, ix| this.kit.pane_item = ix);
-    let item = |ix, id, label: &'static str, icon, badge, cx: &Context<Gallery>| {
-        let select = select.clone();
-        PaneItem {
-            label: label.into(),
-            icon,
-            selected: view.kit.pane_item == ix,
-            badge,
-        }
-        .render(id, compact, move |window, cx| select(ix, window, cx), cx)
-    };
-    let body = vec![
-        group_header("pane-networks", t!("kit.networks"), compact, cx),
-        item(0, "pane-atlas", "atlas", "fluent/globe.svg", None, cx),
-        item(1, "pane-cedar", "cedar", "fluent/globe.svg", None, cx),
-        group_header("pane-system", t!("kit.system"), compact, cx),
-        item(
-            2,
-            "pane-report",
-            t!("kit.cleanup"),
-            "fluent/broom.svg",
-            Some((InfoBadge::Count(2), t!("kit.pending", count = 2).into())),
-            cx,
-        ),
-    ];
-    let footer = item(
-        3,
-        "pane-settings",
-        t!("gallery.settings"),
-        "fluent/settings.svg",
-        None,
-        cx,
-    );
-    div()
-        .h(px(if footer_sample { 144. } else { 240. }))
-        .w(px(if compact { 48. } else { 264. }))
-        .p_1()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
-        .child(navigation_pane("sample-pane", body, footer, window, cx))
-        .into_any_element()
 }
 
 /// An element table: a remove button in each row's last cell, scrolling
@@ -2584,7 +2610,6 @@ fn element_cells_sample(scroll: &ScrollHandle, cx: &App) -> AnyElement {
 pub(super) fn kit_page(
     view: &Gallery,
     page: Specimen,
-    window: &mut Window,
     cx: &mut Context<Gallery>,
 ) -> Vec<AnyElement> {
     let content = match page {
@@ -2593,49 +2618,6 @@ pub(super) fn kit_page(
                 .into_iter()
                 .map(|(page, id)| specimen_link(id, page, cx))
                 .collect();
-        }
-        Specimen::Groups | Specimen::Footer => pane_sample(
-            view,
-            window.viewport_size().width < px(720.),
-            page == Specimen::Footer,
-            window,
-            cx,
-        ),
-        Specimen::Badges => {
-            let mut row = div().flex().flex_row().flex_wrap().gap_4();
-            for (id, badge, label) in [
-                (
-                    "badge-count",
-                    InfoBadge::Count(2),
-                    t!("kit.pending", count = 2),
-                ),
-                (
-                    "badge-dot",
-                    InfoBadge::Dot(Status::Critical),
-                    t!("kit.attention").to_owned(),
-                ),
-                (
-                    "badge-icon",
-                    InfoBadge::Icon("fluent/info.svg"),
-                    t!("gallery.information").to_owned(),
-                ),
-            ] {
-                row = row.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .id((gpui_kit::ElementId::from(id), "caption"))
-                                .test_support()
-                                .child(label.clone()),
-                        )
-                        .child(badge.render(id, label.into(), cx)),
-                );
-            }
-            row.into_any_element()
         }
         Specimen::List => {
             let list = selectable_list(
@@ -2812,43 +2794,6 @@ pub(super) fn kit_page(
             }
             results
                 .children((!any).then(|| t!("kit.no_matches")))
-                .into_any_element()
-        }
-        Specimen::Toc => {
-            let headings = [
-                t!("UI3-detail.network.overview"),
-                t!("UI3-detail.network.nodes"),
-                t!("UI3-detail.network.routes"),
-            ];
-            let mut scroll = div()
-                .id("section-scroll")
-                .test_support()
-                .h(px(140.))
-                .overflow_y_scroll()
-                .track_scroll(&view.kit.anchors);
-            for (ix, title) in headings.iter().enumerate() {
-                scroll = scroll.child(
-                    div()
-                        .id(("anchor", ix))
-                        .test_support()
-                        .min_h(px(140.))
-                        .p_2()
-                        .bg(crate::theme::card_fill(cx))
-                        .child(*title),
-                );
-            }
-            div()
-                .flex()
-                .flex_row()
-                .gap_4()
-                .child(table_of_contents(
-                    "section-links",
-                    t!("kit.toc"),
-                    &headings,
-                    &view.kit.anchors,
-                    cx,
-                ))
-                .child(scroll.flex_1())
                 .into_any_element()
         }
         Specimen::Description => description_list(

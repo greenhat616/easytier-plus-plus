@@ -157,7 +157,7 @@ fn peer_table(scope: &str, stats: &TrafficStats) -> AnyElement {
                         format_bytes(peer.rx_bytes).into(),
                         format_bytes(peer.tx_bytes).into(),
                     ],
-                    details: None,
+                    details: Vec::new(),
                 },
             )
         })

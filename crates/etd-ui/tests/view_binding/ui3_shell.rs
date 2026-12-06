@@ -192,11 +192,20 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
             harness.controller.model.read(cx).detail_tab,
             etd_ui::model::DetailTab::Overview
         );
-        assert!(window.find("pro-network-indicator").visible());
+        assert!(window.find("pro-nav-indicator").visible());
         assert!(window.try_find("nav-access").is_none());
+        // One indicator serves the whole pane body, as in WinUI; without
+        // motion it lands on the new item at once.
+        cx.set_reduce_motion(true);
         window.click("nav-reclaim", cx);
         assert_eq!(window.find("nav-reclaim").selected(), Some(true));
-        assert!(window.try_find("pro-network-indicator").is_none());
+        window.render_frame(cx);
+        let reclaim = window.find("nav-reclaim").bounds();
+        let indicator = window.find("pro-nav-indicator").bounds();
+        assert!(
+            indicator.top() >= reclaim.top() && indicator.bottom() <= reclaim.bottom(),
+            "{indicator:?} {reclaim:?}"
+        );
         window.click("nav-host-logs", cx);
         assert_eq!(window.find("nav-host-logs").selected(), Some(true));
         window.click("pro-nav-toggle", cx);
@@ -215,6 +224,131 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
         assert!(window.try_find("theme-0").is_none());
         window.click("pro-settings", cx);
         assert!(window.find("theme-0").visible());
+    })
+    .unwrap();
+}
+
+/// Settings in the footer shares the body's indicator: it slides from a
+/// network row down to Settings and back, each edge moving one way only,
+/// as NavigationView animates between menu and footer items.
+#[gpui_kit::test]
+fn the_indicator_slides_between_a_network_and_settings(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let mut store = connected_store(&[capability::INSTANCES]);
+    let entry = make_entry(
+        "a",
+        "Home",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    harness.push_store(store, cx);
+    for (to, down) in [("pro-settings", true), ("btn-select-instance-a", false)] {
+        cx.update_window(harness.window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(to, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        let mut last = None;
+        for _ in 0..13 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            let pill = cx
+                .update_window(harness.window, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.find("pro-nav-indicator").bounds()
+                })
+                .unwrap();
+            if let Some((top, bottom)) = last {
+                if down {
+                    assert!(pill.top() >= top && pill.bottom() >= bottom, "{pill:?}");
+                } else {
+                    assert!(pill.top() <= top && pill.bottom() <= bottom, "{pill:?}");
+                }
+            }
+            last = Some((pill.top(), pill.bottom()));
+        }
+        cx.update_window(harness.window, |_, w, _| {
+            let pill = w.find("pro-nav-indicator").bounds();
+            let item = w.find(to).bounds();
+            assert_eq!(pill.size.height, px(16.), "{to}");
+            assert_eq!(pill.top(), item.top() + px(10.), "{to}");
+        })
+        .unwrap();
+    }
+}
+
+/// A selected network scrolled below the pane's viewport keeps its pill
+/// inside the viewport, off the footer, as MenuItemsScrollViewer clips an
+/// item's indicator.
+#[gpui_kit::test]
+fn a_selection_scrolled_out_of_view_keeps_its_pill_off_the_footer(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point};
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES]);
+    for ix in 0..30 {
+        let entry = make_entry(
+            &format!("n{ix:02}"),
+            &format!("Net {ix:02}"),
+            InstanceState::Stopped,
+            ManagementAccess::Available,
+            false,
+        );
+        store.instances.insert(entry.id.clone(), entry);
+    }
+    harness.push_store(store, cx);
+    let last = "btn-select-instance-n29";
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.within("pro-nav-pane").scroll(
+            "pro-nav",
+            ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            cx,
+        );
+        w.render_frame(cx);
+        w.click(last, cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(700));
+    cx.run_until_parked();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        let pill = w.find("pro-nav-indicator").bounds();
+        let row = w.find(last).bounds();
+        assert_eq!(pill.top(), row.top() + px(10.));
+        assert_eq!(pill.size.height, px(16.));
+        w.within("pro-nav-pane").scroll(
+            "pro-nav",
+            ScrollDelta::Pixels(point(px(0.), px(4000.))),
+            cx,
+        );
+        w.render_frame(cx);
+        // Scrolling does not replay the slide: the settled pill is cut away.
+        assert_eq!(w.find("pro-nav-indicator").bounds().size.height, px(0.));
+    })
+    .unwrap();
+    // Even long after, the pill stays out of the footer.
+    cx.executor().advance_clock(Duration::from_millis(700));
+    cx.run_until_parked();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        let viewport = w.within("pro-nav-pane").find("pro-nav").bounds();
+        assert!(w.find(last).bounds().top() >= viewport.bottom());
+        // Nothing of the pill shows outside the items' viewport.
+        let pill = w.find("pro-nav-indicator").bounds();
+        assert!(
+            pill.size.height == px(0.) || pill.bottom() <= viewport.bottom(),
+            "{pill:?} {viewport:?}"
+        );
     })
     .unwrap();
 }
@@ -241,7 +375,7 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
         let row = w.find("btn-select-instance-a").bounds();
         assert_eq!(row.origin.x, pane.origin.x + px(4.));
         assert_eq!(row.right(), pane.right() - px(4.));
-        for id in ["nav-host-logs", "pro-settings"] {
+        for id in ["nav-host-logs", "pro-settings", "btn-new-network"] {
             let item = w.find(id).bounds();
             assert_eq!(
                 (item.origin.x, item.right()),
@@ -249,9 +383,17 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
                 "{id}"
             );
         }
+        // Headers span the pane in a 40 px row, the items' stride, so the
+        // indicator can move across them.
         for id in ["nav-instances", "nav-system"] {
-            assert_eq!(w.find(id).bounds().origin.x, row.origin.x, "{id}");
+            let header = w.find(id).bounds();
+            assert_eq!(header.origin.x, pane.origin.x, "{id}");
+            assert_eq!(header.size.height, px(40.), "{id}");
         }
+        assert_eq!(
+            row.top() - w.find("nav-instances").bounds().bottom(),
+            px(2.)
+        );
         // The pane toggle sits in a 40 px slot inside the same 4 px margin, in
         // both widths.
         let toggle = w.find("pro-nav-toggle").bounds();
@@ -263,10 +405,6 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
         assert_eq!(toggle.center().x, row.origin.x + px(20.));
         w.click("pro-nav-toggle", cx);
         w.render_frame(cx);
-        // A command, not a selectable row: it keeps its own width.
-        let new_network = w.find("btn-new-network").bounds();
-        assert_eq!(new_network.origin.x, row.origin.x);
-        assert!(new_network.right() < row.right());
     })
     .unwrap();
 }
@@ -299,7 +437,7 @@ fn inserting_a_network_above_the_selection_keeps_the_indicator_on_its_row(cx: &m
     cx.update_window(harness.window, |_, w, _| {
         let row = w.find("btn-select-instance-selected");
         assert_eq!(row.selected(), Some(true));
-        let indicator = w.find("pro-network-indicator").bounds();
+        let indicator = w.find("pro-nav-indicator").bounds();
         assert!(indicator.origin.y >= row.bounds().origin.y);
         assert!(indicator.bottom() <= row.bounds().bottom());
     })

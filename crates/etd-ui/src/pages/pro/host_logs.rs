@@ -11,12 +11,21 @@ use crate::{
 use etd_app::{StateStore, pro::telemetry::LogTarget};
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
+    div,
 };
 use std::{cmp::Reverse, collections::HashMap};
 
+/// The page content keeps the title's 20 px inset, as the other system
+/// pages do.
 pub(crate) fn render(view: &MainView, _: &mut Context<MainView>) -> AnyElement {
-    LogPage::new(view.controller.model.clone(), LogTarget::Host).into_any_element()
+    div()
+        .id("host-logs-page")
+        .test_support()
+        .px_5()
+        .pb_5()
+        .child(LogPage::new(view.controller.model.clone(), LogTarget::Host))
+        .into_any_element()
 }
 
 #[derive(Clone, Copy)]

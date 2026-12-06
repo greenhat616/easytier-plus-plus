@@ -21,7 +21,7 @@ use crate::theme::{self, ControlState};
 
 pub type IndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-pub(super) fn glyph(path: &'static str, size: f32, color: Hsla) -> Icon {
+pub(crate) fn glyph(path: &'static str, size: f32, color: Hsla) -> Icon {
     Icon::default()
         .path(path)
         .with_size(Size::Size(px(size)))
@@ -65,47 +65,196 @@ pub fn nav_view_item(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let id = id.into();
+    nav_item(
+        id.into(),
+        icon,
+        label,
+        depth,
+        selected,
+        expanded,
+        compact,
+        Some(Rc::new(on_click)),
+        cx,
+    )
+}
+
+/// A top-level [`nav_view_item`] that can be disabled, for a command such
+/// as "New network": disabled, it takes `TextFillColorDisabled`, no hover
+/// or pressed fill, no clicks and no Tab stop (NavigationViewItem's
+/// Disabled state).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub fn nav_command_item(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    label: &'static str,
+    selected: bool,
+    enabled: bool,
+    compact: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let on_click: Option<ClickHandler> = enabled.then(|| Rc::new(on_click) as ClickHandler);
+    nav_item(
+        id.into(),
+        Some(icon),
+        label,
+        0,
+        selected,
+        None,
+        compact,
+        on_click,
+        cx,
+    )
+}
+
+type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[allow(clippy::too_many_arguments)]
+fn nav_item(
+    id: ElementId,
+    icon: Option<&'static str>,
+    label: &'static str,
+    depth: usize,
+    selected: bool,
+    expanded: Option<bool>,
+    compact: bool,
+    on_click: Option<ClickHandler>,
+    cx: &App,
+) -> AnyElement {
     let key = id.clone();
-    let fg = cx.theme().foreground;
+    let enabled = on_click.is_some();
+    let fg = if enabled {
+        cx.theme().foreground
+    } else {
+        theme::text_disabled(cx)
+    };
     let depth = if compact { 0 } else { depth };
-    let mut item = nav_item_frame(id, SharedString::from(label), depth, selected, cx)
-        .on_click(move |_, window, cx| on_click(window, cx))
+    // Without an icon the column shrinks to 8 px (IconCollapsed state,
+    // IconColumn.Width 8).
+    let column = if icon.is_some() || compact { 40. } else { 8. };
+    let mut item = nav_item_frame(id, SharedString::from(label), depth, selected, enabled, cx)
+        .text_color(fg)
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(40.))
+                .w(px(column))
                 .flex()
                 .justify_center()
                 .children(icon.map(|i| glyph(i, 16., fg))),
         );
+    if let Some(on_click) = &on_click {
+        let on_click = on_click.clone();
+        item = item.on_click(move |_, window, cx| on_click(window, cx));
+    }
     if compact {
-        let item = item.tooltip(crate::kit::feedback::fluent_tooltip(label));
-        return keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element());
+        item = item.tooltip(crate::kit::feedback::fluent_tooltip(label));
+    } else {
+        item = item.child(
+            div()
+                .id("nav-label")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .ms(px(4.), cx)
+                .child(label),
+        );
+        if let Some(open) = expanded {
+            item = item
+                .aria_expanded(open)
+                .child(div().w(px(32.)).flex().justify_center().child(glyph(
+                    if open {
+                        "fluent/chevron-up.svg"
+                    } else {
+                        "fluent/chevron-down.svg"
+                    },
+                    8.,
+                    fg,
+                )));
+        }
     }
-    item = item.child(
-        div()
-            .id("nav-label")
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .ms(px(4.), cx)
-            .child(label),
-    );
-    if let Some(open) = expanded {
-        item = item
-            .aria_expanded(open)
-            .child(div().w(px(32.)).flex().justify_center().child(glyph(
-                if open {
-                    "fluent/chevron-up.svg"
-                } else {
-                    "fluent/chevron-down.svg"
-                },
-                8.,
-                fg,
-            )));
+    if !enabled {
+        return A11yDisabled(item).test_support().into_any_element();
     }
+    let item = item.test_support();
     keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element())
+}
+
+/// Marks an element's accessibility node disabled, so assistive technology
+/// does not offer a disabled item as actionable (GPUI has no
+/// `aria_disabled`). It adds no layout node.
+struct A11yDisabled<E>(E);
+
+impl<E: gpui_kit::InteractiveElement> gpui_kit::InteractiveElement for A11yDisabled<E> {
+    fn interactivity(&mut self) -> &mut gpui_kit::Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl<E: gpui_kit::Element> gpui_kit::Element for A11yDisabled<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.0.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui_kit::GlobalElementId>,
+        inspector: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui_kit::GlobalElementId>,
+        inspector: Option<&gpui_kit::InspectorElementId>,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.0.prepaint(id, inspector, bounds, layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui_kit::GlobalElementId>,
+        inspector: Option<&gpui_kit::InspectorElementId>,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0
+            .paint(id, inspector, bounds, layout, prepaint, window, cx)
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.0.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui_kit::accesskit::Node) {
+        self.0.write_a11y_info(node);
+        node.set_disabled();
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui_kit::A11ySubtreeBuilder,
+    ) {
+        self.0.a11y_synthetic_children(prepaint, builder);
+    }
 }
 
 /// The NavigationViewItem surface shared by [`nav_view_item`] and
@@ -116,13 +265,13 @@ fn nav_item_frame(
     label: SharedString,
     depth: usize,
     selected: bool,
+    enabled: bool,
     cx: &App,
-) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let subtle = theme::subtle_fill_secondary(cx);
     let pressed = theme::subtle_fill_tertiary(cx);
     let item = div()
         .id(id)
-        .test_support()
         .role(Role::TreeItem)
         .aria_label(label)
         .aria_selected(selected)
@@ -137,9 +286,13 @@ fn nav_item_frame(
         .ps(px(31. * depth as f32), cx)
         .text_size(px(14.))
         .line_height(px(20.))
-        .text_color(cx.theme().foreground)
-        .hover(move |s| s.bg(subtle))
-        .active(move |s| s.bg(pressed));
+        .text_color(cx.theme().foreground);
+    let item = if enabled {
+        item.hover(move |s| s.bg(subtle))
+            .active(move |s| s.bg(pressed))
+    } else {
+        item
+    };
     if selected { item.bg(subtle) } else { item }
 }
 
@@ -169,7 +322,8 @@ pub fn nav_view_item_content(
     let id = id.into();
     let key = id.clone();
     let name = name.into();
-    let item = nav_item_frame(id, name.clone(), 0, selected, cx)
+    let item = nav_item_frame(id, name.clone(), 0, selected, true, cx)
+        .test_support()
         .tooltip(crate::kit::feedback::fluent_tooltip(name))
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(
@@ -196,18 +350,30 @@ pub fn nav_view_item_content(
     keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element())
 }
 
-/// Non-interactive NavigationView section label. Compact panes retain the group semantics.
+/// NavigationViewItemHeader (NavigationView.xaml): a 40 px row with the
+/// label 16 px in (NavigationViewItemInnerHeaderMargin 16,0) in
+/// NavigationViewItemHeaderTextStyle (14 px SemiBold) and
+/// `TextFillColorSecondary`. A compact pane collapses it to no height
+/// (HeaderTextCollapsed), keeping the group semantics. The open height
+/// equals [`NAV_ITEM_STRIDE`], so headers and items share one slot grid.
 pub fn group_header(id: &'static str, label: &'static str, compact: bool, cx: &App) -> AnyElement {
     div()
         .id(id)
         .test_support()
         .role(Role::Heading)
         .aria_label(label)
-        .px_3()
-        .py_1()
-        .text_sm()
+        .flex_shrink_0()
+        .h(px(if compact { 0. } else { NAV_ITEM_STRIDE }))
+        .overflow_hidden()
+        .ps(px(16.), cx)
+        .pe(px(16.), cx)
+        .flex()
+        .items_center()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
         .text_color(theme::text_secondary(cx))
-        .children((!compact).then_some(label))
+        .children((!compact).then(|| div().truncate().child(label)))
         .into_any_element()
 }
 
@@ -249,90 +415,90 @@ impl InfoBadge {
     }
 }
 
-/// Navigation command usable in either the scrolling body or the fixed footer.
-pub struct PaneItem {
-    pub label: SharedString,
-    pub icon: &'static str,
-    pub selected: bool,
-    pub badge: Option<(InfoBadge, SharedString)>,
+/// Where a selectable pane row starts: `Body` px down the scrolling items
+/// (before scrolling), or `Footer` px down the fixed footer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaneSlot {
+    Body(f32),
+    Footer(f32),
 }
 
-impl PaneItem {
-    pub fn render(
-        self,
-        id: &'static str,
-        compact: bool,
-        on_click: impl Fn(&mut Window, &mut App) + 'static,
-        cx: &App,
-    ) -> AnyElement {
-        let hover = theme::subtle_fill_secondary(cx);
-        let mut item = div()
-            .id(id)
-            .test_support()
-            .role(Role::Button)
-            .aria_label(self.label.clone())
-            .aria_selected(self.selected)
-            .relative()
-            .min_h(px(36.))
-            .rounded(px(4.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .hover(move |s| s.bg(hover))
-            .on_click(move |_, window, cx| on_click(window, cx))
-            .child(glyph(self.icon, 16., cx.theme().foreground));
-        if self.selected {
-            item = item.bg(hover).child(
-                div()
-                    .absolute()
-                    .inset_s(px(2.), cx)
-                    .w(px(3.))
-                    .h(px(16.))
-                    .rounded_full()
-                    .bg(theme::accent_fill(ControlState::Rest, cx)),
-            );
-        }
-        if !compact {
-            item = item.child(div().flex_1().min_w_0().child(self.label));
-        }
-        if let Some((badge, label)) = self.badge {
-            let badge = badge.render((ElementId::from(id), "badge"), label, cx);
-            item = if compact {
-                item.child(div().absolute().top_0().right_0().child(badge))
-            } else {
-                item.child(badge)
-            };
-        }
-        keyboard_focus(id, move |f| item.track_focus(f).into_any_element())
-    }
+/// The pane's one selection indicator, moving from row `from` to row `to`.
+#[derive(Clone, Copy, Debug)]
+pub struct PaneSelection {
+    pub id: &'static str,
+    pub from: PaneSlot,
+    pub to: PaneSlot,
+}
+
+/// What a pane builder returns: the scrolling items, the footer and the
+/// selection, if a row is selected.
+pub struct PaneParts {
+    pub body: Vec<AnyElement>,
+    pub footer: AnyElement,
+    pub selection: Option<PaneSelection>,
 }
 
 /// Fill the available height, keeping the footer reachable when groups
 /// overflow; the groups scroll in a Fluent [`scroll_viewer_area`].
+///
+/// The selection indicator is drawn once, in a layer over both the items
+/// and the footer, as NavigationView keeps one active indicator and moves
+/// it between any two items, footer items included (NavigationView.cpp
+/// AnimateSelectionChanged: both indicators are placed in PaneContentGrid
+/// coordinates with TransformToVisual). A body row's place follows the
+/// scroll offset; the footer starts below the scrolling area's viewport.
 pub fn navigation_pane(
     id: &'static str,
-    body: impl IntoIterator<Item = AnyElement>,
-    footer: AnyElement,
+    parts: PaneParts,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let handle = scroll_handle(id, window, cx);
+    let viewport = handle.bounds().size.height;
+    let scrolled = f32::from(handle.offset().y);
+    // A row's key stays put while the items scroll, so scrolling never
+    // restarts a slide; its shift places it in the pane. Footer keys sit far
+    // below any body row so the two never collide.
+    const FOOTER: f32 = -1.0e6;
+    let place = |slot: PaneSlot| match slot {
+        PaneSlot::Body(top) => (top, scrolled),
+        PaneSlot::Footer(top) => (FOOTER + top, f32::from(viewport) - FOOTER),
+    };
     div()
         .id((ElementId::from(id), "pane"))
         .role(Role::Navigation)
+        .relative()
+        .overflow_hidden()
         .h_full()
         .flex()
         .flex_col()
         .child(scroll_viewer_area(
             id,
             ScrollSize::Fill,
-            &scroll_handle(id, window, cx),
-            div().children(body),
+            &handle,
+            div().children(parts.body),
             cx,
         ))
-        .child(div().flex_shrink_0().child(footer))
+        .child(div().flex_shrink_0().child(parts.footer))
+        .children(parts.selection.map(|selection| {
+            // Settled on a body row, the pill stays inside the items'
+            // viewport, as an item's own indicator is clipped by
+            // MenuItemsScrollViewer; only the slide crosses into the footer.
+            let clip = match selection.to {
+                PaneSlot::Body(_) if viewport > px(0.) => Some((0., f32::from(viewport))),
+                _ => None,
+            };
+            let ((from, from_shift), (to, to_shift)) = (place(selection.from), place(selection.to));
+            NavIndicator {
+                id: selection.id,
+                from,
+                to,
+                shift: (from_shift, to_shift),
+                clip,
+                color: theme::accent_fill(ControlState::Rest, cx),
+            }
+        }))
         .into_any_element()
 }
 
@@ -359,11 +525,19 @@ pub fn nav_selection_indicator(
     to: usize,
     cx: &App,
 ) -> AnyElement {
+    let slot = |ix: usize| top + ix as f32 * NAV_ITEM_STRIDE;
+    nav_selection_indicator_at(id, slot(from), slot(to), cx)
+}
+
+/// A [`nav_selection_indicator`] between item slots that start `from` and
+/// `to` px down the pane, for a pane whose rows are not one even grid.
+pub fn nav_selection_indicator_at(id: &'static str, from: f32, to: f32, cx: &App) -> AnyElement {
     NavIndicator {
         id,
-        top,
         from,
         to,
+        shift: (0., 0.),
+        clip: None,
         color: theme::accent_fill(ControlState::Rest, cx),
     }
     .into_any_element()
@@ -372,9 +546,13 @@ pub fn nav_selection_indicator(
 #[derive(IntoElement)]
 struct NavIndicator {
     id: &'static str,
-    top: f32,
-    from: usize,
-    to: usize,
+    /// The rows' keys: where they start, before `shift`.
+    from: f32,
+    to: f32,
+    /// Added to `from` and `to` to place them, in px down the parent.
+    shift: (f32, f32),
+    /// The span, in the parent's px, a settled pill is cut to.
+    clip: Option<(f32, f32)>,
     color: Hsla,
 }
 
@@ -384,11 +562,21 @@ impl gpui_kit::RenderOnce for NavIndicator {
         const SIZE: f32 = 16.;
         let Self {
             id,
-            top,
             from,
             to,
+            shift,
+            clip,
             color,
         } = self;
+        let asked_from = from;
+        let settled = move |top: f32, height: f32| match clip {
+            Some((low, high)) => {
+                let bottom = (top + height).min(high);
+                let top = top.max(low);
+                (top, (bottom - top).max(0.))
+            }
+            None => (top, height),
+        };
         // The pane can remount with the shell still reporting the previous
         // selection. Only start a transition observed by this mounted marker.
         let slide = window.use_keyed_state((ElementId::from(id), "selection"), cx, |_, _| (to, to));
@@ -400,8 +588,10 @@ impl gpui_kit::RenderOnce for NavIndicator {
             }
             *slide
         });
-        let y = |ix: usize| top + ix as f32 * NAV_ITEM_STRIDE + 2. + 10.;
-        let (from_y, to_y) = (y(from), y(to));
+        // The kept start is the asked one or, settled, the target itself.
+        let from_shift = if from == asked_from { shift.0 } else { shift.1 };
+        // The pill sits 10 px into the item, below its 2 px top margin.
+        let (from_y, to_y) = (from + from_shift + 12., to + shift.1 + 12.);
         let pill = |top: f32, height: f32| {
             div()
                 .id(id)
@@ -415,7 +605,8 @@ impl gpui_kit::RenderOnce for NavIndicator {
                 .bg(color)
         };
         if from == to {
-            return pill(to_y, SIZE).into_any_element();
+            let (top, height) = settled(to_y, SIZE);
+            return pill(top, height).into_any_element();
         }
         let distance = (to_y - from_y).abs();
         let down = from_y < to_y;
@@ -424,7 +615,9 @@ impl gpui_kit::RenderOnce for NavIndicator {
                 SharedString::from(format!("{id}-{from}-{to}")),
                 Animation::new(std::time::Duration::from_millis(600)),
                 move |el, t| {
-                    let (top, height) = if t < 1. / 3. {
+                    let (top, height) = if t >= 1. {
+                        settled(to_y, SIZE)
+                    } else if t < 1. / 3. {
                         let grow = cubic_bezier(0.9, 0.1, 1., 0.2)(t * 3.) * distance;
                         if down {
                             (from_y, SIZE + grow)
@@ -875,6 +1068,66 @@ mod tests {
         assert_eq!(render(true, 3, 1, false), Some(reduced));
         assert_eq!(render(false, 3, 1, false), None);
         assert_eq!(render(true, 3, 1, false), Some(reduced));
+    }
+
+    /// A disabled command item is reported disabled, takes no click and is
+    /// no Tab stop; enabled, it is none of these.
+    #[gpui_kit::test]
+    fn a_disabled_command_item_is_reported_disabled_and_inert(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
+            WindowOptions, div, test::TestWindowExt as _,
+        };
+        use std::{cell::Cell, rc::Rc};
+        struct Pane {
+            enabled: bool,
+            clicks: Rc<Cell<usize>>,
+        }
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div().size_full().child(super::nav_command_item(
+                    "new",
+                    "fluent/add.svg",
+                    "New",
+                    false,
+                    self.enabled,
+                    false,
+                    move |_, _| clicks.set(clicks.get() + 1),
+                    cx,
+                ))
+            }
+        }
+        let clicks = Rc::new(Cell::new(0));
+        let (handle, pane) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            let clicks = clicks.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Pane {
+                    enabled: false,
+                    clicks,
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("new").disabled(), Some(true));
+            w.click("new", cx);
+            w.press("tab", cx);
+            w.render_frame(cx);
+            assert_ne!(w.find("new").focused(), Some(true));
+            pane.update(cx, |pane, cx| {
+                pane.enabled = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_ne!(w.find("new").disabled(), Some(true));
+            w.click("new", cx);
+        })
+        .unwrap();
+        assert_eq!(clicks.get(), 1);
     }
 
     /// `top` composited over the opaque `bottom`, as 0xRRGGBB.

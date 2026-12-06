@@ -270,19 +270,21 @@ impl NodeTable {
             let mut fields = COLUMNS
                 .iter()
                 .map(|c| {
-                    t!(
-                        "UI3-detail.nodes.field",
-                        label = c.metadata().1,
-                        value = c.value(node)
+                    (
+                        SharedString::from(c.metadata().1),
+                        SharedString::from(c.value(node)),
                     )
                 })
                 .collect::<Vec<_>>();
-            fields.push(t!("UI3-detail.nodes.connection_detail_unavailable").to_owned());
+            fields.push((
+                SharedString::default(),
+                t!("UI3-detail.nodes.connection_detail_unavailable").into(),
+            ));
             rows.push((
                 format!("node-row-{}", node.peer_id).into(),
                 table::Row {
                     cells,
-                    details: Some(fields.join(" · ").into()),
+                    details: fields,
                 },
             ));
             styles.push(RowStyle {

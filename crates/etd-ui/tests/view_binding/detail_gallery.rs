@@ -321,6 +321,37 @@ pub(super) fn capture(
                 app.run_until_parked();
             }
         }
+        // An expanded node, the host log page and the new-network editor,
+        // each beside the pane.
+        app.update_window(main, |_, w, cx| {
+            w.click("tab-nodes", cx);
+            w.render_frame(cx);
+            w.click("node-row-5837261-name", cx);
+            w.render_frame(cx);
+            assert!(w.find("node-row-5837261-details").visible());
+        })
+        .unwrap();
+        app.capture_screenshot(main)
+            .unwrap()
+            .save(output.join(format!("pro-detail-nodes-expanded-{locale}-{theme}.png")))
+            .unwrap();
+        for (page, item) in [
+            ("host-logs", "nav-host-logs"),
+            ("new-network", "btn-new-network"),
+        ] {
+            app.update_window(main, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(item, cx);
+                w.render_frame(cx);
+                assert_eq!(w.find(item).selected(), Some(true), "{page}");
+            })
+            .unwrap();
+            app.capture_screenshot(main)
+                .unwrap()
+                .save(output.join(format!("pro-{page}-{locale}-{theme}.png")))
+                .unwrap();
+        }
+        select_network(app, main, controller);
     }
     etd_ui::i18n::init(Some("en"));
     app.update(|cx| cx.refresh_windows());

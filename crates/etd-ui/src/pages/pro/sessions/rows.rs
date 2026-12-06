@@ -345,7 +345,7 @@ fn indexed_rows(
                 row_id.into(),
                 Row {
                     cells: cells.into_iter().map(Into::into).collect(),
-                    details: None,
+                    details: Vec::new(),
                 },
             )
         })
