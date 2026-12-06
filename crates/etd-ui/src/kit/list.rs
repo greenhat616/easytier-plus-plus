@@ -418,7 +418,7 @@ pub fn virtual_list_view(
         .relative()
         .w_full()
         .h(px(height))
-        .child(
+        .child(crate::kit::layout::one_axis(
             uniform_list(
                 SharedString::from(format!("{id}-area")),
                 count,
@@ -426,7 +426,10 @@ pub fn virtual_list_view(
             )
             .track_scroll(handle)
             .size_full(),
-        )
+        ))
+        .child(crate::kit::layout::wheel_rule(
+            crate::kit::layout::WheelAxis::Vertical,
+        ))
         .child(
             div()
                 .absolute()

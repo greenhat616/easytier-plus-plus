@@ -854,24 +854,36 @@ impl Render for Gallery {
                     ),
             )
             .child(
+                // The page column, with the wheel rule of every ScrollViewer.
                 div()
-                    .id("gallery-scroll")
-                    .test_support()
-                    .track_focus(&self.kit.content_focus)
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .bg(theme::content_layer_fill(cx))
-                    .rounded_tl(px(8.))
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(theme::card_stroke(cx))
-                    .px(px(24.))
-                    .py_4()
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .children(body),
+                    .child(crate::kit::layout::one_axis(
+                        div()
+                            .id("gallery-scroll")
+                            .test_support()
+                            .track_focus(&self.kit.content_focus)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .bg(theme::content_layer_fill(cx))
+                            .rounded_tl(px(8.))
+                            .border_t_1()
+                            .border_l_1()
+                            .border_color(theme::card_stroke(cx))
+                            .px(px(24.))
+                            .py_4()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .children(body),
+                    ))
+                    .child(crate::kit::layout::wheel_rule(
+                        crate::kit::layout::WheelAxis::Vertical,
+                    )),
             );
         let shell = gallery_shell(self, content.into_any_element(), window, cx);
         crate::i18n::root()

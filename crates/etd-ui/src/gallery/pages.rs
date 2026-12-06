@@ -1612,7 +1612,15 @@ fn toc_sample(view: &Gallery, window: &mut Window, cx: &mut Context<Gallery>) ->
             window,
             cx,
         ))
-        .child(scroll.flex_1())
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .child(crate::kit::layout::one_axis(scroll))
+                .child(crate::kit::layout::wheel_rule(
+                    crate::kit::layout::WheelAxis::Vertical,
+                )),
+        )
         .into_any_element()
 }
 
