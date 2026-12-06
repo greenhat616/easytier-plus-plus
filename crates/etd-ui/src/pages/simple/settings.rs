@@ -2,11 +2,14 @@
 use super::{settings_appearance, settings_connection, settings_identity, settings_service};
 use crate::{
     i18n::t,
-    kit::ui::{FluentInfoBar, InfoSeverity},
+    kit::{
+        description::description_list,
+        ui::{FluentInfoBar, InfoSeverity},
+    },
     model::SettingsPage,
     shell::MainView,
 };
-use etd_app::ui_prefs::UiMode;
+use etd_app::{HostLink, StateStore, SyncState, ui_prefs::UiMode};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div};
 
 pub(super) fn title(page: SettingsPage) -> &'static str {
@@ -21,6 +24,57 @@ pub(super) fn title(page: SettingsPage) -> &'static str {
 
 pub(crate) fn group(title: &'static str, content: AnyElement, cx: &gpui_kit::App) -> AnyElement {
     crate::kit::controls::settings_section(title, content, cx)
+}
+
+/// The host's default can change, so never present a cached value as current
+/// when the session is disconnected, unverified or not yet synchronised.
+fn default_core(store: &StateStore) -> &str {
+    if store.link == HostLink::Connected
+        && store.sync == SyncState::Synced
+        && store.unverified_host.is_none()
+        && !store.session_host_exited
+        && !store.default_core_version.is_empty()
+    {
+        &store.default_core_version
+    } else {
+        "—"
+    }
+}
+
+#[inline(never)]
+pub(crate) fn about(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+    let store = &view.controller.model.read(cx).store;
+    let time = env!("ETD_UI_BUILD_SECONDS")
+        .parse()
+        .ok()
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map(|stamp| stamp.strftime("%F %T UTC").to_string())
+        .unwrap_or_else(|| "—".into());
+    let commit = env!("ETD_UI_COMMIT");
+    let fields = [
+        (
+            t!("UI2-settings.app_version"),
+            concat!("Easytier++ ", env!("ETD_UI_VERSION")),
+        ),
+        (
+            t!("UI2-settings.git_commit"),
+            if commit.is_empty() { "—" } else { commit },
+        ),
+        (t!("UI2-settings.build_time"), time.as_str()),
+        (t!("UI2-settings.build_target"), env!("ETD_UI_TARGET")),
+        (t!("UI3-admin.settings.default_core"), default_core(store)),
+    ];
+    group(
+        t!("UI2-settings.about"),
+        description_list(
+            "settings-about-build",
+            fields
+                .into_iter()
+                .map(|(label, value)| (label.into(), value.to_owned().into())),
+            cx,
+        ),
+        cx,
+    )
 }
 
 #[inline(never)]
@@ -66,5 +120,32 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         settings_service::overview(view, cx),
         cx,
     ))
+    .child(about(view, cx))
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn about_uses_only_the_current_synced_kernel_default() {
+        let mut store = StateStore {
+            default_core_version: "2.7.1".into(),
+            link: HostLink::Connected,
+            sync: SyncState::Synced,
+            ..StateStore::default()
+        };
+        assert_eq!(default_core(&store), "2.7.1");
+        store.default_core_version = "2.8.0".into();
+        assert_eq!(default_core(&store), "2.8.0");
+        store.sync = SyncState::Stale;
+        assert_eq!(default_core(&store), "—");
+        store.sync = SyncState::Synced;
+        store.link = HostLink::Reconnecting { attempt: 1 };
+        assert_eq!(default_core(&store), "—");
+        store.link = HostLink::Connected;
+        store.session_host_exited = true;
+        assert_eq!(default_core(&store), "—");
+    }
 }

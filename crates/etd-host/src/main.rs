@@ -21,7 +21,7 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(
     name = "etd-host",
-    version,
+    version = host::VERSION,
     about = "Easytier++ host",
     args_conflicts_with_subcommands = true
 )]

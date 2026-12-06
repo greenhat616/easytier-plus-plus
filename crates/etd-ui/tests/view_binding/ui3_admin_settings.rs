@@ -32,6 +32,7 @@ fn settings_preserves_log_navigation_and_locks_changes_after_a_permission_change
             "settings-launch-at-login",
             "settings-member-notifications",
             "pro-settings-close-to-tray",
+            "settings-about-build",
         ] {
             assert!(w.try_find(id).is_some(), "{id}");
         }

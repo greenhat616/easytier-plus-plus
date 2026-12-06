@@ -5,9 +5,9 @@ binary) on the packages it is about to publish:
 
 - ETD_RELEASE: the release package (.msi on Windows, .deb on Linux), byte
   for byte what the release carries;
-- ETD_RELEASE_NEXT: the same build packaged as the next patch version with
-  bytes appended to etd-host, so the upgrade replaces the service image. It
-  is a test artifact and never published.
+- ETD_RELEASE_NEXT: the same source built and stamped as the next patch
+  version, so the upgrade replaces the service image. It is a test artifact
+  and never published.
 
 ETD_G2_BIN names the release package's payload extracted to a folder that
 outlives the uninstall (its etd-ctl talks to the service, its etd-host reads
@@ -24,6 +24,22 @@ import sys
 
 from service import Service, require_runner
 from inventory import digest
+
+
+def assert_package_build(service, payload, package_version):
+    """The installed UI, CLI and answering host must report the package version."""
+    version = package_version.split("-", 1)[0]  # Debian also has a package revision.
+    suffix = ".exe" if sys.platform == "win32" else ""
+    for name in ("etd-host", "etd-ctl"):
+        reported = service.call(payload / (name + suffix), "--version").strip()
+        assert reported == f"{name} {version}", reported
+    # The Windows UI is a GUI binary without stdout; check the exact compiled
+    # About version label in the installed image instead of launching it.
+    label = f"Easytier++ {version}".encode()
+    assert label in (payload / ("etd-ui" + suffix)).read_bytes(), label
+    reported = service.ctl("status")["host"]["build"]
+    assert reported == version, reported
+    print(f"UI About, host and CLI version and serving host build: {version}", flush=True)
 
 
 def msi_release():
@@ -51,6 +67,7 @@ def msi_release():
             assert (msi.PAYLOAD / name).is_file(), f"payload misses {name}"
         assert (msi.MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         assert digest(service.host) == digest(msi.PAYLOAD / "etd-host.exe")
+        assert_package_build(service, msi.PAYLOAD, version)
         record = msi.journal()
         assert record.get("owner") == code, record
         install_id = record["install_id"]
@@ -65,6 +82,7 @@ def msi_release():
         assert code_next != code and version_next != version, msi.products()
         msi.serving(service, "upgraded service")
         assert digest(service.host) == digest(msi.PAYLOAD / "etd-host.exe")
+        assert_package_build(service, msi.PAYLOAD, version_next)
         record = msi.journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record
         # The owner is the product that installed the service; an upgrade
@@ -99,6 +117,7 @@ def deb_release():
         version = deb.version()
         deb.package_files_present()
         assert digest(service.host) == digest(deb.PAYLOAD / "etd-host")
+        assert_package_build(service, deb.PAYLOAD, version)
         record = deb.journal()
         assert record.get("owner") == deb.OWNER, record
         install_id = record["install_id"]
@@ -113,6 +132,7 @@ def deb_release():
         assert deb.status() == "ii" and version_next != version, (deb.status(), version_next)
         deb.serving(service, "upgraded service")
         assert digest(service.host) == digest(deb.PAYLOAD / "etd-host")
+        assert_package_build(service, deb.PAYLOAD, version_next)
         record = deb.journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record
         assert digest(service.state / "repair-index.json") == key, "the install key changed"

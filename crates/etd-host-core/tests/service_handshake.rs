@@ -23,6 +23,10 @@ async fn handshake_role_capabilities_and_major() {
         .unwrap()
         .into_inner();
     assert_eq!(welcome.role(), Role::Viewer);
+    assert_eq!(
+        welcome.host_build,
+        option_env!("ETD_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+    );
     assert!(
         welcome
             .capabilities

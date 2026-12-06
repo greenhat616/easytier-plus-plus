@@ -189,6 +189,9 @@ writes a secret-free profile on this computer. Reconnecting does not apply it
 to the host. A saved-only profile can also be edited or deleted offline. The title-bar status opens details
 for the current connection. Viewer and diagnostic sessions expose read-only
 controls. Switching modes preserves the running networks and their host.
+Both Settings pages include an About section with the application version, short Git
+commit, UTC build time, Rust target and the current host's default kernel version
+(unknown without a fresh, verified host snapshot).
 
 The Kernels page shows the installed versions, protocol revisions, support and SHA-256
 digests. Administrators can confirm a new default for subsequent network starts.

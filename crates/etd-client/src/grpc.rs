@@ -48,7 +48,9 @@ impl Default for ClientOptions {
     fn default() -> Self {
         Self {
             client_kind: ClientKind::Desktop,
-            build: env!("CARGO_PKG_VERSION").into(),
+            build: option_env!("ETD_BUILD_VERSION")
+                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                .into(),
             backoff_min: Duration::from_millis(200),
             backoff_max: Duration::from_secs(5),
             stable_after: Duration::from_secs(5),

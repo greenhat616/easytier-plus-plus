@@ -10,6 +10,14 @@ use etd_contract::{
 use etd_testkit::scripted_server::{ScriptedHost, rejection};
 use tonic::{Code, Status};
 
+#[test]
+fn default_client_options_report_the_build_version() {
+    assert_eq!(
+        etd_client::grpc::ClientOptions::default().build,
+        option_env!("ETD_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+    );
+}
+
 fn version_mismatch(major: u32, minor: u32) -> Status {
     rejection(
         Code::FailedPrecondition,

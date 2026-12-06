@@ -1330,7 +1330,9 @@ impl HostService for ContractService {
             minor: VERSION_MINOR,
             capabilities,
             role: role as i32,
-            host_build: env!("CARGO_PKG_VERSION").into(),
+            host_build: option_env!("ETD_BUILD_VERSION")
+                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                .into(),
             host_mode: self.inner.mode as i32,
             phase: self.inner.handle.view().snapshot.phase,
             stream_id: self.inner.journal.stream_id().into(),

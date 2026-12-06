@@ -8,7 +8,10 @@ use crate::{
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::{Section, UiModel},
-    pages::simple::{settings::group, settings_appearance, settings_connection, settings_service},
+    pages::simple::{
+        settings::{about, group},
+        settings_appearance, settings_connection, settings_service,
+    },
     shell::MainView,
 };
 use etd_app::{
@@ -79,6 +82,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     ))
     .child(group(t!("host.system_service"), service(view, cx), cx))
     .child(purge(view, cx))
+    .child(about(view, cx))
     .into_any_element()
 }
 

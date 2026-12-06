@@ -2,6 +2,11 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
+const VERSION: &str = match option_env!("ETD_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 const EXIT_CODES: &str = "\
 Exit codes:
   0  success (for apply, start and stop: the host durably accepted the request)
@@ -17,7 +22,7 @@ Exit codes:
 
 /// Control an Easytier++ host.
 #[derive(Debug, Parser)]
-#[command(name = "etd-ctl", version, after_help = EXIT_CODES)]
+#[command(name = "etd-ctl", version = VERSION, after_help = EXIT_CODES)]
 pub struct Cli {
     /// Print machine-readable JSON (errors go to stderr as JSON too).
     #[arg(long, global = true)]
