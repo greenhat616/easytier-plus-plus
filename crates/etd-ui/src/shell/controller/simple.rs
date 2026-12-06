@@ -311,6 +311,10 @@ impl UiController {
         {
             return;
         }
+        if let Err(error) = self.ensure_windowed(cx) {
+            tracing::warn!(%error, "cannot open the members window");
+            return;
+        }
         if let Ok(handle) = members::open(self.clone(), columns, cx) {
             *self.members_window.borrow_mut() = Some(handle);
             let ctrl = self.clone();
