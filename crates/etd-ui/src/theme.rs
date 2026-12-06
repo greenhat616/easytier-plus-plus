@@ -387,6 +387,12 @@ pub(crate) fn card_stroke(cx: &App) -> Hsla {
     winui_brush(cx, 0x0000000F, 0x00000019)
 }
 
+/// `DividerStrokeColorDefault` (#0F000000 / #15FFFFFF): table outer border,
+/// header divider and row separators (TableView_themeresources.xaml).
+pub(crate) fn divider_stroke(cx: &App) -> Hsla {
+    winui_brush(cx, 0x0000000F, 0xFFFFFF15)
+}
+
 /// `SubtleFillColorSecondary` (#09000000 / #0FFFFFFF): navigation and list
 /// rows when hovered or selected.
 pub(crate) fn subtle_fill_secondary(cx: &App) -> Hsla {
