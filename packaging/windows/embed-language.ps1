@@ -66,13 +66,18 @@ $transact = 1  # msiOpenDatabaseModeTransact
 $Base = (Resolve-Path $Base).Path
 $Localized = (Resolve-Path $Localized).Path
 $Out = [IO.Path]::GetFullPath($Out)
-$work = Join-Path ([IO.Path]::GetDirectoryName($Out)) "$Language.msi"
-$transform = Join-Path ([IO.Path]::GetDirectoryName($Out)) "$Language.mst"
+$folder = [IO.Path]::GetDirectoryName($Out)
+$work = Join-Path $folder "$Language.msi"
+$transform = Join-Path $folder "$Language.mst"
+# Compared against a copy: $Out may be $Base, and COM releases the
+# read-only handle only when it is collected.
+$reference = Join-Path $folder "$Language-base.msi"
+Copy-Item -LiteralPath $Base -Destination $reference -Force
 if ($Out -ne $Base) { Copy-Item -LiteralPath $Base -Destination $Out -Force }
 Copy-Item -LiteralPath $Localized -Destination $work -Force
 Remove-Item -LiteralPath $transform -ErrorAction SilentlyContinue
 
-$baseDb = Open-Database $Base $read
+$baseDb = Open-Database $reference $read
 $code = Invoke-Sql $baseDb "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductCode'"
 if ($code -notmatch '^\{[0-9A-F-]{36}\}$') { throw "the base package has no ProductCode ($code)" }
 $workDb = Open-Database $work $transact
@@ -108,5 +113,5 @@ Invoke-Com $summary 'Persist' 'InvokeMethod' $null | Out-Null
 Invoke-Com $outDb 'Commit' 'InvokeMethod' $null | Out-Null
 $outDb = $null
 [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-Remove-Item -LiteralPath $work, $transform
+Remove-Item -LiteralPath $work, $transform, $reference
 Write-Output "embedded the $Language transform in $Out (Template $platform;$($list -join ','))"
