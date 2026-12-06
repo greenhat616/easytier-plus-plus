@@ -40,15 +40,29 @@ function Stop-Unjudged([string]$why) {
   Write-Host "::error::$line"
   exit 1
 }
-& $Procmon /AcceptEula /Terminate
-Start-Sleep -Seconds 5
+# Ends the capturing instance and waits until no Process Monitor runs:
+# /Terminate returns before the instance has closed its backing file.
+function Stop-Procmon {
+  & $Procmon /AcceptEula /Terminate
+  $until = [DateTime]::UtcNow.AddSeconds(60)
+  while ((Get-Process Procmon64, Procmon -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Seconds 1 }
+}
+Stop-Procmon
 $log = "C:\pm\$Name.pml"
 $csv = "C:\pm\$Name.csv"
 Write-Host "[$Name] capture: $([math]::Round((Get-Item $log).Length / 1MB)) MB; exporting"
-$export = Start-Process $Procmon -ArgumentList '/AcceptEula','/Quiet','/OpenLog',$log,'/SaveAs',$csv -PassThru
-if (-not $export.WaitForExit([int]($budget - $clock.Elapsed).TotalMilliseconds)) {
+# A 5 GB capture exports in about 2 min; an export that hangs (once on
+# windows-2025, topic#146 msg#5528) is ended and tried once more.
+foreach ($attempt in 1, 2) {
+  $wait = [math]::Min(8 * 60000, [int]($budget - $clock.Elapsed).TotalMilliseconds)
+  if ($wait -le 0) { Stop-Unjudged 'Process Monitor did not export the capture' }
+  Remove-Item $csv -ErrorAction SilentlyContinue
+  $export = Start-Process $Procmon -ArgumentList '/AcceptEula','/Quiet','/OpenLog',$log,'/SaveAs',$csv -PassThru
+  if ($export.WaitForExit($wait)) { break }
   $export | Stop-Process -Force
-  Stop-Unjudged 'Process Monitor did not export the capture'
+  Stop-Procmon
+  if ($attempt -eq 2) { Stop-Unjudged 'Process Monitor did not export the capture' }
+  Write-Host "[$Name] export attempt 1 hung after $([int]($wait / 1000)) s; trying again"
 }
 Write-Host "[$Name] exported in $([int]$clock.Elapsed.TotalSeconds) s: $([math]::Round((Get-Item $csv).Length / 1MB)) MB; reading"
 $read = @{ rows = 0 }
