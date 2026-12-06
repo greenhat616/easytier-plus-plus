@@ -798,93 +798,72 @@ impl Render for Gallery {
                 motion_pages::easing_page(self, window, cx),
             ),
         };
-        let content = div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
+        let header = div()
+            .flex_row_dir(cx)
+            .items_center()
+            .justify_between()
+            .pb_3()
             .child(
                 div()
-                    .h(px(52.))
-                    .flex_shrink_0()
-                    .flex_row_dir(cx)
-                    .items_center()
-                    .justify_between()
-                    .px(px(24.))
-                    .child(div().font_semibold().text_size(px(24.)).child(title))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(24.))
-                            // Doc#24's +40 % pseudo-locale check.
-                            .child(crate::kit::ui::fluent_switch(
-                                "gallery-pseudo",
-                                t!("gallery.pseudo_locale"),
-                                self.pseudo,
-                                false,
-                                cx.listener(|this, on: &bool, window, cx| {
-                                    this.pseudo = *on;
-                                    crate::i18n::pseudo::set(*on);
-                                    this.kit.localize(window, cx);
-                                    for (input, hint) in this.inputs.iter().zip([
-                                        t!("gallery.type_here"),
-                                        t!("gallery.filled"),
-                                        t!("gallery.demo_only"),
-                                    ]) {
-                                        input.update(cx, |input, cx| {
-                                            input.set_placeholder(hint, window, cx)
-                                        });
-                                    }
-                                    // Only the disabled sample is ours to replace. Preserve editable user input.
-                                    this.inputs[1].update(cx, |input, cx| {
-                                        input.set_value(t!("gallery.example_value"), window, cx)
-                                    });
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!("gallery.actions", count = self.clicks)),
-                            ),
-                    ),
+                    .font_semibold()
+                    .text_size(px(24.))
+                    .line_height(px(32.))
+                    .child(title),
             )
             .child(
-                // The page column, with the wheel rule of every ScrollViewer.
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .child(crate::kit::layout::one_axis(
-                        div()
-                            .id("gallery-scroll")
-                            .test_support()
-                            .track_focus(&self.kit.content_focus)
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .bg(theme::content_layer_fill(cx))
-                            .rounded_tl(px(8.))
-                            .border_t_1()
-                            .border_l_1()
-                            .border_color(theme::card_stroke(cx))
-                            .px(px(24.))
-                            .py_4()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .children(body),
+                    .flex_row()
+                    .items_center()
+                    .gap(px(24.))
+                    // Doc#24's +40 % pseudo-locale check.
+                    .child(crate::kit::ui::fluent_switch(
+                        "gallery-pseudo",
+                        t!("gallery.pseudo_locale"),
+                        self.pseudo,
+                        false,
+                        cx.listener(|this, on: &bool, window, cx| {
+                            this.pseudo = *on;
+                            crate::i18n::pseudo::set(*on);
+                            this.kit.localize(window, cx);
+                            for (input, hint) in this.inputs.iter().zip([
+                                t!("gallery.type_here"),
+                                t!("gallery.filled"),
+                                t!("gallery.demo_only"),
+                            ]) {
+                                input.update(cx, |input, cx| {
+                                    input.set_placeholder(hint, window, cx)
+                                });
+                            }
+                            // Only the disabled sample is ours to replace. Preserve editable user input.
+                            this.inputs[1].update(cx, |input, cx| {
+                                input.set_value(t!("gallery.example_value"), window, cx)
+                            });
+                            cx.notify();
+                        }),
                     ))
-                    .child(crate::kit::layout::wheel_rule(
-                        crate::kit::layout::WheelAxis::Vertical,
-                    )),
-            );
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("gallery.actions", count = self.clicks)),
+                    ),
+            )
+            .into_any_element();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .children(body)
+            .into_any_element();
+        let content = crate::kit::layout::page_scroll("gallery-scroll", header, body, window, cx)
+            .track_focus(&self.kit.content_focus)
+            .flex_1()
+            .bg(theme::content_layer_fill(cx))
+            .rounded_tl(px(8.))
+            .border_t_1()
+            .border_l_1()
+            .border_color(theme::card_stroke(cx));
         let shell = gallery_shell(self, content.into_any_element(), window, cx);
         crate::i18n::root()
             .id("gallery-root")
@@ -2399,6 +2378,12 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(view.read(cx).demo_nav().2, 2);
             assert_eq!(window.find("selector-2").selected(), Some(true));
+            window.scroll(
+                "gallery-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+                cx,
+            );
+            window.render_frame(cx);
             window.click("tabs-add", cx);
             window.render_frame(cx);
             assert_eq!(view.read(cx).demo_nav().3, 4);
@@ -2719,10 +2704,16 @@ mod tests {
                 window.click("gallery-nav-layout", cx);
                 window.render_frame(cx);
                 assert!(window.find("layout-grid").visible());
-                // Scroll the ScrollViewer so its scroll bar shows.
+                // Scroll both the embedded ScrollViewer and the page scroller
+                // so their scroll bars show.
                 window.scroll(
                     "layout-scroll",
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-60.))),
+                    cx,
+                );
+                window.scroll(
+                    "gallery-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1.))),
                     cx,
                 );
                 window.render_frame(cx);
