@@ -503,6 +503,10 @@ pub fn page_insets(window: &Window) -> PageInsets {
 }
 
 /// A whole page, header and content, inset by [`page_insets`].
+///
+/// Never wrap a [`scroll_viewer_area`] inside `page_column` or [`page_body`]:
+/// doing so pulls the scroll bar inward by the page's side margin. Put the
+/// inset inside the scrolled area, or use [`page_scroll`].
 pub fn page_column(window: &Window) -> Div {
     let inset = page_insets(window);
     div()
@@ -515,9 +519,78 @@ pub fn page_column(window: &Window) -> Div {
 
 /// A page's content under a header laid out on its own: the sides and
 /// bottom of [`page_insets`].
+///
+/// Never wrap a [`scroll_viewer_area`] inside `page_body` or [`page_column`];
+/// pass `page_body` as the scrolling area inside [`scroll_viewer_area`], or
+/// use [`page_scroll`].
 pub fn page_body(window: &Window) -> Div {
     let inset = page_insets(window);
     div().flex().flex_col().px(inset.side).pb(inset.bottom)
+}
+
+/// Lays out a fixed `header` inset by [`page_insets`] (`side`, `top`, `side`,
+/// `0`) above a full-width `body` (`flex_1`, `min_h_0`), matching WinUI
+/// Gallery's `Pages/ItemPage.xaml`. Used by [`page_scroll`] and by tabbed
+/// pages whose tab frame owns each tab's full-width [`scroll_viewer_area`]
+/// (with [`page_body`] inside it).
+#[inline(never)]
+pub fn page_header_layout(
+    id: impl Into<SharedString>,
+    header: AnyElement,
+    body: AnyElement,
+    window: &Window,
+) -> ObservedElement<Stateful<Div>> {
+    let inset = page_insets(window);
+    div()
+        .id(id.into())
+        .test_support()
+        .size_full()
+        .min_h_0()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_shrink_0()
+                .px(inset.side)
+                .pt(inset.top)
+                .child(header),
+        )
+        .child(div().flex_1().min_h_0().w_full().child(body))
+}
+
+/// A page with a fixed header and one full-width vertical ScrollViewer,
+/// matching WinUI Gallery's `Pages/ItemPage.xaml`. `header` sits outside the
+/// scroller with the [`page_insets`] side and top margins; the scroller (`id`)
+/// takes the full pane width with no margin so its scroll bar sits on the
+/// pane's right edge, and `content` sits inside [`page_body`] so the scrolled
+/// content keeps the side and bottom insets.
+///
+/// Never wrap a [`scroll_viewer_area`] inside [`page_column`] or
+/// [`page_body`].
+#[inline(never)]
+pub fn page_scroll(
+    id: impl Into<SharedString>,
+    header: AnyElement,
+    content: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> ObservedElement<Stateful<Div>> {
+    let id: SharedString = id.into();
+    let handle = scroll_handle(id.clone(), window, cx);
+    let scroller = scroll_viewer_area(
+        id.clone(),
+        ScrollSize::Full,
+        &handle,
+        page_body(window).child(content),
+        cx,
+    );
+    page_header_layout(
+        SharedString::from(format!("{id}-page")),
+        header,
+        scroller.into_any_element(),
+        window,
+    )
 }
 
 /// The header of a page in a window without a NavigationView: an optional
@@ -785,5 +858,76 @@ mod tests {
         .unwrap();
         let covered = view.read_with(cx, |v, _| (v.outer.offset().x, v.inner.offset().y));
         assert_eq!(covered, after, "a covered viewer keeps still");
+    }
+
+    struct PageScrollView;
+
+    impl Render for PageScrollView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let header = div()
+                .id("ps-header")
+                .test_support()
+                .h(px(32.))
+                .pb_4()
+                .into_any_element();
+            let content = div()
+                .id("ps-content")
+                .test_support()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children((0..30).map(|_| div().flex_shrink_0().h(px(40.)).w_full()))
+                .into_any_element();
+            div()
+                .id("ps-pane")
+                .test_support()
+                .size_full()
+                .child(page_scroll("ps-scroll", header, content, window, cx))
+        }
+    }
+
+    /// `page_scroll` puts the scroller flush against the pane's right edge,
+    /// keeps header and content inset by `page_insets.side`, and holds the
+    /// header fixed while scrolling.
+    #[gpui_kit::test]
+    fn page_scroll_keeps_header_fixed_and_bar_on_pane_edge(cx: &mut TestAppContext) {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                        Default::default(),
+                        gpui_kit::size(px(900.), px(400.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| PageScrollView),
+            )
+            .unwrap()
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let pane = w.find("ps-pane").bounds();
+            let scroller = w.find("ps-scroll").bounds();
+            let header = w.find("ps-header").bounds();
+            let content = w.find("ps-content").bounds();
+            assert_eq!(scroller.right(), pane.right());
+            assert_eq!(header.left(), pane.left() + px(36.));
+            assert_eq!(content.left(), pane.left() + px(36.));
+            assert_eq!(content.right(), pane.right() - px(36.));
+            let header_top = header.top();
+            let content_top = content.top();
+            w.scroll(
+                "ps-scroll",
+                ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                cx,
+            );
+            w.render_frame(cx);
+            assert_eq!(w.find("ps-header").bounds().top(), header_top);
+            assert!(w.find("ps-content").bounds().top() < content_top);
+        })
+        .unwrap();
     }
 }
