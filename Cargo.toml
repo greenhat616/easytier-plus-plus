@@ -63,7 +63,7 @@ insta = "1.49.0"
 jiff = { version = "1.0.3", default-features = false }
 libc = "0.2.191"
 mockall = "0.15.0"
-muda = { version = "0.21.2", default-features = false }
+muda = { version = "0.22.2", default-features = false }
 nftables = "0.6.3"
 nix = { version = "0.32.0", default-features = false }
 predicates = "3.1.4"
@@ -97,7 +97,7 @@ tower = { version = "0.5.3", default-features = false }
 tracing = { version = "0.1.44", default-features = false }
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", default-features = false }
-tray-icon = { version = "0.26.1", default-features = false }
+tray-icon = { version = "0.28.0", default-features = false }
 url = "2.5.9"
 uuid = { version = "1.29.3", default-features = false }
 windows = { version = "0.62.2", default-features = false }
@@ -120,4 +120,3 @@ unused_dependencies = "allow"
 # entry with its copy once the upstream release we depend on has the fix.
 [patch.crates-io]
 gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
-tray-icon = { path = "vendor/tray-icon" }

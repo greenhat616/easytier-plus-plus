@@ -16,14 +16,13 @@ upstream release that contains the fix.
 | Directory | Package | Upstream | Licence |
 | --- | --- | --- | --- |
 | `gpui-fast-windows/` | `gpui-fast-windows` 0.1.19, SHA-256 `8051f3079f399692b4cddbcd413f08610a0bd30732e051ce5f9d0de331e3a9a5` | [longbridge/gpui-fast](https://github.com/longbridge/gpui-fast) tag `v0.1.19`, commit `fd15f82cd04839f1fd5e00111dd0cd9c9fe6468a` | Apache-2.0 (`LICENSE`) |
-| `tray-icon/` | `tray-icon` 0.26.1, SHA-256 `4f5cc5858ecf9574ddd8f0032a2ff7ffd6f7724d2b81e48b9374984b3fd6ddc9` | [tauri-apps/tray-icon](https://github.com/tauri-apps/tray-icon), commit `17e3196a15aa6174a21588ac4c5a52e322878479` (`.cargo_vcs_info.json`) | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) |
 
 To check a copy against the registry, unpack the package and compare:
 
 ```sh
-curl -sL https://static.crates.io/crates/tray-icon/tray-icon-0.26.1.crate | sha256sum
-mkdir -p /tmp/pristine && curl -sL https://static.crates.io/crates/tray-icon/tray-icon-0.26.1.crate | tar -xz -C /tmp/pristine
-diff -r /tmp/pristine/tray-icon-0.26.1 vendor/tray-icon
+curl -sL https://static.crates.io/crates/gpui-fast-windows/gpui-fast-windows-0.1.19.crate | sha256sum
+mkdir -p /tmp/pristine && curl -sL https://static.crates.io/crates/gpui-fast-windows/gpui-fast-windows-0.1.19.crate | tar -xz -C /tmp/pristine
+diff -r /tmp/pristine/gpui-fast-windows-0.1.19 vendor/gpui-fast-windows
 ```
 
 ## Our diff
@@ -63,16 +62,3 @@ a tray-only process; with the fix it drops to 0 MB and about 3.
 Upstream: fixed in 0.1.20 by longbridge/gpui-fast#198 (commit `792db9c`), which also
 skips the other teardown calls on the destroyed handle; this is only its
 `RevokeDragDrop` part.
-
-### `tray-icon`: stop the leave timer once the pointer has left (Windows)
-
-Hovering the icon starts a 15 ms timer that should report `Leave` and stop. In 0.26.1
-the first tick takes the last pointer position; if the pointer is still on the icon,
-every later tick finds no position and returns without stopping the timer, so the tray
-thread wakes about 64 times a second for the rest of the process's life (topic#143).
-
-- `src/platform_impl/windows/mod.rs`: upstream's fix, backported unchanged from
-  [tauri-apps/tray-icon#393](https://github.com/tauri-apps/tray-icon/pull/393), commit
-  `23ef3d2fe2aff76cc4966099d560ede59191e000`, released in 0.27.0.
-
-Upstream: fixed in 0.27.0. Drop this copy when we move to tray-icon 0.27.
