@@ -30,7 +30,7 @@ fn inspect(socket: &Path) -> io::Result<String> {
                 if e.kind() == io::ErrorKind::NotFound
                     && path
                         .components()
-                        .any(|part| part.as_os_str() == "easytier-desk") =>
+                        .any(|part| part.as_os_str() == "easytierpp") =>
             {
                 report.push_str(&format!("{} created by installer\n", path.display()));
             }
@@ -46,7 +46,7 @@ fn installed_service_has_a_protected_system_directory_chain() {
     let report = inspect(selected).unwrap_or_else(|e| {
         panic!(
             "service path check failed: {e}; /private/var/run candidate: {:?}",
-            inspect(Path::new("/private/var/run/easytier-desk/host.sock"))
+            inspect(Path::new("/private/var/run/easytierpp/host.sock"))
         )
     });
     eprint!("{report}");

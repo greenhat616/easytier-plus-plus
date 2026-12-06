@@ -45,8 +45,24 @@ impl TomlProfileStore {
     /// `profiles.toml` in the user's configuration directory; `None` when the
     /// system reports no home directory.
     pub fn default_path() -> Option<PathBuf> {
-        directories::ProjectDirs::from("", "", "EasyTierDesk")
+        directories::ProjectDirs::from("", "", "EasytierPP")
             .map(|dirs| dirs.config_dir().join("profiles.toml"))
+    }
+
+    /// Best-effort one-time copy of per-user files (`profiles.toml`,
+    /// `ui-preferences.json`, `host-choice`) from the legacy 0.1.x `EasyTierDesk`
+    /// config directory into `EasytierPP`. Never overwrites existing files,
+    /// ignores symlinks, and leaves the legacy directory untouched.
+    pub fn migrate_legacy_user_config() {
+        let Some(legacy) = directories::ProjectDirs::from("", "", "EasyTierDesk") else {
+            return;
+        };
+        let Some(current) = directories::ProjectDirs::from("", "", "EasytierPP") else {
+            return;
+        };
+        if let Err(error) = migrate_config_dir(legacy.config_dir(), current.config_dir()) {
+            tracing::warn!(%error, "could not migrate legacy user config files");
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -1205,5 +1221,89 @@ impl From<StoredZoneRecord> for v1::ZoneRecord {
             ttl_seconds: value.ttl_seconds,
             value: value.value,
         }
+    }
+}
+
+const MIGRATED_USER_FILES: [&str; 3] = ["profiles.toml", "ui-preferences.json", "host-choice"];
+
+fn migrate_config_dir(legacy_dir: &Path, current_dir: &Path) -> io::Result<usize> {
+    if !legacy_dir.is_dir() {
+        return Ok(0);
+    }
+    let mut copied = 0usize;
+    for name in MIGRATED_USER_FILES {
+        let src = legacy_dir.join(name);
+        let Ok(meta) = fs::symlink_metadata(&src) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let dst = current_dir.join(name);
+        if dst.try_exists()? {
+            continue;
+        }
+        let bytes = fs::read(&src)?;
+        write_atomically(&dst, &bytes)?;
+        copied += 1;
+    }
+    if copied > 0 {
+        tracing::info!(
+            copied,
+            from = %legacy_dir.display(),
+            to = %current_dir.display(),
+            "migrated legacy user config files"
+        );
+    }
+    Ok(copied)
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_missing_files_without_overwriting_existing_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("EasyTierDesk");
+        let current = root.path().join("EasytierPP");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&current).unwrap();
+        fs::write(legacy.join("profiles.toml"), "legacy-profiles").unwrap();
+        fs::write(legacy.join("ui-preferences.json"), "{\"version\":1}").unwrap();
+        fs::write(legacy.join("host-choice"), "service").unwrap();
+        fs::write(legacy.join("unrelated.txt"), "ignore-me").unwrap();
+        fs::write(
+            current.join("ui-preferences.json"),
+            "{\"version\":1,\"theme\":\"dark\"}",
+        )
+        .unwrap();
+
+        let copied = migrate_config_dir(&legacy, &current).unwrap();
+        assert_eq!(copied, 2);
+        assert_eq!(
+            fs::read_to_string(current.join("profiles.toml")).unwrap(),
+            "legacy-profiles"
+        );
+        assert_eq!(
+            fs::read_to_string(current.join("ui-preferences.json")).unwrap(),
+            "{\"version\":1,\"theme\":\"dark\"}"
+        );
+        assert_eq!(
+            fs::read_to_string(current.join("host-choice")).unwrap(),
+            "service"
+        );
+        assert!(!current.join("unrelated.txt").exists());
+        // Second call is a no-op.
+        assert_eq!(migrate_config_dir(&legacy, &current).unwrap(), 0);
+    }
+
+    #[test]
+    fn missing_legacy_dir_is_a_noop() {
+        let root = tempfile::tempdir().unwrap();
+        let copied =
+            migrate_config_dir(&root.path().join("missing"), &root.path().join("new")).unwrap();
+        assert_eq!(copied, 0);
+        assert!(!root.path().join("new").exists());
     }
 }

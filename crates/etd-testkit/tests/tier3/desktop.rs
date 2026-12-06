@@ -32,7 +32,7 @@ async fn peer() -> anyhow::Result<()> {
     };
     super::require_runner();
     // ETD_G2_SESSION_DIR: talk to the elevated session host run from that
-    // directory (this image copied there as etd-ui.exe holds its lease).
+    // directory (this image copied there as edpp-ui.exe holds its lease).
     let session = env::var_os("ETD_G2_SESSION_DIR").map(PathBuf::from);
     let (expectation, endpoint, mode) = match session {
         #[cfg(windows)]
@@ -45,7 +45,7 @@ async fn peer() -> anyhow::Result<()> {
                     exe_dir: dir,
                     requirement: ServerRequirement::CurrentUserElevated,
                 },
-                Endpoint::NamedPipe(format!(r"\\.\pipe\easytier-desk-session-{sid}")),
+                Endpoint::NamedPipe(etd_ipc::session_pipe_name(&sid)),
                 HostMode::ElevatedSession,
             )
         }

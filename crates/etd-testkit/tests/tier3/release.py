@@ -30,13 +30,13 @@ def assert_package_build(service, payload, package_version):
     """The installed UI, CLI and answering host must report the package version."""
     version = package_version.split("-", 1)[0]  # Debian also has a package revision.
     suffix = ".exe" if sys.platform == "win32" else ""
-    for name in ("etd-host", "etd-ctl"):
+    for name in ("edpp-host", "edpp-ctl"):
         reported = service.call(payload / (name + suffix), "--version").strip()
         assert reported == f"{name} {version}", reported
     # The Windows UI is a GUI binary without stdout; check the exact compiled
     # About version label in the installed image instead of launching it.
     label = f"Easytier++ {version}".encode()
-    assert label in (payload / ("etd-ui" + suffix)).read_bytes(), label
+    assert label in (payload / ("edpp-ui" + suffix)).read_bytes(), label
     reported = service.ctl("status")["host"]["build"]
     assert reported == version, reported
     print(f"UI About, host and CLI version and serving host build: {version}", flush=True)
@@ -58,15 +58,15 @@ def msi_release():
         for code, version in msi.products():
             removed.append(version)
             result = msi.msiexec("/x", code, f"uninstall-{version}")
-        assert result is not None, "no EasyTier Desktop product to uninstall"
+        assert result is not None, "no Easytier++ product to uninstall"
         return result
 
     with service.installed(install=install, uninstall=uninstall):
         [(code, version)] = msi.products()
-        for name in ("etd-ui.exe", "etd-host.exe", "etd-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
+        for name in ("edpp-ui.exe", "edpp-host.exe", "edpp-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
             assert (msi.PAYLOAD / name).is_file(), f"payload misses {name}"
         assert (msi.MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
-        assert digest(service.host) == digest(msi.PAYLOAD / "etd-host.exe")
+        assert digest(service.host) == digest(msi.PAYLOAD / "edpp-host.exe")
         assert_package_build(service, msi.PAYLOAD, version)
         record = msi.journal()
         assert record.get("owner") == code, record
@@ -81,7 +81,7 @@ def msi_release():
         [(code_next, version_next)] = msi.products()
         assert code_next != code and version_next != version, msi.products()
         msi.serving(service, "upgraded service")
-        assert digest(service.host) == digest(msi.PAYLOAD / "etd-host.exe")
+        assert digest(service.host) == digest(msi.PAYLOAD / "edpp-host.exe")
         assert_package_build(service, msi.PAYLOAD, version_next)
         record = msi.journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record
@@ -116,7 +116,7 @@ def deb_release():
         assert deb.status() == "ii", deb.status()
         version = deb.version()
         deb.package_files_present()
-        assert digest(service.host) == digest(deb.PAYLOAD / "etd-host")
+        assert digest(service.host) == digest(deb.PAYLOAD / "edpp-host")
         assert_package_build(service, deb.PAYLOAD, version)
         record = deb.journal()
         assert record.get("owner") == deb.OWNER, record
@@ -131,7 +131,7 @@ def deb_release():
         version_next = deb.version()
         assert deb.status() == "ii" and version_next != version, (deb.status(), version_next)
         deb.serving(service, "upgraded service")
-        assert digest(service.host) == digest(deb.PAYLOAD / "etd-host")
+        assert digest(service.host) == digest(deb.PAYLOAD / "edpp-host")
         assert_package_build(service, deb.PAYLOAD, version_next)
         record = deb.journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record

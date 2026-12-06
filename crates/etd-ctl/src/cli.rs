@@ -22,7 +22,7 @@ Exit codes:
 
 /// Control an Easytier++ host.
 #[derive(Debug, Parser)]
-#[command(name = "etd-ctl", version = VERSION, after_help = EXIT_CODES)]
+#[command(name = "edpp-ctl", version = VERSION, after_help = EXIT_CODES)]
 pub struct Cli {
     /// Print machine-readable JSON (errors go to stderr as JSON too).
     #[arg(long, global = true)]
@@ -34,7 +34,7 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "ENDPOINT")]
     pub endpoint: Option<String>,
     /// Directory the host executable must run from. Default: the install
-    /// directory for the service host, etd-ctl's own for the user host.
+    /// directory for the service host, edpp-ctl's own for the user host.
     #[arg(long, global = true, value_name = "DIR")]
     pub host_dir: Option<PathBuf>,
     /// Seconds to wait for the connection, and for each reply.

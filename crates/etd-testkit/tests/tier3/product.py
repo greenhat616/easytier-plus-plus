@@ -34,7 +34,7 @@ def foreign_runtime(service, instance):
     # inside it. Give another installation its own adjacent state root and
     # the *same* instance/epoch path and retain its directory/file identity.
     parent = service.host.parent.parent if sys.platform == "darwin" else service.state.parent
-    with tempfile.TemporaryDirectory(prefix="easytier-desk-g2-", dir=parent) as root:
+    with tempfile.TemporaryDirectory(prefix="easytierpp-g2-", dir=parent) as root:
         runtime = Path(root) / "run"
         path = runtime / instance / "1"
         path.mkdir(parents=True)
@@ -60,7 +60,7 @@ def foreign_linux():
         command("resolvectl", "domain", device, "~g2.invalid")
         command("nft", "add", "table", "inet", table)
         stack.callback(command, "nft", "delete", "table", "inet", table)
-        unit = Path("/etc/systemd/system/easytier-desk-g2-foreign.service")
+        unit = Path("/etc/systemd/system/easytierpp-g2-foreign.service")
         stack.callback(command, "systemctl", "daemon-reload")
         with unit.open("x") as stream:
             stream.write("[Unit]\nDescription=G2 foreign fixture\n[Service]\nExecStart=/usr/bin/true\n")
@@ -561,10 +561,10 @@ def stop_running():
         # (opus msg#1535): the ledger must still close and the lock go.
         follower = clients.enter_context(following_logs(service))
         started = time.monotonic()
-        service.call("sc.exe", "stop", "easytier-desk-host")
+        service.call("sc.exe", "stop", "edpp-host")
         checkpoints = []
         while True:
-            text = command("sc.exe", "queryex", "easytier-desk-host", check=False).stdout
+            text = command("sc.exe", "queryex", "edpp-host", check=False).stdout
             elapsed = time.monotonic() - started
             if "STOPPED" in text:
                 break
@@ -587,7 +587,7 @@ def stop_running():
             follower.wait(timeout=30)
         except subprocess.TimeoutExpired:
             # The CLI may keep reconnecting; the host side is what is checked.
-            print("note: etd-ctl logs --follow still running 30 s after STOPPED", flush=True)
+            print("note: edpp-ctl logs --follow still running 30 s after STOPPED", flush=True)
         clients.close()
         stop_log = ""
         for path in sorted(service.state.glob("host.log*")):

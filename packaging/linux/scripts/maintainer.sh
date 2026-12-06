@@ -1,35 +1,46 @@
 #!/bin/sh
-# EasyTier Desktop package hook (packaging/linux/scripts/maintainer.sh).
+# Easytier++ package hook (packaging/linux/scripts/maintainer.sh).
 # `cargo xtask dist` renders one copy per package format and hook, filling
 # in FORMAT (deb, rpm or arch) and HOOK. The package owns only its payload
-# in /usr/lib/easytier-desktop; the service, its protected folder
-# /usr/local/lib/easytier-desk and its state belong to etd-host, which these
+# in /usr/lib/easytierpp; the service, its protected folder
+# /usr/local/lib/easytierpp and its state belong to edpp-host, which these
 # hooks run:
-#   - no service yet: `etd-host install`, tagged with OWNER;
-#   - an upgrade: `etd-host upgrade` of a service this package installed
+#   - no service yet: `edpp-host install`, tagged with OWNER;
+#   - an upgrade: `edpp-host upgrade` of a service this package installed
 #     (with no service at all, install instead);
-#   - a full removal: `etd-host uninstall` of a service this package installed.
+#   - a full removal: `edpp-host uninstall` of a service this package installed.
 # A service another installer made is never upgraded or removed here: deb and
-# rpm refuse to install over it, Arch leaves it alone. Without systemd every
-# hook only prints a notice.
+# rpm refuse to install over it, Arch leaves it alone. A legacy 0.1.x service
+# owned by the replaced `easytier-desktop` package is tolerated in preinstall
+# so the package manager can remove it via its own preremove hook. Without
+# systemd every hook only prints a notice.
 #
 # A retried first install (dpkg --configure after an interrupted configure)
-# runs `install --owner` again: etd-host resumes an installation recorded
+# runs `install --owner` again: edpp-host resumes an installation recorded
 # with this owner and refuses any other.
 set -eu
-# Run as root: give etd-host and anything it starts the system paths only.
+# Run as root: give edpp-host and anything it starts the system paths only.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 FORMAT=@FORMAT@
 HOOK=@HOOK@
-HOST=/usr/lib/easytier-desktop/etd-host
-INSTALLED=/usr/local/lib/easytier-desk/etd-host
-UNIT=/etc/systemd/system/easytier-desk-host.service
+HOST=/usr/lib/easytierpp/edpp-host
+INSTALLED=/usr/local/lib/easytierpp/edpp-host
+UNIT=/etc/systemd/system/edpp-host.service
+LEGACY_UNIT=/etc/systemd/system/easytier-desk-host.service
+LEGACY_INSTALLED=/usr/local/lib/easytier-desk/etd-host
+LEGACY_JOURNAL=/var/lib/easytier-desk-maintenance/lifecycle.json
 SYSTEMD=/run/systemd/system
-OWNER=easytier-desktop-package
+OWNER=easytierpp-package
+LEGACY_OWNER=easytier-desktop-package
 
 note() {
-    echo "easytier-desktop: $*"
+    echo "easytierpp: $*"
+}
+
+legacy_package_owned() {
+    [ -f "$LEGACY_JOURNAL" ] && [ ! -L "$LEGACY_JOURNAL" ] && \
+        grep -Eq "\"owner\"[[:space:]]*:[[:space:]]*\"$LEGACY_OWNER\"" "$LEGACY_JOURNAL"
 }
 
 install_service() {
@@ -54,10 +65,36 @@ remove_service() {
 # deb and rpm, before anything is unpacked: failing here aborts the install.
 refuse_existing() {
     if [ -e "$UNIT" ]; then
-        echo "easytier-desktop: the EasyTier Desktop service is already installed ($UNIT)." >&2
-        echo "easytier-desktop: remove it first with: $INSTALLED uninstall" >&2
+        echo "easytierpp: the Easytier++ service is already installed ($UNIT)." >&2
+        echo "easytierpp: remove it first with: $INSTALLED uninstall" >&2
         exit 1
     fi
+    if [ -e "$LEGACY_UNIT" ] && ! legacy_package_owned; then
+        echo "easytierpp: a legacy EasyTier Desktop service is already installed ($LEGACY_UNIT)." >&2
+        echo "easytierpp: remove it first with: $LEGACY_INSTALLED uninstall" >&2
+        exit 1
+    fi
+}
+
+# rpm %post runs before an obsoleted easytier-desktop package's %preun removes
+# the legacy unit; defer service installation to %posttrans in that case.
+rpm_postinstall() {
+    if [ -e "$LEGACY_UNIT" ]; then
+        note "legacy service ($LEGACY_UNIT) is still present; deferring service installation to posttrans"
+        return 0
+    fi
+    install_service
+}
+
+rpm_posttrans() {
+    if [ -e "$UNIT" ]; then
+        return 0
+    fi
+    if [ -e "$LEGACY_UNIT" ]; then
+        echo "easytierpp: legacy service ($LEGACY_UNIT) is still present after the transaction; remove it first, then run: $HOST install --owner $OWNER" >&2
+        exit 1
+    fi
+    install_service
 }
 
 # pacman cannot abort from a hook: leave a foreign service alone.
@@ -65,7 +102,13 @@ arch_install() {
     if [ -e "$UNIT" ]; then
         note "a service installed by something else exists ($UNIT)."
         note "this package will not manage it: it leaves it alone and will not upgrade or remove it."
-        note "to let the package manage it: $INSTALLED uninstall, then reinstall easytier-desktop (pacman -S easytier-desktop)."
+        note "to let the package manage it: $INSTALLED uninstall, then reinstall easytierpp (pacman -S easytierpp)."
+        return 0
+    fi
+    if [ -e "$LEGACY_UNIT" ]; then
+        note "a legacy service installed by something else exists ($LEGACY_UNIT)."
+        note "this package will not manage it: it leaves it alone and will not upgrade or remove it."
+        note "to let the package manage it: $LEGACY_INSTALLED uninstall, then reinstall easytierpp (pacman -S easytierpp)."
         return 0
     fi
     install_service
@@ -73,7 +116,7 @@ arch_install() {
 
 main() {
     if [ ! -d "$SYSTEMD" ]; then
-        if [ "$HOOK" != preinstall ]; then
+        if [ "$HOOK" != preinstall ] && [ "$HOOK" != posttrans ]; then
             note "systemd is not running; the service is not managed here. On a systemd host run: $HOST install --owner $OWNER"
             note "(with --owner, the package's later upgrades and removal manage that service; without it they leave it alone)"
         fi
@@ -82,15 +125,16 @@ main() {
     # deb: preinst install|upgrade, postinst configure [old version],
     #      prerm remove|upgrade|deconfigure|failed-upgrade;
     # rpm: $1 counts the installed instances after the step (1 install,
-    #      2 or more upgrade, 0 removal);
+    #      2 or more upgrade, 0 removal); posttrans runs once at the end;
     # arch: separate hooks, called with versions.
     case "$FORMAT:$HOOK:${1:-}" in
         deb:preinstall:install | rpm:preinstall:1) refuse_existing ;;
         deb:postinstall:configure)
             if [ -n "${2:-}" ]; then upgrade_service; else install_service; fi
             ;;
-        rpm:postinstall:1) install_service ;;
+        rpm:postinstall:1) rpm_postinstall ;;
         rpm:postinstall:*) upgrade_service ;;
+        rpm:posttrans:*) rpm_posttrans ;;
         arch:postinstall:*) arch_install ;;
         arch:postupgrade:*) upgrade_service ;;
         deb:preremove:remove | rpm:preremove:0 | arch:preremove:*) remove_service ;;

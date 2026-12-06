@@ -3,8 +3,13 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 pub(super) const NFT: &str = "nft";
 const PREFIX: &str = "etd_f_";
-const MARK: &str = "easytier-desk rpc fence v1";
+const MARK: &str = "easytierpp rpc fence v1";
+const LEGACY_MARK: &str = "easytier-desk rpc fence v1";
 const CHAIN: &str = "output";
+
+fn is_our_mark(comment: &str) -> bool {
+    comment == MARK || comment == LEGACY_MARK
+}
 fn object(spec: &FenceSpec) -> ObjectKey {
     let generation = format!("{}:{}", spec.instance.as_str(), spec.epoch.0);
     let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, generation.as_bytes()).simple();
@@ -118,11 +123,12 @@ fn header<'a>(all: &'a [Value], name: &str) -> Option<&'a Value> {
 fn native_marker(text: &str, name: &str, handle: u64) -> bool {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let heading = format!("table inet {name} {{ # handle {handle}");
-    let marker = format!("comment \"{MARK}\"");
+    let current = format!("comment \"{MARK}\"");
+    let legacy = format!("comment \"{LEGACY_MARK}\"");
     lines.next() == Some(heading.as_str())
         && lines
             .next()
-            .is_some_and(|l| l.trim_end_matches(';') == marker)
+            .is_some_and(|l| matches!(l.trim_end_matches(';'), s if s == current || s == legacy))
         && lines
             .next()
             .is_some_and(|l| l.starts_with("chain output { # handle "))
@@ -145,7 +151,7 @@ fn inspect(all: &[Value], name: &str, native: Option<&str>) -> io::Result<Option
         .as_u64()
         .ok_or_else(|| other("missing table handle"))?;
     let marked = match table["comment"].as_str() {
-        Some(comment) => comment == MARK,
+        Some(comment) => is_our_mark(comment),
         None if table["comment"].is_null() => {
             native.is_some_and(|s| native_marker(s, name, handle))
         }
@@ -247,7 +253,7 @@ pub(super) async fn sweep() -> io::Result<Vec<FoundObject>> {
         let Some(port) = parse_table(name) else {
             continue;
         };
-        if t["comment"].as_str().is_some_and(|c| c != MARK) {
+        if t["comment"].as_str().is_some_and(|c| !is_our_mark(c)) {
             continue;
         }
         let table = match lookup(&all, name).await {

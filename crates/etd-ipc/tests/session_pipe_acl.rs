@@ -110,7 +110,7 @@ async fn session_pipe_is_owner_only_medium_labelled_and_first_instance() {
             ..Default::default()
         },
         ListenerPolicy {
-            unix_group: Some("easytier-desk".into()),
+            unix_group: Some("easytierpp".into()),
             ..Default::default()
         },
     ] {

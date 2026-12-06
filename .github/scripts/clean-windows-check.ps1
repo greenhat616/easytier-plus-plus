@@ -21,7 +21,7 @@ $loader = @(-1073741515, -1073741511, -1073741701, -1073741502)
 function Format-Code([int] $code) { '{0} (0x{1:X8})' -f $code, $code }
 
 $core = Get-ChildItem -LiteralPath (Join-Path $Payload 'cores') -Recurse -Filter easytier-core.exe | Select-Object -First 1
-foreach ($exe in (Join-Path $Payload 'etd-host.exe'), (Join-Path $Payload 'etd-ctl.exe'), $core.FullName) {
+foreach ($exe in (Join-Path $Payload 'edpp-host.exe'), (Join-Path $Payload 'edpp-ctl.exe'), $core.FullName) {
     # Windows PowerShell turns native stderr into errors under 'Stop'.
     $ErrorActionPreference = 'Continue'
     $out = & $exe --version 2>&1 | Out-String
@@ -30,7 +30,7 @@ foreach ($exe in (Join-Path $Payload 'etd-host.exe'), (Join-Path $Payload 'etd-c
     Write-Output "$(Split-Path -Leaf $exe) --version: $($out.Trim())"
 }
 
-$ui = Start-Process -FilePath (Join-Path $Payload 'etd-ui.exe') -PassThru
+$ui = Start-Process -FilePath (Join-Path $Payload 'edpp-ui.exe') -PassThru
 if ($ui.WaitForExit(15000)) {
     $code = $ui.ExitCode
     if ($code -eq -1073741515) {
@@ -41,17 +41,17 @@ if ($ui.WaitForExit(15000)) {
             $_ -and $_ -notlike 'api-ms-*' -and $_ -notlike 'ext-ms-*' -and
             -not (Test-Path -LiteralPath (Join-Path $system $_)) -and -not (Test-Path -LiteralPath (Join-Path $Payload $_))
         })
-        if ($missing.Count -eq 0) { throw "etd-ui.exe could not be loaded ($(Format-Code $code)) though every DLL it imports is present" }
+        if ($missing.Count -eq 0) { throw "edpp-ui.exe could not be loaded ($(Format-Code $code)) though every DLL it imports is present" }
         $runtime = @($missing | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vccorlib|ucrtbase|api-ms-win-crt-)' })
-        if ($runtime.Count -gt 0) { throw "etd-ui.exe needs a C runtime this machine lacks: $($runtime -join ', ')" }
-        Write-Output "etd-ui.exe imports $($missing -join ', '), which Server Core leaves out (desktop graphics and UI); no C runtime is among them"
+        if ($runtime.Count -gt 0) { throw "edpp-ui.exe needs a C runtime this machine lacks: $($runtime -join ', ')" }
+        Write-Output "edpp-ui.exe imports $($missing -join ', '), which Server Core leaves out (desktop graphics and UI); no C runtime is among them"
     } elseif ($loader -contains $code) {
-        throw "etd-ui.exe could not be loaded: $(Format-Code $code)"
+        throw "edpp-ui.exe could not be loaded: $(Format-Code $code)"
     } else {
-        Write-Output "etd-ui.exe loaded and exited $(Format-Code $code) (no desktop in a container)"
+        Write-Output "edpp-ui.exe loaded and exited $(Format-Code $code) (no desktop in a container)"
     }
 } else {
     Stop-Process -Id $ui.Id -Force
-    Write-Output 'etd-ui.exe loaded and was still running after 15 s'
+    Write-Output 'edpp-ui.exe loaded and was still running after 15 s'
 }
 Write-Output 'every shipped binary starts without the VC++ runtime'

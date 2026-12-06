@@ -2,7 +2,7 @@ use etd_testkit::no_window::NoWindow;
 use predicates::prelude::*;
 
 fn etd_host() -> assert_cmd::Command {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_etd-host"));
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_edpp-host"));
     command.no_window();
     assert_cmd::Command::from_std(command)
 }

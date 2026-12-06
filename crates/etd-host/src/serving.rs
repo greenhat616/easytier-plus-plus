@@ -771,12 +771,12 @@ impl LeaseRule {
     }
 }
 
-/// The canonical `etd-ui.exe` beside this host's image, if there is one.
+/// The canonical `edpp-ui.exe` beside this host's image, if there is one.
 fn sibling_ui() -> Option<std::path::PathBuf> {
     let host = std::env::current_exe().ok()?.canonicalize().ok()?;
     let ui = host
         .parent()?
-        .join(format!("etd-ui{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("edpp-ui{}", std::env::consts::EXE_SUFFIX));
     match ui.canonicalize() {
         Ok(ui) => Some(ui),
         Err(error) => {
@@ -1101,7 +1101,7 @@ mod lease_tests {
             LeaseRule::UiImage(Some(upper)).holds(&me, now()).0,
             "case-insensitive"
         );
-        let other = image.with_file_name("etd-ui.exe");
+        let other = image.with_file_name("edpp-ui.exe");
         assert!(!LeaseRule::UiImage(Some(other)).holds(&me, now()).0);
         // A process created after the accept reused the client's pid.
         let (holds, pin) =

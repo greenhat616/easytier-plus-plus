@@ -105,7 +105,7 @@ pub(super) fn commit_by_new_host(layout: &HostLayout, install_id: &str) {
         Err(error) => tracing::error!(
             stage = "upgrade.committed",
             error = %format!("{error:#}"),
-            "upgrade not committed; etd-host upgrade will roll it back"
+            "upgrade not committed; edpp-host upgrade will roll it back"
         ),
     }
 }
@@ -114,7 +114,7 @@ pub(super) fn commit_by_new_host(layout: &HostLayout, install_id: &str) {
 pub(super) fn ensure_no_upgrade(journal: &LifecycleJournal) -> Result<()> {
     ensure!(
         journal.upgrade_stage().is_none(),
-        "an upgrade of this service is incomplete; run etd-host upgrade from the new payload again, or etd-host uninstall"
+        "an upgrade of this service is incomplete; run edpp-host upgrade from the new payload again, or edpp-host uninstall"
     );
     Ok(())
 }
@@ -147,7 +147,7 @@ async fn resume_previous(
             )),
         },
         Ok(false) => error.context(
-            "an interrupted upgrade could not be restored; the service stays disabled; retry etd-host upgrade or etd-host uninstall",
+            "an interrupted upgrade could not be restored; the service stays disabled; retry edpp-host upgrade or edpp-host uninstall",
         ),
         Err(journal) => error.context(format!(
             "the maintenance journal is unreadable ({journal:#}); the service stays disabled"
@@ -211,7 +211,7 @@ pub async fn upgrade(only_owner: Option<&str>) -> Result<()> {
         println!("no installation owned by {owner}; nothing upgraded");
         return Ok(());
     }
-    let mut journal = journal.context("no service installation; run etd-host install")?;
+    let mut journal = journal.context("no service installation; run edpp-host install")?;
     ensure!(
         journal.phase() == Phase::Installed,
         "service is not installed (phase {:?}); finish uninstall or resume the service first",
@@ -293,7 +293,7 @@ pub async fn upgrade(only_owner: Option<&str>) -> Result<()> {
             );
             if replacing && let Err(rollback) = roll_back(&layout, &mut journal, &published) {
                 bail!(
-                    "upgrade failed: {error:#}; rollback incomplete: {rollback:#}; the service stays disabled; retry etd-host upgrade or etd-host uninstall"
+                    "upgrade failed: {error:#}; rollback incomplete: {rollback:#}; the service stays disabled; retry edpp-host upgrade or edpp-host uninstall"
                 );
             }
             drop(guard);
@@ -332,7 +332,7 @@ pub async fn upgrade(only_owner: Option<&str>) -> Result<()> {
                 return Ok(());
             }
             Err(rollback) => bail!(
-                "the new host did not become ready: {error:#}; rollback incomplete: {rollback:#}; the service stays disabled; retry etd-host upgrade or etd-host uninstall"
+                "the new host did not become ready: {error:#}; rollback incomplete: {rollback:#}; the service stays disabled; retry edpp-host upgrade or edpp-host uninstall"
             ),
         }
         let migrated = match (ledger_before, storage::ledger_header(&layout.state)) {

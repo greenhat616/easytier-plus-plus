@@ -170,9 +170,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let install = root.path().join("install");
         fs::create_dir(&install).unwrap();
-        let paths = ImagePaths::of(&install.join("etd-host.exe"));
+        let paths = ImagePaths::of(&install.join("edpp-host.exe"));
         fs::write(&paths.executable, b"old image").unwrap();
-        let source = root.path().join("payload-etd-host");
+        let source = root.path().join("payload-edpp-host");
         fs::write(&source, b"new image").unwrap();
         (root, paths, source)
     }

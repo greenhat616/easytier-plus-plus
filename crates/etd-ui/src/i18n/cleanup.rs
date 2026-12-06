@@ -175,6 +175,7 @@ pub(crate) fn failure(error: &CleanupError) -> Diagnostic {
         CleanupError::Timeout(limit) => {
             return Diagnostic::new(t!("session.cleanup_timeout", seconds = limit.as_secs()), "");
         }
+        CleanupError::LegacyServiceInstalled => t!("session.legacy_service_installed"),
         CleanupError::Refused(reason) => match reason {
             SessionRefusal::ServiceInstalled => t!("session.cleanup_service"),
             SessionRefusal::NotConforming => t!("session.folder"),

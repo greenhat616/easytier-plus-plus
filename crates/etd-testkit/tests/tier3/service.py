@@ -40,7 +40,7 @@ def eventually(description, read, accept, timeout=75):
 
 
 def empty_pf_namespace(before, after):
-    anchor = "com.apple/easytier-desk"
+    anchor = "com.apple/easytierpp"
     key = ("firewall", "pf/anchor/" + anchor)
     if key not in before.rows and key in after.rows:
         children = output("/sbin/pfctl", "-a", anchor, "-s", "Anchors").split()
@@ -96,17 +96,17 @@ class Service:
         require_runner()
         binaries = Path(os.environ["ETD_G2_BIN"])
         ext = ".exe" if os.name == "nt" else ""
-        self.installer = binaries / ("etd-host" + ext)
-        self.client = binaries / ("etd-ctl" + ext)
+        self.installer = binaries / ("edpp-host" + ext)
+        self.client = binaries / ("edpp-ctl" + ext)
         if sys.platform == "win32":
-            base = Path(os.environ["ProgramFiles"]) / "EasyTierDesk"
-            self.state = Path(os.environ["ProgramData"]) / "EasyTierDesk"
+            base = Path(os.environ["ProgramFiles"]) / "EasytierPP"
+            self.state = Path(os.environ["ProgramData"]) / "EasytierPP"
         elif sys.platform == "darwin":
-            base = Path("/Library/Application Support/easytier-desk")
+            base = Path("/Library/Application Support/easytierpp")
             self.state = base / "state"
         else:
-            base = Path("/usr/local/lib/easytier-desk")
-            self.state = Path("/var/lib/easytier-desk")
+            base = Path("/usr/local/lib/easytierpp")
+            self.state = Path("/var/lib/easytierpp")
         self.host = base / self.installer.name
         self.cores = base / "cores"
         self.core = self.cores / os.environ["ETD_G2_SHA"] / ("easytier-core" + ext)
@@ -150,7 +150,7 @@ class Service:
     def report_windows_state(self, stage):
         import psutil
         print(f"Windows {stage} at {time.time():.3f}", flush=True)
-        for name in ("easytier-desk-host", "wintun", "WinDivert"):
+        for name in ("edpp-host", "wintun", "WinDivert"):
             result = command("sc.exe", "queryex", name, check=False)
             fields = [line.strip() for line in result.stdout.splitlines()
                       if re.match(r"\s*(STATE|PID|CHECKPOINT|WAIT_HINT)\s*:", line)]
@@ -210,7 +210,7 @@ class Service:
                 # wait can expire while a slow native shutdown is still draining.
                 end = time.monotonic() + 120
                 while time.monotonic() < end:
-                    status = command("sc.exe", "queryex", "easytier-desk-host", check=False)
+                    status = command("sc.exe", "queryex", "edpp-host", check=False)
                     if status.returncode or "STOPPED" in status.stdout:
                         break
                     time.sleep(5)
@@ -369,25 +369,25 @@ class Service:
             self.report_windows_state("before explicit STOP")
             offsets = {p: p.stat().st_size for p in self.state.glob("host.log*")}
             try:
-                self.call("sc.exe", "stop", "easytier-desk-host")
-                eventually("SCM stopped", lambda: output("sc.exe", "query", "easytier-desk-host"),
+                self.call("sc.exe", "stop", "edpp-host")
+                eventually("SCM stopped", lambda: output("sc.exe", "query", "edpp-host"),
                            lambda text: "STOPPED" in text)
             finally:
                 self.report_windows_state("after explicit STOP")
                 self.report_stop_logs(offsets)
         elif sys.platform == "darwin":
-            self.call("launchctl", "bootout", "system/easytier-desk-host")
+            self.call("launchctl", "bootout", "system/edpp-host")
         else:
-            self.call("systemctl", "stop", "easytier-desk-host.service")
+            self.call("systemctl", "stop", "edpp-host.service")
 
     def start(self):
         if os.name == "nt":
-            self.call("sc.exe", "start", "easytier-desk-host")
+            self.call("sc.exe", "start", "edpp-host")
         elif sys.platform == "darwin":
             self.call("launchctl", "bootstrap", "system",
-                      "/Library/LaunchDaemons/easytier-desk-host.plist")
+                      "/Library/LaunchDaemons/edpp-host.plist")
         else:
-            self.call("systemctl", "start", "easytier-desk-host.service")
+            self.call("systemctl", "start", "edpp-host.service")
 
     def crash_installed(self, image):
         if image not in (self.host, self.core):
@@ -404,7 +404,7 @@ class Service:
         target.kill()
         target.wait(15)
         if image == self.host and os.name == "nt":
-            eventually("SCM stopped", lambda: output("sc.exe", "query", "easytier-desk-host"),
+            eventually("SCM stopped", lambda: output("sc.exe", "query", "edpp-host"),
                        lambda text: "STOPPED" in text)
             self.start()
         return target.pid

@@ -47,14 +47,14 @@ class Session:
         self.dir = Path(stack.enter_context(
             tempfile.TemporaryDirectory(prefix="etd-es5-", dir=os.environ["RUNNER_TEMP"],
                                         ignore_cleanup_errors=True)))
-        for name in ("etd-host.exe", "etd-ctl.exe"):
+        for name in ("edpp-host.exe", "edpp-ctl.exe"):
             shutil.copy2(binaries / name, self.dir / name)
         shutil.copytree(binaries / "cores", self.dir / "cores")
-        shutil.copy2(os.environ["ETD_G2_TEST_IMAGE"], self.dir / "etd-ui.exe")
-        self.host = self.dir / "etd-host.exe"
-        self.client = self.dir / "etd-ctl.exe"
-        self.ui = self.dir / "etd-ui.exe"
-        self.root = Path(os.environ["ProgramData"]) / "EasyTierDesk.session" / current_sid()
+        shutil.copy2(os.environ["ETD_G2_TEST_IMAGE"], self.dir / "edpp-ui.exe")
+        self.host = self.dir / "edpp-host.exe"
+        self.client = self.dir / "edpp-ctl.exe"
+        self.ui = self.dir / "edpp-ui.exe"
+        self.root = Path(os.environ["ProgramData"]) / "EasytierPP.session" / current_sid()
         self.state = self.root / "state"
         self.runtime = self.root / "run"
         self.cores = self.root / "cores"
@@ -132,7 +132,7 @@ class Session:
     def ctl(self, *args):
         result = self.ctl_raw(*args)
         if result.returncode:
-            raise RuntimeError(f"etd-ctl {args[0]} exited {result.returncode}: {result.stderr.strip()}")
+            raise RuntimeError(f"edpp-ctl {args[0]} exited {result.returncode}: {result.stderr.strip()}")
         return json.loads(result.stdout)
 
     def apply(self, body, instance, request, revision):
@@ -361,7 +361,7 @@ def exclusion():
     with ExitStack() as stack:
         session = Session(stack)
         before = session.inventory()
-        # Squatting: EasyTierDesk.session made by someone else (inherited
+        # Squatting: EasytierPP.session made by someone else (inherited
         # ProgramData access, so users may write) is refused, untouched.
         squatted = session.root.parent
         squatted.mkdir()
@@ -375,7 +375,7 @@ def exclusion():
         session.track_adapter(before, instance, session.ready(instance))
         refused = session.run("install")
         assert refused.returncode != 0, "install while the session host runs"
-        assert command("sc.exe", "query", "easytier-desk-host", check=False).returncode != 0, \
+        assert command("sc.exe", "query", "edpp-host", check=False).returncode != 0, \
             "a refused install registers nothing"
         session.crash(session.host)
         session.process = None
@@ -706,8 +706,8 @@ def planted_modules():
         known = known_dlls()
         own = plantable(session.host, known)
         peer = plantable(session.ui, known)
-        assert own, "etd-host.exe imports nothing outside KnownDLLs: nothing to plant"
-        print(f"planted for etd-host.exe ({len(own)}): {', '.join(own)}", flush=True)
+        assert own, "edpp-host.exe imports nothing outside KnownDLLs: nothing to plant"
+        print(f"planted for edpp-host.exe ({len(own)}): {', '.join(own)}", flush=True)
         print(f"planted for the test image ({len(peer)}): {', '.join(peer)}", flush=True)
         system32 = Path(os.environ["SystemRoot"]) / "System32"
         for name in sorted(set(own) | set(peer)):
@@ -737,11 +737,11 @@ def planted_modules():
         wrong = {name: [str(path) for path in by_name.get(name, [])] for name in own
                  if not by_name.get(name)
                  or not all(any(path.is_relative_to(root) for root in allowed) for path in by_name[name])}
-        assert not wrong, f"etd-host imports not loaded, or not from System32/WinSxS: {wrong}"
+        assert not wrong, f"edpp-host imports not loaded, or not from System32/WinSxS: {wrong}"
         own_folder = sorted(str(path) for path in host_maps
                             if path.is_relative_to(portable) and path != session.host.resolve())
-        assert not own_folder, f"etd-host loaded modules from its program folder: {own_folder}"
-        print(f"etd-host loaded all {len(own)} imports from System32/WinSxS and nothing from its folder but itself",
+        assert not own_folder, f"edpp-host loaded modules from its program folder: {own_folder}"
+        print(f"edpp-host loaded all {len(own)} imports from System32/WinSxS and nothing from its folder but itself",
               flush=True)
 
         control = sorted(path.name for path in mapped(psutil.Process(session.lease.pid))

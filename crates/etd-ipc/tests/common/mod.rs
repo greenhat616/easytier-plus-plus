@@ -57,7 +57,7 @@ pub fn connector() -> LocalConnector {
 }
 
 pub fn host_name() -> String {
-    format!("etd-host{}", std::env::consts::EXE_SUFFIX)
+    format!("edpp-host{}", std::env::consts::EXE_SUFFIX)
 }
 
 // Run the same test in a copy bearing the installed host filename, so

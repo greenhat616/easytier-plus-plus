@@ -43,7 +43,7 @@ const STRAY_SID: &str = "S-1-5-21-1000-2000-3000-1998";
 const PLANTED_INSTANCE: &str = "0f661e50-b9a6-4525-9583-9538fe01e928";
 
 fn binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_etd-host"))
+    PathBuf::from(env!("CARGO_BIN_EXE_edpp-host"))
 }
 
 fn host(args: &[&str]) -> Command {
@@ -448,7 +448,7 @@ async fn elevated_session_host_end_to_end() {
     std::fs::remove_dir(&root).unwrap();
 
     // 2. The service's state directory left behind: finish uninstall first.
-    let service_state = program_data().join("EasyTierDesk");
+    let service_state = program_data().join("EasytierPP");
     std::fs::create_dir(&service_state).unwrap();
     refused(EXIT_SERVICE_INSTALLED);
     std::fs::remove_dir(&service_state).unwrap();
@@ -456,7 +456,7 @@ async fn elevated_session_host_end_to_end() {
     // 3. The service registered (whatever it runs): the service wins.
     let created = sc(&[
         "create",
-        "easytier-desk-host",
+        "edpp-host",
         "binPath=",
         r"C:\Windows\System32\svchost.exe",
         "start=",
@@ -464,7 +464,7 @@ async fn elevated_session_host_end_to_end() {
     ]);
     assert!(created.status.success(), "{}", text(&created));
     refused(EXIT_SERVICE_INSTALLED);
-    let deleted = sc(&["delete", "easytier-desk-host"]);
+    let deleted = sc(&["delete", "edpp-host"]);
     assert!(deleted.status.success(), "{}", text(&deleted));
     assert!(!root.exists(), "refusals create nothing");
 
@@ -475,7 +475,7 @@ async fn elevated_session_host_end_to_end() {
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    let endpoint = Endpoint::NamedPipe(format!(r"\\.\pipe\easytier-desk-session-{}", sid()));
+    let endpoint = Endpoint::NamedPipe(format!(r"\\.\pipe\edpp-session-{}", sid()));
     let mut session = client(&endpoint).await;
     let welcome = session
         .handshake(request(Hello {
@@ -517,7 +517,7 @@ async fn elevated_session_host_end_to_end() {
         started.elapsed() < Duration::from_secs(60),
         "install must not hang"
     );
-    let query = sc(&["query", "easytier-desk-host"]);
+    let query = sc(&["query", "edpp-host"]);
     assert!(!query.status.success(), "install registered nothing");
     const NONCE: &str = "0123456789abcdef0123456789abcdef";
     let reclaim = output(&[
@@ -725,7 +725,7 @@ async fn elevated_session_kernel_with_tun() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let endpoint = Endpoint::NamedPipe(format!(r"\\.\pipe\easytier-desk-session-{}", sid()));
+    let endpoint = Endpoint::NamedPipe(format!(r"\\.\pipe\edpp-session-{}", sid()));
     let mut session = client(&endpoint).await;
     let tun = NetworkSpec {
         network_name: "etd-kcom-ci".into(),

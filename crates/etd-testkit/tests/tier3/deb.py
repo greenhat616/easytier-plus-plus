@@ -39,17 +39,17 @@ import sys
 from service import Service, command, eventually, require_runner
 from inventory import digest
 
-PACKAGE = "easytier-desktop"
-PAYLOAD = Path("/usr/lib/easytier-desktop")
-LINKS = {Path("/usr/bin/easytier-desktop"): PAYLOAD / "etd-ui",
-         Path("/usr/bin/etd-ctl"): PAYLOAD / "etd-ctl"}
-DESKTOP = Path("/usr/share/applications/easytier-desktop.desktop")
-ICONS = [Path(f"/usr/share/icons/hicolor/{size}/apps/easytier-desktop.png")
+PACKAGE = "easytierpp"
+PAYLOAD = Path("/usr/lib/easytierpp")
+LINKS = {Path("/usr/bin/easytierpp"): PAYLOAD / "edpp-ui",
+         Path("/usr/bin/edpp-ctl"): PAYLOAD / "edpp-ctl"}
+DESKTOP = Path("/usr/share/applications/easytierpp.desktop")
+ICONS = [Path(f"/usr/share/icons/hicolor/{size}/apps/easytierpp.png")
          for size in ("16x16", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256")]
-ICONS.append(Path("/usr/share/icons/hicolor/scalable/apps/easytier-desktop.svg"))
-UNIT = Path("/etc/systemd/system/easytier-desk-host.service")
-MAINTENANCE = Path("/var/lib/easytier-desk-maintenance")
-OWNER = "easytier-desktop-package"
+ICONS.append(Path("/usr/share/icons/hicolor/scalable/apps/easytierpp.svg"))
+UNIT = Path("/etc/systemd/system/edpp-host.service")
+MAINTENANCE = Path("/var/lib/easytierpp-maintenance")
+OWNER = "easytierpp-package"
 APT = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
 
 
@@ -58,7 +58,7 @@ def run(*args, name):
     result = command(*args, check=False, timeout=900, env=APT)
     print(f"{name}: {' '.join(str(a) for a in args)} -> exit {result.returncode}", flush=True)
     for line in (result.stdout + result.stderr).splitlines():
-        if "easytier-desktop:" in line or "etd-host" in line or "dpkg:" in line or line.startswith("E:"):
+        if "easytierpp:" in line or "edpp-host" in line or "dpkg:" in line or line.startswith("E:"):
             print(f"  {line.strip()[:300]}", flush=True)
     return result
 
@@ -105,7 +105,7 @@ def serving(service, what):
 
 
 def payload_image(deb):
-    return Path(deb).parent / "payload" / "etd-host"
+    return Path(deb).parent / "payload" / "edpp-host"
 
 
 def no_backups(service):
@@ -120,7 +120,7 @@ def owned_by_root(path, mode):
 
 
 def package_files_present():
-    for name in ("etd-ui", "etd-host", "etd-ctl", "cores/2.7.1/easytier-core"):
+    for name in ("edpp-ui", "edpp-host", "edpp-ctl", "cores/2.7.1/easytier-core"):
         assert (PAYLOAD / name).is_file(), f"payload misses {name}"
         owned_by_root(PAYLOAD / name, 0o755)
     for folder in (PAYLOAD, PAYLOAD / "cores", PAYLOAD / "cores/2.7.1"):
@@ -132,7 +132,7 @@ def package_files_present():
     assert DESKTOP.is_file(), "no desktop entry"
     entry = DESKTOP.read_text(encoding="utf-8").splitlines()
     assert "MimeType=x-scheme-handler/easytierpp;" in entry, "the desktop entry has no easytierpp:// handler"
-    assert "Exec=easytier-desktop %u" in entry, "the desktop entry does not pass the link on"
+    assert "Exec=easytierpp %u" in entry, "the desktop entry does not pass the link on"
     assert all(icon.is_file() for icon in ICONS), [str(i) for i in ICONS if not i.is_file()]
 
 
@@ -171,7 +171,7 @@ def first_install_retries(service, deb):
     package's own service."""
     result = run("dpkg", "--unpack", deb, name="unpack")
     assert result.returncode == 0 and status() == "iU", (result.returncode, status())
-    host = PAYLOAD / "etd-host"
+    host = PAYLOAD / "edpp-host"
     # Another installer's service appeared before configuring: never adopted.
     command(host, "install", timeout=300)
     try:
@@ -189,7 +189,7 @@ def first_install_retries(service, deb):
     # stopped before the service started.
     command(host, "install", "--owner", OWNER, timeout=300)
     install_id = journal()["install_id"]
-    command("systemctl", "stop", "easytier-desk-host.service")
+    command("systemctl", "stop", "edpp-host.service")
     result = run("dpkg", "--configure", "-a", name="configure-retry")
     assert result.returncode == 0, f"dpkg --configure exited {result.returncode}"
     assert f"already installed for {OWNER}" in result.stdout, result.stdout
@@ -238,7 +238,7 @@ def deb_lifecycle():
         assert result.returncode == 0, f"apt-get exited {result.returncode}"
         assert status() == "ii" and version() == "0.1.1-1", (status(), version())
         serving(service, "upgraded service self-check")
-        assert digest(service.host) == digest(PAYLOAD / "etd-host") == images[b]
+        assert digest(service.host) == digest(PAYLOAD / "edpp-host") == images[b]
         record = journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record
         assert digest(service.state / "repair-index.json") == key, "the install key changed"
@@ -259,12 +259,12 @@ def deb_lifecycle():
         assert state == "iF" and version() == "0.1.2-1", (state, version())
         serving(service, "previous service after the failed upgrade")
         assert digest(service.host) == images[b], "the service image was not restored"
-        assert digest(PAYLOAD / "etd-host") == images[c], "dpkg restored the payload unexpectedly"
+        assert digest(PAYLOAD / "edpp-host") == images[c], "dpkg restored the payload unexpectedly"
         record = journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record
         assert settings(service) == kept
         no_backups(service)
-        print(f"failed upgrade to 0.1.2: apt-get exit {result.returncode}; etd-host restored and "
+        print(f"failed upgrade to 0.1.2: apt-get exit {result.returncode}; edpp-host restored and "
               f"restarted 0.1.1; dpkg state {state} (0.1.2 unpacked, postinst failed)", flush=True)
         result = run("dpkg", "--configure", "-a", name="configure")
         assert result.returncode == 0, f"dpkg --configure exited {result.returncode}"

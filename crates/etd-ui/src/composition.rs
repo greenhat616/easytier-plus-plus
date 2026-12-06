@@ -99,9 +99,9 @@ pub fn is_process_elevated() -> bool {
 /// Platform filename of the bundled host executable.
 pub fn host_binary_name() -> &'static str {
     if cfg!(windows) {
-        "etd-host.exe"
+        "edpp-host.exe"
     } else {
-        "etd-host"
+        "edpp-host"
     }
 }
 
@@ -133,6 +133,7 @@ pub fn default_profile_store() -> io::Result<Arc<dyn ProfileStore>> {
 /// Builds the production [`AppServices`] (`GrpcHostClient + LocalConnector`,
 /// elevation-aware `LocalHostLauncher`, `TomlProfileStore`).
 pub fn build_local_services() -> io::Result<(AppServices, bool)> {
+    TomlProfileStore::migrate_legacy_user_config();
     let elevated = is_process_elevated();
     let service = installed_service_binary().map(ServiceHostConfig::standard);
     let user = if elevated {

@@ -35,9 +35,9 @@ def main():
                 continue
             seen.add(key)
             frames = [module_of(a, proc.modules) for a in (event.stacktrace or [])]
-            ours = [f for f in frames if f.lower().startswith('etd-host.exe+')]
+            ours = [f for f in frames if f.lower().startswith('edpp-host.exe+')]
             print(f'pid {proc.pid} {proc.image_path} ({proc.user}, {proc.integrity}): {event.operation} {event.path}')
-            print(f'  etd-host frames: {len(ours)} of {len(frames)}')
+            print(f'  edpp-host frames: {len(ours)} of {len(frames)}')
             for i, frame in enumerate(frames):
                 print(f'  {i:3} {frame}')
             # Version, PE timestamp and image size: the symbol server key of
@@ -45,7 +45,7 @@ def main():
             named = {f.split('+')[0].lower() for f in frames}
             for m in proc.modules:
                 name = m.path.rsplit('\\', 1)[-1]
-                if name.lower() in named and not name.lower().startswith('etd-host'):
+                if name.lower() in named and not name.lower().startswith('edpp-host'):
                     print(f'  module {name} {m.version} timestamp {m.timestamp:08X} size {m.size:X}')
 
 

@@ -330,11 +330,11 @@ def generate_into(src_dir: Path, out_dir: Path, resvg_bin: str) -> list[Path]:
     # 4. Linux hicolor theme PNGs + scalable SVG.
     for size in HICOLOR_SIZES:
         write_bytes(
-            f"hicolor/{size}x{size}/apps/easytier-desktop.png",
+            f"hicolor/{size}x{size}/apps/easytierpp.png",
             app_pngs[size],
         )
     write_bytes(
-        "hicolor/scalable/apps/easytier-desktop.svg",
+        "hicolor/scalable/apps/easytierpp.svg",
         (src_dir / "app.svg").read_bytes(),
     )
 

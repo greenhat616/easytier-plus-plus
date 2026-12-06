@@ -59,8 +59,8 @@ def main(folders):
     for folder in map(Path, folders):
         images = sorted(path for path in folder.rglob("*")
                         if path.is_file() and path.suffix.lower() in (".exe", ".dll"))
-        if not any(path.name.lower() == "etd-host.exe" for path in images):
-            print(f"{folder}: no etd-host.exe")
+        if not any(path.name.lower() == "edpp-host.exe" for path in images):
+            print(f"{folder}: no edpp-host.exe")
             failed = True
         for path in images:
             names = imports(path)

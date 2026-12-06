@@ -134,9 +134,7 @@ impl UserHostConfig {
 #[cfg(windows)]
 fn user_endpoint(user: &etd_ipc::OsUserId) -> io::Result<Endpoint> {
     match user {
-        etd_ipc::OsUserId::WindowsSid(sid) => Ok(Endpoint::NamedPipe(format!(
-            r"\\.\pipe\easytier-desk-user-{sid}"
-        ))),
+        etd_ipc::OsUserId::WindowsSid(sid) => Ok(Endpoint::NamedPipe(etd_ipc::user_pipe_name(sid))),
         _ => Err(io::Error::other("the current user has no SID")),
     }
 }
@@ -519,6 +517,11 @@ impl SessionLauncher {
             }
             if let Some(code) = exit {
                 *child = None;
+                if code == crate::launcher_session::EXIT_LEGACY_SERVICE_INSTALLED {
+                    return Err(LaunchError::Spawn(
+                        crate::launcher_session::LEGACY_SERVICE_REFUSAL_MESSAGE.into(),
+                    ));
+                }
                 return Err(match refusal_of(code) {
                     Some(refusal) => LaunchError::SessionRefused(refusal),
                     None => LaunchError::Spawn(format!(

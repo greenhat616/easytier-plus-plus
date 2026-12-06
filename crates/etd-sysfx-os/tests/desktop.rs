@@ -49,7 +49,7 @@ fn verify_login_registration(enabled: bool) {
         "query",
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
         "/v",
-        "EasyTier.Desktop",
+        "EasytierPP.App",
     ]);
     assert_eq!(result.status.success(), enabled);
 }
@@ -59,7 +59,7 @@ fn verify_windows_startup_approval() {
     use etd_sysfx_os::desktop::{LoginState, login_state};
     const KEY: &str =
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    const ID: &str = "EasyTier.Desktop";
+    const ID: &str = "EasytierPP.App";
     const DISABLED: &str = "030000000102030405060708";
     const ENABLED: &str = "020000000102030405060708";
     let query = || reg(&["query", KEY, "/v", ID]);
@@ -112,7 +112,7 @@ fn verify_login_registration(enabled: bool) {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config"))
-        .join("autostart/easytier-desktop.desktop");
+        .join("autostart/easytierpp.desktop");
     assert_eq!(entry.try_exists().unwrap(), enabled);
     if enabled {
         // no-window: compiled only on Linux.
@@ -128,7 +128,7 @@ fn verify_login_registration(enabled: bool) {
 fn verify_login_registration(enabled: bool) {
     use std::path::PathBuf;
     let entry = PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join("Library/LaunchAgents/org.easytier.desktop.plist");
+        .join("Library/LaunchAgents/org.easytierpp.app.plist");
     assert_eq!(entry.try_exists().unwrap(), enabled);
     if enabled {
         // no-window: compiled only on macOS.
@@ -152,7 +152,7 @@ fn notification_submission() {
     hosted_runner();
     use etd_sysfx_os::desktop::{DesktopFeature, availability, show_toast};
     availability(DesktopFeature::MemberNotifications).unwrap();
-    show_toast("EasyTier Desktop CI", "Member <A> joined & left").unwrap();
+    show_toast("Easytier++ CI", "Member <A> joined & left").unwrap();
 }
 
 #[cfg(windows)]
@@ -162,7 +162,7 @@ fn portable_notification_requires_registration() {
     hosted_runner();
     use etd_sysfx_os::desktop::{DesktopError, UnavailableReason, show_toast};
     assert!(matches!(
-        show_toast("EasyTier Desktop CI", "Portable copy"),
+        show_toast("Easytier++ CI", "Portable copy"),
         Err(DesktopError::Unavailable(
             UnavailableReason::MissingShortcut
         ))
@@ -174,7 +174,7 @@ fn portable_notification_requires_registration() {
 #[ignore = "submits a real notification on a disposable macOS desktop runner"]
 fn macos_toast() {
     hosted_runner();
-    let title = format!("EasyTier Desktop CI {}", uuid::Uuid::new_v4());
+    let title = format!("Easytier++ CI {}", uuid::Uuid::new_v4());
     let result = etd_sysfx_os::desktop::show_toast(&title, "Member <A> joined & left");
     // Ask the same osascript sender to remove just this run's delivered item.
     const REMOVE: &str = r#"ObjC.import("AppKit");

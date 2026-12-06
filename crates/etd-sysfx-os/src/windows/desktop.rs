@@ -24,7 +24,8 @@ use windows::{
 };
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const ID: &str = "EasyTier.Desktop";
+const ID: &str = "EasytierPP.App";
+const LEGACY_ID: &str = "EasyTier.Desktop";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 impl From<super::WinError> for DesktopError {
@@ -146,6 +147,67 @@ pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), DesktopError> {
     Ok(())
 }
 
+/// Whether `raw` is a quoted REG_SZ pointing to the legacy 0.1.x UI binary
+/// (`...\EasyTier Desktop\etd-ui.exe` or `...\etd-ui.exe`).
+fn is_legacy_run_value(raw: &RawValue) -> bool {
+    if raw.ty != REG_SZ || !raw.bytes.len().is_multiple_of(2) {
+        return false;
+    }
+    let units: Vec<u16> = raw
+        .bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u16::from_le_bytes(*chunk))
+        .collect();
+    let units = units.strip_suffix(&[0]).unwrap_or(&units);
+    let Ok(text) = String::from_utf16(units) else {
+        return false;
+    };
+    let Some(inner) = text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return false;
+    };
+    let path = Path::new(inner);
+    path.is_absolute()
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("etd-ui.exe"))
+}
+
+pub(crate) fn migrate_legacy_launch_at_login() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(expected) = run_value(&exe) else {
+        return;
+    };
+    let access = KEY_QUERY_VALUE | KEY_SET_VALUE;
+    let Ok(Some(run)) = Key::open(HKEY_CURRENT_USER, RUN, access) else {
+        return;
+    };
+    if matches!(run.read(ID), Ok(Some(_))) {
+        return;
+    }
+    let Ok(Some(legacy)) = run.read(LEGACY_ID) else {
+        return;
+    };
+    if !is_legacy_run_value(&legacy) {
+        return;
+    }
+    if run.set(ID, &expected).is_err() {
+        return;
+    }
+    if let Ok(Some(approved)) = Key::open(HKEY_CURRENT_USER, APPROVED, access)
+        && matches!(approved.read(ID), Ok(None))
+        && let Ok(Some(record)) = approved.read(LEGACY_ID)
+        && approved.set(ID, &record).is_ok()
+    {
+        let _ = approved.delete_value(LEGACY_ID);
+    }
+    let _ = run.delete_value(LEGACY_ID);
+}
+
 /// Balance even S_FALSE on this worker. A GPUI worker that already uses the
 /// other apartment model keeps its caller-owned initialization.
 fn in_apartment<T>(operation: impl FnOnce() -> Result<T, DesktopError>) -> Result<T, DesktopError> {
@@ -171,7 +233,7 @@ fn notifier() -> Result<windows::UI::Notifications::ToastNotifier, DesktopError>
     // SAFETY: fixed NUL-terminated AppsFolder parsing name, initialized COM
     // apartment and typed output interface. No user-supplied shell input.
     let _: IShellItem =
-        unsafe { SHCreateItemFromParsingName(w!(r"shell:AppsFolder\EasyTier.Desktop"), None) }
+        unsafe { SHCreateItemFromParsingName(w!(r"shell:AppsFolder\EasytierPP.App"), None) }
             .map_err(|_| DesktopError::Unavailable(UnavailableReason::MissingShortcut))?;
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))
         .map_err(|error| io::Error::other(format!("CreateToastNotifierWithId: {error}")))?;
@@ -332,7 +394,7 @@ mod tests {
         assert_eq!(std::env::var("ETD_G2_CI").as_deref(), Ok("1"));
         in_apartment(|| {
             let sender = notifier().expect("open the MSI-registered notifier and read its setting");
-            let toast = toast("EasyTier Desktop CI", "Member <A> joined & left")
+            let toast = toast("Easytier++ CI", "Member <A> joined & left")
                 .expect("create toast XML and notification");
             let tag = HSTRING::from(format!("{:016x}", uuid::Uuid::new_v4().as_u64_pair().1));
             let group = HSTRING::from("desktop-ci");
@@ -352,8 +414,8 @@ mod tests {
 
     #[test]
     fn login_readback_requires_the_same_quoted_image() {
-        let exe = run_value(Path::new(r"C:\EasyTier Desktop\etd-ui.exe")).unwrap();
-        let text: Vec<_> = "\"C:\\EasyTier Desktop\\etd-ui.exe\"\0"
+        let exe = run_value(Path::new(r"C:\Easytier++\edpp-ui.exe")).unwrap();
+        let text: Vec<_> = "\"C:\\Easytier++\\edpp-ui.exe\"\0"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect();
@@ -363,6 +425,22 @@ mod tests {
         assert!(matches!(
             owned(Some(run_value(Path::new(r"D:\other.exe")).unwrap()), &exe),
             Err(DesktopError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn legacy_run_value_matches_only_quoted_etd_ui() {
+        assert!(is_legacy_run_value(
+            &run_value(Path::new(r"C:\Program Files\EasyTier Desktop\etd-ui.exe")).unwrap()
+        ));
+        assert!(!is_legacy_run_value(
+            &run_value(Path::new(r"C:\Program Files\Easytier++\edpp-ui.exe")).unwrap()
+        ));
+        assert!(!is_legacy_run_value(
+            &run_value(Path::new(r"C:\Windows\notepad.exe")).unwrap()
+        ));
+        assert!(!is_legacy_run_value(
+            &run_value(Path::new(r"etd-ui.exe")).unwrap()
         ));
     }
 }

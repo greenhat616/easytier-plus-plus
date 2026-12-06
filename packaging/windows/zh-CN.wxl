@@ -5,7 +5,7 @@
   <String Id="ProductLanguage" Value="2052" />
   <String Id="UIFont" Value="Microsoft YaHei UI" />
   <String Id="NewerInstalled" Value="此电脑上已安装更新版本的 Easytier++。" />
-  <String Id="ServiceAlreadyInstalled" Value="此电脑上已安装 Easytier++ 后台服务。请先卸载它（命令：etd-host uninstall），或安装能升级现有产品的安装包。如果刚刚卸载过，请先重启 Windows。" />
+  <String Id="ServiceAlreadyInstalled" Value="此电脑上已安装 Easytier++ 后台服务。请先卸载它（命令：edpp-host uninstall），或安装能升级现有产品的安装包。如果刚刚卸载过，请先重启 Windows。" />
   <String Id="AllowUserInvalid" Value="ETD_ALLOW_USER 必须是一个账户 SID（S-1-5-21-...），不能包含引号或空格。" />
   <String Id="LaunchApp" Value="启动 Easytier++" />
 </WixLocalization>

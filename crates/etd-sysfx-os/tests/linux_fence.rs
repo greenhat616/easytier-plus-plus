@@ -227,7 +227,7 @@ async fn fence_survives_host_death() {
     assert!(
         Command::new("nft")
             .arg(format!(
-                "create table inet {incomplete} {{ comment \"easytier-desk rpc fence v1\"; }}"
+                "create table inet {incomplete} {{ comment \"easytierpp rpc fence v1\"; }}"
             ))
             .status()
             .unwrap()

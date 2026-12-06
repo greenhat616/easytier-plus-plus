@@ -121,8 +121,8 @@ impl CtlError {
                     host_major,
                     host_minor,
                 } => format!(
-                    "the host speaks contract {host_major}.{host_minor} and this etd-ctl \
-                     speaks {}.{}; upgrade the service (or etd-ctl, if it is the older one)",
+                    "the host speaks contract {host_major}.{host_minor} and this edpp-ctl \
+                     speaks {}.{}; upgrade the service (or edpp-ctl, if it is the older one)",
                     etd_contract::VERSION_MAJOR,
                     etd_contract::VERSION_MINOR
                 ),
@@ -202,7 +202,7 @@ impl CtlError {
             }
             Self::Call(CallError::Conflict { current }) => Some(format!(
                 "the configuration changed meanwhile (current revision {current}); \
-                 check it with `etd-ctl status` and run the command again"
+                 check it with `edpp-ctl status` and run the command again"
             )),
             _ => None,
         }

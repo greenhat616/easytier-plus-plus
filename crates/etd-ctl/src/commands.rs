@@ -298,7 +298,7 @@ impl Ctl {
         if desired == Desired::Running && self.gave_up(&instance_id).await {
             output::warning(&format!(
                 "the host gave up restarting this instance, and `start` alone does not \
-                 retry it; run `etd-ctl start --retry {instance_id}`"
+                 retry it; run `edpp-ctl start --retry {instance_id}`"
             ));
         }
         Ok(())

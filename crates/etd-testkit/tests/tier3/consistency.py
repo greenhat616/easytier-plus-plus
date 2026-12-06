@@ -299,7 +299,7 @@ def compare_generation(base, live, records, instance, view, adapter_indices, wor
             if kind == "linux.fence_rule":
                 matches = {("firewall", "inet/" + key["container"])}
             elif kind == "macos.fence_rule":
-                anchor = ("firewall", "pf/anchor/com.apple/easytier-desk")
+                anchor = ("firewall", "pf/anchor/com.apple/easytierpp")
                 policy = live.rows[anchor]
                 before = base.rows.get(anchor, {"rules": [], "nat": [], "tables": {}})
                 remaining = policy["rules"].copy()

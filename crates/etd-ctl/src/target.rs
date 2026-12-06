@@ -49,17 +49,13 @@ fn user_endpoint() -> Result<Endpoint, CtlError> {
 #[cfg(windows)]
 fn user_endpoint() -> Result<Endpoint, CtlError> {
     let sid = current_sid()?;
-    Ok(Endpoint::NamedPipe(format!(
-        r"\\.\pipe\easytier-desk-user-{sid}"
-    )))
+    Ok(Endpoint::NamedPipe(etd_ipc::user_pipe_name(&sid)))
 }
 
 #[cfg(windows)]
 fn session_endpoint() -> Result<Endpoint, CtlError> {
     let sid = current_sid()?;
-    Ok(Endpoint::NamedPipe(format!(
-        r"\\.\pipe\easytier-desk-session-{sid}"
-    )))
+    Ok(Endpoint::NamedPipe(etd_ipc::session_pipe_name(&sid)))
 }
 #[cfg(unix)]
 fn session_endpoint() -> Result<Endpoint, CtlError> {
@@ -100,7 +96,7 @@ fn own_dir() -> Result<PathBuf, CtlError> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from))
-        .ok_or_else(|| CtlError::internal("cannot locate etd-ctl's own directory".to_owned()))
+        .ok_or_else(|| CtlError::internal("cannot locate edpp-ctl's own directory".to_owned()))
 }
 
 fn service_install_dir() -> Result<PathBuf, CtlError> {

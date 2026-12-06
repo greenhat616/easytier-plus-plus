@@ -230,7 +230,7 @@ async fn fence_survives_host_death_and_reclaims_only_one_generation() {
     drop(other);
     fence.remove(&second).await.unwrap();
     let parents = pf(&["-a", "com.apple", "-s", "Anchors"]);
-    if parents.contains("easytier-desk") {
+    if parents.contains("easytierpp") {
         for args in [&["-sr"][..], &["-sn"], &["-s", "Tables"]] {
             let mut query = vec!["-a", &anchor];
             query.extend_from_slice(args);
