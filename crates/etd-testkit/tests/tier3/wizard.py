@@ -221,4 +221,6 @@ def msi_wizard():
 if __name__ == "__main__":
     require_runner()
     assert sys.platform == "win32", "the MSI case runs on Windows"
+    # The Chinese pages are printed; the runner's console code page is 1252.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     {"msi_wizard": msi_wizard}[sys.argv[1]]()
