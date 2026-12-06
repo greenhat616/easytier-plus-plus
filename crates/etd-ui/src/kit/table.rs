@@ -849,7 +849,7 @@ mod tests {
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| {
                     DataTable::new(
-                        "tv",
+                        "tv2",
                         vec![
                             Column {
                                 label: "Name".into(),
@@ -879,48 +879,6 @@ mod tests {
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             // WinUI TableView starts with no row selected (SelectedIndex -1).
-            assert!(w.try_find("tv-selection").is_none());
-            // Focusing the table and pressing Down selects the first row in
-            // view order; pressing Up from unselected selects the last row.
-            w.click("tv", cx);
-            w.render_frame(cx);
-            // Click on body outside a row or focus via key_down: verify key_down
-            // from unselected on a fresh click/key path.
-        })
-        .unwrap();
-        let (handle2, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| {
-                    DataTable::new(
-                        "tv2",
-                        vec![
-                            Column {
-                                label: "Name".into(),
-                                width: px(160.),
-                            },
-                            Column {
-                                label: "IP".into(),
-                                width: px(160.),
-                            },
-                        ],
-                        vec![
-                            Row {
-                                cells: vec!["alpha".into(), "10.0.0.1".into()],
-                                details: vec![],
-                            },
-                            Row {
-                                cells: vec!["beta".into(), "10.0.0.2".into()],
-                                details: vec![],
-                            },
-                        ],
-                        px(120.),
-                    )
-                })
-            })
-            .unwrap()
-        });
-        cx.update_window(handle2, |_, w, cx| {
-            w.render_frame(cx);
             assert!(w.try_find("tv2-selection").is_none());
             // Tab to the table body (after the two column headers) and press Down.
             for _ in 0..8 {
