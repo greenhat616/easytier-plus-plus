@@ -203,6 +203,16 @@ fn full_node_columns_respond_to_width_visibility_and_mode(cx: &mut TestAppContex
         assert!(w.try_find("nodes-table-header-nat").is_none());
         w.click("node-row-71-name", cx);
         assert!(w.find("node-row-71-details").visible());
+        // One field per line, as a SettingsExpander's items, then the note.
+        w.render_frame(cx);
+        let name = w.find(("node-row-71-details", 0usize));
+        let address = w.find(("node-row-71-details", 1usize));
+        assert!(
+            name.label().unwrap().ends_with(": remote"),
+            "{:?}",
+            name.label()
+        );
+        assert!(address.bounds().top() >= name.bounds().bottom());
     })
     .unwrap();
     cx.update_window(harness.window, |_, w, cx| {

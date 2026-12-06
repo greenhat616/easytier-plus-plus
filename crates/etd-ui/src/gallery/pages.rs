@@ -2505,7 +2505,13 @@ fn demo_table(cx: &mut Context<Gallery>) -> Entity<DataTable> {
                 .iter()
                 .map(|&(name, ip, protocol)| Row {
                     cells: vec![name.into(), ip.into()],
-                    details: Some(format!("{} · {} {ip}", t!("kit.connection"), protocol).into()),
+                    details: vec![
+                        (
+                            t!("kit.connection").into(),
+                            format!("{protocol} {ip}").into(),
+                        ),
+                        (t!("kit.transport").into(), protocol.into()),
+                    ],
                 })
                 .collect(),
             px(204.),

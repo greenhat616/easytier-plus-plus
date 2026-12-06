@@ -55,7 +55,75 @@ pub struct Column {
 #[derive(PartialEq)]
 pub struct Row {
     pub cells: Vec<SharedString>,
-    pub details: Option<SharedString>,
+    /// The fields an expanded row shows, one per line as label and value; a
+    /// field with an empty label is a note across the line. Empty: the row
+    /// does not expand.
+    pub details: Vec<(SharedString, SharedString)>,
+}
+
+/// An expanded row's fields as the open part of a SettingsExpander
+/// (Community Toolkit SettingsExpander.xaml): on
+/// `CardBackgroundFillColorSecondary` under a 1 px `CardStrokeColorDefault`
+/// border with 4 px corners, one field per item, each at least 40 tall with
+/// 16 px insets and a divider above all but the first. The label is Body in
+/// `TextFillColorSecondary`; the value is Body and wraps.
+fn detail_fields(
+    id: SharedString,
+    fields: &[(SharedString, SharedString)],
+    cx: &App,
+) -> AnyElement {
+    let stroke = theme::card_stroke(cx);
+    let mut card = div()
+        .id(id.clone())
+        .test_support()
+        .role(Role::List)
+        .mx(px(12.))
+        .mb(px(12.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(stroke)
+        .bg(theme::card_fill_secondary(cx))
+        .flex()
+        .flex_col();
+    for (ix, (label, value)) in fields.iter().enumerate() {
+        let mut item = div()
+            .id(gpui_kit::ElementId::NamedInteger(id.clone(), ix as u64))
+            .test_support()
+            .role(Role::ListItem)
+            .min_h(px(40.))
+            .px(px(16.))
+            .py(px(10.))
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(16.))
+            .text_size(px(14.))
+            .line_height(px(20.));
+        if ix > 0 {
+            item = item.border_t_1().border_color(stroke);
+        }
+        item = if label.is_empty() {
+            item.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(theme::text_secondary(cx))
+                    .child(value.clone()),
+            )
+        } else {
+            item.aria_label(SharedString::from(format!("{label}: {value}")))
+                .child(
+                    div()
+                        .w(px(160.))
+                        .flex_shrink_0()
+                        .text_color(theme::text_secondary(cx))
+                        .child(label.clone()),
+                )
+                .child(div().flex_1().min_w_0().child(value.clone()))
+        };
+        card = card.child(item);
+    }
+    card.into_any_element()
 }
 
 /// Optional metadata for a live table with responsive columns and changing peers.
@@ -183,7 +251,7 @@ impl DataTable {
     }
 
     fn toggle(&mut self, row: usize) {
-        if self.rows[row].details.is_some() {
+        if !self.rows[row].details.is_empty() {
             self.expanded = (self.expanded != Some(row)).then_some(row);
             self.list.remeasure();
         }
@@ -236,7 +304,7 @@ impl DataTable {
                 .flex_row()
                 .gap_2()
                 .items_center();
-            if ix == 0 && data.details.is_some() {
+            if ix == 0 && !data.details.is_empty() {
                 cell = cell.child(super::navigation::glyph(
                     if expanded {
                         "fluent/chevron-down.svg"
@@ -332,24 +400,14 @@ impl DataTable {
                     .join(" · "),
             );
         }
-        if data.details.is_some() {
+        if !data.details.is_empty() {
             item = item.aria_expanded(expanded);
         }
         if let (Some(key), Some(presentation), Some(style)) = (key, &self.presentation, style) {
-            if let Some(details) = data.details.clone() {
+            if !data.details.is_empty() {
                 let details_id = SharedString::from(format!("{key}-details"));
-                let body = div()
-                    .id(details_id.clone())
-                    .test_support()
-                    .px_4()
-                    .pb_2()
-                    .text_sm()
-                    .child(details);
-                item = item.child(super::motion::expander_content(
-                    details_id,
-                    expanded,
-                    body.into_any_element(),
-                ));
+                let body = detail_fields(details_id.clone(), &data.details, cx);
+                item = item.child(super::motion::expander_content(details_id, expanded, body));
             }
             let item = item.into_any_element();
             if cx.reduce_motion() {
@@ -370,8 +428,9 @@ impl DataTable {
             };
             return theme_transition::reposition_row(key, presentation.movement, item, added_at);
         }
-        if expanded {
-            item = item.child(div().px_4().pb_2().text_sm().children(data.details.clone()));
+        if expanded && !data.details.is_empty() {
+            let id = SharedString::from(format!("{}-{row}-details", self.id));
+            item = item.child(detail_fields(id, &data.details, cx));
         }
         item.into_any_element()
     }
