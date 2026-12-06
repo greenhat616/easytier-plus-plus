@@ -65,6 +65,7 @@ try {
   $rect = $null
   for ($i = 0; $i -lt 30 -and -not $rect; $i++) {
     Start-Sleep 1
+    if ($p.HasExited) { throw ("tray probe exited with 0x{0:X8}" -f $p.ExitCode) }
     $rect = Get-Content $stdout -ErrorAction SilentlyContinue | Where-Object { $_ -like 'rect *' } | Select-Object -First 1
   }
   if (-not $rect) { throw 'the probe never reported its icon rectangle' }

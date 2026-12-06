@@ -13,10 +13,13 @@
 
 #[cfg(target_os = "windows")]
 fn main() {
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::time::Duration;
 
-    use gpui_kit::{QuitMode, WindowingRequest};
+    use gpui_kit::{Global, QuitMode, WindowingRequest};
     use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+    struct ProbeTray(TrayIcon);
+    impl Global for ProbeTray {}
 
     TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
         let name = match event {
@@ -36,7 +39,9 @@ fn main() {
         .run(|cx| {
             let icon = Icon::from_rgba([0x30, 0x80, 0xd0, 0xff].repeat(32 * 32), 32, 32)
                 .expect("a 32x32 RGBA icon");
-            let tray: Rc<RefCell<TrayIcon>> = Rc::new(RefCell::new(
+            // The app owns the icon. A detached task awaiting pending() with
+            // no waker is not an owner: async-task 4.8 fixes that task's leak.
+            cx.set_global(ProbeTray(
                 TrayIconBuilder::new()
                     .with_icon(icon)
                     .with_tooltip("tray hover probe")
@@ -46,7 +51,7 @@ fn main() {
             cx.spawn(async move |cx| {
                 // The shell places the icon shortly after it is added.
                 for _ in 0..40 {
-                    if let Some(rect) = tray.borrow().rect() {
+                    if let Some(rect) = cx.update(|cx| cx.global::<ProbeTray>().0.rect()) {
                         println!(
                             "rect {} {} {} {}",
                             rect.position.x as i32,
@@ -60,9 +65,6 @@ fn main() {
                         .timer(Duration::from_millis(250))
                         .await;
                 }
-                // Keep the icon for the life of the process.
-                std::future::pending::<()>().await;
-                drop(tray);
             })
             .detach();
         });
