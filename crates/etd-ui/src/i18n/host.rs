@@ -81,6 +81,7 @@ pub(crate) fn launch_failure(failure: &LaunchFailure) -> &'static str {
         LaunchFailureKind::Unsupported if session => t!("session.account_unsupported"),
         LaunchFailureKind::SessionDirectory => t!("session.folder"),
         LaunchFailureKind::ServiceInstalled => t!("session.service_installed"),
+        LaunchFailureKind::LegacyServiceInstalled => t!("session.legacy_service_installed"),
         LaunchFailureKind::OtherUsersLeftovers => t!("session.other_users"),
         LaunchFailureKind::EndpointOccupied => t!("session.endpoint_occupied"),
         LaunchFailureKind::NotInstalled => t!("launch.not_installed"),

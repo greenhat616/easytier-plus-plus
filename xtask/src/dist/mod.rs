@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The binaries every package installs, without the platform suffix.
-pub(crate) const BINARIES: [&str; 3] = ["etd-ui", "etd-host", "etd-ctl"];
+pub(crate) const BINARIES: [&str; 3] = ["edpp-ui", "edpp-host", "edpp-ctl"];
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -77,13 +77,13 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 fn check_host(host: &[u8], digests: &[String], allow_test_fixtures: bool) -> Result<()> {
     ensure!(
         allow_test_fixtures || !contains(host, TEST_FIXTURE_MARKER),
-        "etd-host was built with ci-test-fixtures (a CI fault hook); release packages must not \
+        "edpp-host was built with ci-test-fixtures (a CI fault hook); release packages must not \
          carry it: build it with `cargo build --release -p etd-host`"
     );
     for digest in digests {
         ensure!(
             contains(host, digest.as_bytes()),
-            "etd-host does not embed kernel digest {digest} from {LOCK}: it was built from \
+            "edpp-host does not embed kernel digest {digest} from {LOCK}: it was built from \
              another cores.lock"
         );
     }
@@ -234,7 +234,7 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
         &dir.join("cores").join(&core_version),
     )?;
     let suffix = if is_windows(&triple) { ".exe" } else { "" };
-    let host = fs::read(dir.join(format!("etd-host{suffix}")))?;
+    let host = fs::read(dir.join(format!("edpp-host{suffix}")))?;
     check_host(
         &host,
         &cores::digests(&lock, &triple, &core_version)?,
@@ -348,9 +348,9 @@ mod tests {
             b"tun"
         );
 
-        fs::remove_file(bins.join("etd-ctl.exe")).unwrap();
+        fs::remove_file(bins.join("edpp-ctl.exe")).unwrap();
         let error = stage(&bins, &bundle, "2.7.1", true, &dir).unwrap_err();
-        assert!(format!("{error:#}").contains("etd-ctl.exe"), "{error:#}");
+        assert!(format!("{error:#}").contains("edpp-ctl.exe"), "{error:#}");
     }
 
     #[test]

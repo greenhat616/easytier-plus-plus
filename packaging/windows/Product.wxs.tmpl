@@ -1,28 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  EasyTier Desktop per-machine MSI (PK3, doc#16 v2). `cargo xtask dist`
+  Easytier++ per-machine MSI (PK3, doc#16 v2). `cargo xtask dist`
   renders this file into <out>/<triple>/Product.wxs: it fills in the
   at-sign placeholders (version, payload folder, kernel version) and
   generates one component per file of the kernel bundle it verified
   against crates/etd-host/cores.lock.
 
-  The package owns only its payload folder (Program Files\EasyTier Desktop).
-  The service, its protected folder (Program Files\EasyTierDesk) and its
-  state belong to etd-host: custom actions run the payload's etd-host as
+  The package owns only its payload folder (Program Files\Easytier++).
+  The service, its protected folder (Program Files\EasytierPP) and its
+  state belong to edpp-host: custom actions run the payload's edpp-host as
   LocalSystem, without a window, at these points:
 
-  - no service yet (a first install, or an upgrade after the service was
-    removed): `etd-host install` tagged with this ProductCode as owner,
-    last before InstallFinalize. Its rollback action runs `etd-host
+  - no service yet (a first install, an upgrade from 0.1.x whose legacy
+    easytier-desk-host is replaced via the replace-legacy option, or an upgrade after
+    the service was removed): `edpp-host install` tagged with this ProductCode
+    as owner, last before InstallFinalize. Its rollback action runs `edpp-host
     uninstall` limited to that owner, which removes only the installation
-    this product made (etd-host install also rolls itself back);
+    this product made (edpp-host install also rolls itself back);
   - a service exists and this is a major upgrade (same versions included):
-    `etd-host upgrade`, last before InstallFinalize, so no MSI action after
+    `edpp-host upgrade`, last before InstallFinalize, so no MSI action after
     it can fail. A failed upgrade restores and restarts the previous service
     itself; a committed one is never rolled back;
   - full uninstall (not the removal of the old product during an upgrade):
-    `etd-host uninstall` before RemoveFiles; the service's own image
-    (Program Files\EasyTierDesk) runs it if the payload's is gone, and it is
+    `edpp-host uninstall` before RemoveFiles; the service's own image
+    (Program Files\EasytierPP) runs it if the payload's is gone, and it is
     skipped if both are.
 
   A first install over an existing service (installed with the CLI, or by a
@@ -35,14 +36,18 @@
   language transform (embed-language.ps1).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Easytier++" Manufacturer="EasyTier Desktop" Version="@VERSION@"
+  <Package Name="Easytier++" Manufacturer="Easytier++" Version="@VERSION@"
            UpgradeCode="89AB7D73-819C-4BB3-BA52-DCB90C01C4ED" Scope="perMachine"
            Language="!(loc.ProductLanguage)">
     <!-- Same-version rebuilds upgrade too, instead of installing a second
          product over the same service (ICE61 flags this by design; wix
-         build does not run ICE validation). -->
+         build does not run ICE validation). IgnoreLanguage: the Upgrade
+         rows carry no language, so the zh-CN transform leaves them alone and
+         an installed product is found whatever language either package ran
+         in (without it, a Chinese install looked only for 2052 products and
+         refused to upgrade the English-registered one, msg#5469). -->
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="!(loc.NewerInstalled)" />
+                  IgnoreLanguage="yes" DowngradeErrorMessage="!(loc.NewerInstalled)" />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -52,6 +57,11 @@
     <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
     <!-- Set when the host service is registered, whoever installed it. -->
     <Property Id="ETD_SERVICE_PRESENT">
+      <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\edpp-host"
+                      Name="Type" Type="raw" Bitness="always64" />
+    </Property>
+    <!-- Set when a legacy 0.1.x host service is still registered. -->
+    <Property Id="ETD_LEGACY_SERVICE_PRESENT">
       <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\easytier-desk-host"
                       Name="Type" Type="raw" Bitness="always64" />
     </Property>
@@ -64,16 +74,16 @@
          (SetInstallFolder below). A product an older package installed to
          a custom INSTALLFOLDER uninstalls with that package's own tables. -->
     <Property Id="ETD_PAYLOAD_HOST">
-      <DirectorySearch Id="PayloadHostDir" Path="[ProgramFiles64Folder]EasyTier Desktop" Depth="0">
-        <FileSearch Name="etd-host.exe" />
+      <DirectorySearch Id="PayloadHostDir" Path="[ProgramFiles64Folder]Easytier++" Depth="0">
+        <FileSearch Name="edpp-host.exe" />
       </DirectorySearch>
     </Property>
     <Property Id="ETD_PROTECTED_HOST">
-      <DirectorySearch Id="ProtectedHostDir" Path="[ProgramFiles64Folder]EasyTierDesk" Depth="0">
-        <FileSearch Name="etd-host.exe" />
+      <DirectorySearch Id="ProtectedHostDir" Path="[ProgramFiles64Folder]EasytierPP" Depth="0">
+        <FileSearch Name="edpp-host.exe" />
       </DirectorySearch>
     </Property>
-    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETD_SERVICE_PRESENT"
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR (NOT ETD_SERVICE_PRESENT AND NOT ETD_LEGACY_SERVICE_PRESENT)"
             Message="!(loc.ServiceAlreadyInstalled)" />
 
     <!-- ETD_ALLOW_USER (optional, set by an administrator on the command
@@ -97,10 +107,10 @@
          by whoever runs the elevated install, who could equally edit the
          custom actions themselves. -->
     <SetDirectory Id="INSTALLFOLDER" Action="SetInstallFolder" Sequence="both"
-                  Value="[ProgramFiles64Folder]EasyTier Desktop\" />
+                  Value="[ProgramFiles64Folder]Easytier++\" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="EasyTier Desktop">
+      <Directory Id="INSTALLFOLDER" Name="Easytier++">
         <Directory Id="CoresFolder" Name="cores">
           <Directory Id="CoreVersionFolder" Name="@CORE_VERSION@" />
         </Directory>
@@ -112,10 +122,10 @@
 
     <ComponentGroup Id="Payload" Directory="INSTALLFOLDER">
       <Component Id="EtdUi">
-        <File Id="EtdUi" Source="@PAYLOAD@\etd-ui.exe" KeyPath="yes" />
+        <File Id="EtdUi" Source="@PAYLOAD@\edpp-ui.exe" KeyPath="yes" />
         <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuDir" Name="Easytier++"
                   Target="[#EtdUi]" WorkingDirectory="INSTALLFOLDER">
-          <ShortcutProperty Key="System.AppUserModel.ID" Value="EasyTier.Desktop" />
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="EasytierPP.App" />
         </Shortcut>
         <RemoveFolder Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" On="uninstall" />
         <!-- The easytierpp:// URL scheme: a link such as
@@ -133,13 +143,13 @@
         </RegistryKey>
       </Component>
       <Component Id="EtdHost">
-        <File Id="EtdHost" Source="@PAYLOAD@\etd-host.exe" KeyPath="yes" />
+        <File Id="EtdHost" Source="@PAYLOAD@\edpp-host.exe" KeyPath="yes" />
       </Component>
       <Component Id="EtdCtl">
-        <File Id="EtdCtl" Source="@PAYLOAD@\etd-ctl.exe" KeyPath="yes" />
+        <File Id="EtdCtl" Source="@PAYLOAD@\edpp-ctl.exe" KeyPath="yes" />
         <!-- App Paths serves the Run dialog and ShellExecute only; cmd and
              PowerShell do not search it, and PATH is left alone. -->
-        <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\etd-ctl.exe">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\edpp-ctl.exe">
           <RegistryValue Type="string" Value="[#EtdCtl]" />
           <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
         </RegistryKey>
@@ -158,25 +168,31 @@
     <!-- Deferred actions read their command line from the property of the
          same name. [INSTALLFOLDER] ends with a backslash. -->
     <SetProperty Id="InstallHostService" Action="SetInstallHostService" Sequence="execute"
-                 Before="InstallHostService" Condition="NOT ETD_ALLOW_USER"
-                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode]" />
+                 Before="InstallHostService" Condition="NOT ETD_ALLOW_USER AND NOT (WIX_UPGRADE_DETECTED AND ETD_LEGACY_SERVICE_PRESENT)"
+                 Value="&quot;[INSTALLFOLDER]edpp-host.exe&quot; install --owner [ProductCode]" />
     <SetProperty Id="InstallHostService" Action="SetInstallHostServiceAllowUser" Sequence="execute"
-                 Before="InstallHostService" Condition="ETD_ALLOW_USER"
-                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode] --allow-user &quot;[ETD_ALLOW_USER]&quot;" />
+                 Before="InstallHostService" Condition="ETD_ALLOW_USER AND NOT (WIX_UPGRADE_DETECTED AND ETD_LEGACY_SERVICE_PRESENT)"
+                 Value="&quot;[INSTALLFOLDER]edpp-host.exe&quot; install --owner [ProductCode] --allow-user &quot;[ETD_ALLOW_USER]&quot;" />
+    <SetProperty Id="InstallHostService" Action="SetInstallHostServiceReplaceLegacy" Sequence="execute"
+                 Before="InstallHostService" Condition="NOT ETD_ALLOW_USER AND WIX_UPGRADE_DETECTED AND ETD_LEGACY_SERVICE_PRESENT"
+                 Value="&quot;[INSTALLFOLDER]edpp-host.exe&quot; install --owner [ProductCode] --replace-legacy" />
+    <SetProperty Id="InstallHostService" Action="SetInstallHostServiceAllowUserReplaceLegacy" Sequence="execute"
+                 Before="InstallHostService" Condition="ETD_ALLOW_USER AND WIX_UPGRADE_DETECTED AND ETD_LEGACY_SERVICE_PRESENT"
+                 Value="&quot;[INSTALLFOLDER]edpp-host.exe&quot; install --owner [ProductCode] --allow-user &quot;[ETD_ALLOW_USER]&quot; --replace-legacy" />
     <SetProperty Id="RollbackHostInstall" Sequence="execute" Before="RollbackHostInstall"
-                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; uninstall --only-owner [ProductCode]" />
+                 Value="&quot;[INSTALLFOLDER]edpp-host.exe&quot; uninstall --only-owner [ProductCode]" />
     <SetProperty Id="UpgradeHostService" Sequence="execute" Before="UpgradeHostService"
-                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; upgrade" />
+                 Value="&quot;[INSTALLFOLDER]edpp-host.exe&quot; upgrade" />
     <SetProperty Id="UninstallHostService" Sequence="execute" Before="UninstallHostService"
                  Condition="ETD_PAYLOAD_HOST"
-                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; uninstall" />
+                 Value="&quot;[INSTALLFOLDER]edpp-host.exe&quot; uninstall" />
     <!-- The payload's image is gone: the service's own image uninstalls
          (it hands its own removal to a helper). With neither image there is
          nothing of ours to run; the next install removes what is left. -->
     <SetProperty Id="UninstallHostService" Action="SetUninstallHostServiceInstalled"
                  Sequence="execute" Before="UninstallHostService"
                  Condition="NOT ETD_PAYLOAD_HOST AND ETD_PROTECTED_HOST"
-                 Value="&quot;[ProgramFiles64Folder]EasyTierDesk\etd-host.exe&quot; uninstall" />
+                 Value="&quot;[ProgramFiles64Folder]EasytierPP\edpp-host.exe&quot; uninstall" />
 
     <CustomAction Id="RollbackHostInstall" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec" Execute="rollback" Impersonate="no" Return="ignore" />

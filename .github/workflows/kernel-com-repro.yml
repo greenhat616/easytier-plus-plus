@@ -119,4 +119,4 @@ jobs:
           name: kernel-com-${{ matrix.os }}
           path: |
             C:\pm\out
-            C:\ProgramData\EasyTierDesk.session\**\*.log
+            C:\ProgramData\EasytierPP.session\**\*.log

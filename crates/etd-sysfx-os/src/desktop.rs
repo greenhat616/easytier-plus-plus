@@ -102,6 +102,14 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), DesktopError> {
     native::set_launch_at_login(enabled)
 }
 
+/// Best-effort one-time migration of a verified legacy 0.1.x launch-at-login
+/// registration (`EasyTier.Desktop`, `easytier-desktop.desktop`, or
+/// `org.easytier.desktop.plist`) to the current executable and identifier.
+/// Unrecognized or foreign entries are left untouched.
+pub fn migrate_legacy_launch_at_login() {
+    native::migrate_legacy_launch_at_login();
+}
+
 /// Lets process `pid` bring its window to the front: Windows
 /// `AllowSetForegroundWindow`, called by a second launch before it hands
 /// over to the running instance. Nothing elsewhere.
@@ -144,6 +152,7 @@ mod native {
     pub(super) fn set_launch_at_login(_: bool) -> Result<(), DesktopError> {
         Err(UNSUPPORTED)
     }
+    pub(super) fn migrate_legacy_launch_at_login() {}
     pub(super) fn reveal_folder(_: &Path) -> Result<(), DesktopError> {
         Err(UNSUPPORTED)
     }

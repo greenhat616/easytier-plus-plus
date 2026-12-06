@@ -24,12 +24,15 @@ const ICON_SIZES: [&str; 7] = [
 /// The pinned nfpm release; CI installs exactly this version.
 pub(crate) const NFPM_VERSION: &str = "2.49.0";
 /// Where the payload is installed.
-const LIB: &str = "/usr/lib/easytier-desktop";
+const LIB: &str = "/usr/lib/easytierpp";
 
 /// The hooks each format runs; `maintainer.sh` handles every pair.
 const HOOKS: [(&str, &[&str]); 3] = [
     ("deb", &["preinstall", "postinstall", "preremove"]),
-    ("rpm", &["preinstall", "postinstall", "preremove"]),
+    (
+        "rpm",
+        &["preinstall", "postinstall", "posttrans", "preremove"],
+    ),
     ("arch", &["postinstall", "postupgrade", "preremove"]),
 ];
 
@@ -109,17 +112,11 @@ fn arch(triple: &str) -> Result<Arch> {
 /// The packages nfpm writes: (packager, file name).
 fn packages(version: &str, arch: &Arch) -> [(&'static str, String); 3] {
     [
-        (
-            "deb",
-            format!("easytier-desktop_{version}-1_{}.deb", arch.deb),
-        ),
-        (
-            "rpm",
-            format!("easytier-desktop-{version}-1.{}.rpm", arch.rpm),
-        ),
+        ("deb", format!("easytierpp_{version}-1_{}.deb", arch.deb)),
+        ("rpm", format!("easytierpp-{version}-1.{}.rpm", arch.rpm)),
         (
             "archlinux",
-            format!("easytier-desktop-{version}-1-{}.pkg.tar.zst", arch.rpm),
+            format!("easytierpp-{version}-1-{}.pkg.tar.zst", arch.rpm),
         ),
     ]
 }
@@ -254,8 +251,8 @@ fn render(
     let mut icons = String::new();
     for (size, file) in ICON_SIZES
         .iter()
-        .map(|size| (*size, "easytier-desktop.png"))
-        .chain([("scalable", "easytier-desktop.svg")])
+        .map(|size| (*size, "easytierpp.png"))
+        .chain([("scalable", "easytierpp.svg")])
     {
         let _ = writeln!(
             icons,
@@ -340,17 +337,14 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<V
         }
     }
     for size in ICON_SIZES {
-        let icon = root
-            .join(ICONS)
-            .join(size)
-            .join("apps/easytier-desktop.png");
+        let icon = root.join(ICONS).join(size).join("apps/easytierpp.png");
         ensure!(icon.is_file(), "missing icon {}", icon.display());
     }
     let template = fs::read_to_string(root.join(TEMPLATE))
         .context(TEMPLATE)?
         .replace("\r\n", "\n");
     let mut binaries = Vec::new();
-    for name in ["etd-ui", "etd-host", "etd-ctl"] {
+    for name in ["edpp-ui", "edpp-host", "edpp-ctl"] {
         let path = payload.dir.join(name);
         binaries.push(fs::read(&path).with_context(|| path.display().to_string())?);
     }
@@ -445,18 +439,18 @@ mod tests {
         assert!(text.contains("arch: amd64\n"), "{text}");
         assert!(text.contains("version: 0.2.3\n"));
         assert!(
-            text.contains(r#"src: "/b \"q\"/payload/etd-host""#),
+            text.contains(r#"src: "/b \"q\"/payload/edpp-host""#),
             "{text}"
         );
         assert!(text.contains(
-            "src: \"/b \\\"q\\\"/payload/cores/2.7.1/easytier-core\"\n    dst: \"/usr/lib/easytier-desktop/cores/2.7.1/easytier-core\"\n    file_info:\n      mode: 0755"
+            "src: \"/b \\\"q\\\"/payload/cores/2.7.1/easytier-core\"\n    dst: \"/usr/lib/easytierpp/cores/2.7.1/easytier-core\"\n    file_info:\n      mode: 0755"
         ));
-        assert!(text.contains("dst: /usr/bin/easytier-desktop\n    type: symlink"));
+        assert!(text.contains("dst: /usr/bin/easytierpp\n    type: symlink"));
         // Every folder of the package's own is listed, so rpm removes it.
         for dir in [
-            "/usr/lib/easytier-desktop\n",
-            "/usr/lib/easytier-desktop/cores\n",
-            "\"/usr/lib/easytier-desktop/cores/2.7.1\"\n",
+            "/usr/lib/easytierpp\n",
+            "/usr/lib/easytierpp/cores\n",
+            "\"/usr/lib/easytierpp/cores/2.7.1\"\n",
         ] {
             assert!(
                 text.contains(&format!(
@@ -465,14 +459,14 @@ mod tests {
                 "{dir}"
             );
         }
-        assert!(text.contains("dst: /usr/bin/etd-ctl\n    type: symlink"));
-        assert!(text.contains("dst: /usr/share/applications/easytier-desktop.desktop"));
+        assert!(text.contains("dst: /usr/bin/edpp-ctl\n    type: symlink"));
+        assert!(text.contains("dst: /usr/share/applications/easytierpp.desktop"));
         for size in ICON_SIZES {
             assert!(text.contains(&format!(
-                "/usr/share/icons/hicolor/{size}/apps/easytier-desktop.png"
+                "/usr/share/icons/hicolor/{size}/apps/easytierpp.png"
             )));
         }
-        assert!(text.contains("/usr/share/icons/hicolor/scalable/apps/easytier-desktop.svg"));
+        assert!(text.contains("/usr/share/icons/hicolor/scalable/apps/easytierpp.svg"));
         // No unit file: etd-host writes it.
         assert!(!text.contains(".service"));
         for (format, hooks) in HOOKS {
@@ -555,9 +549,9 @@ mod tests {
         assert_eq!(
             names,
             [
-                "easytier-desktop_1.2.3-1_arm64.deb",
-                "easytier-desktop-1.2.3-1.aarch64.rpm",
-                "easytier-desktop-1.2.3-1-aarch64.pkg.tar.zst",
+                "easytierpp_1.2.3-1_arm64.deb",
+                "easytierpp-1.2.3-1.aarch64.rpm",
+                "easytierpp-1.2.3-1-aarch64.pkg.tar.zst",
             ]
         );
     }
@@ -603,7 +597,7 @@ mod hook_tests {
         fn new(status: i32) -> Self {
             let dir = tempfile::tempdir().unwrap();
             fs::create_dir(dir.path().join("systemd")).unwrap();
-            let host = dir.path().join("etd-host");
+            let host = dir.path().join("edpp-host");
             fs::write(
                 &host,
                 format!(
@@ -620,6 +614,17 @@ mod hook_tests {
             fs::write(self.dir.path().join("unit"), "").unwrap();
             self
         }
+        fn with_legacy_service(self, owner: Option<&str>) -> Self {
+            fs::write(self.dir.path().join("legacy-unit"), "").unwrap();
+            if let Some(owner) = owner {
+                fs::write(
+                    self.dir.path().join("legacy-journal"),
+                    format!(r#"{{"owner": "{owner}"}}"#),
+                )
+                .unwrap();
+            }
+            self
+        }
         fn without_systemd(self) -> Self {
             fs::remove_dir(self.dir.path().join("systemd")).unwrap();
             self
@@ -629,10 +634,15 @@ mod hook_tests {
             let text = script(&maintainer(), format, hook).unwrap();
             let mut out = text.clone();
             for (line, value) in [
-                ("HOST=/usr/lib/easytier-desktop/etd-host", path("etd-host")),
+                ("HOST=/usr/lib/easytierpp/edpp-host", path("edpp-host")),
+                ("UNIT=/etc/systemd/system/edpp-host.service", path("unit")),
                 (
-                    "UNIT=/etc/systemd/system/easytier-desk-host.service",
-                    path("unit"),
+                    "LEGACY_UNIT=/etc/systemd/system/easytier-desk-host.service",
+                    path("legacy-unit"),
+                ),
+                (
+                    "LEGACY_JOURNAL=/var/lib/easytier-desk-maintenance/lifecycle.json",
+                    path("legacy-journal"),
                 ),
                 ("SYSTEMD=/run/systemd/system", path("systemd")),
             ] {
@@ -674,9 +684,9 @@ mod hook_tests {
         }
     }
 
-    const INSTALL: &str = "install --owner easytier-desktop-package";
-    const UPGRADE: &str = "upgrade --only-owner easytier-desktop-package";
-    const UNINSTALL: &str = "uninstall --only-owner easytier-desktop-package";
+    const INSTALL: &str = "install --owner easytierpp-package";
+    const UPGRADE: &str = "upgrade --only-owner easytierpp-package";
+    const UNINSTALL: &str = "uninstall --only-owner easytierpp-package";
 
     fn ok(output: &Output) -> String {
         assert!(output.status.success(), "{output:?}");
@@ -795,10 +805,10 @@ mod hook_tests {
         let warning = ok(&foreign.run_arch("postinstall", "post_install", &["0.1.0-1"]));
         assert!(warning.contains("will not manage it"), "{warning}");
         assert!(
-            warning.contains("/usr/local/lib/easytier-desk/etd-host uninstall"),
+            warning.contains("/usr/local/lib/easytierpp/edpp-host uninstall"),
             "{warning}"
         );
-        assert!(warning.contains("pacman -S easytier-desktop"), "{warning}");
+        assert!(warning.contains("pacman -S easytierpp"), "{warning}");
         assert!(foreign.calls().is_empty());
         // Its removal hook asks etd-host to remove only what the package
         // owns; etd-host leaves the foreign service (uninstall --only-owner).
@@ -819,7 +829,7 @@ mod hook_tests {
             let notice = ok(&container.run(format, hook, args));
             assert!(
                 notice.contains("systemd is not running")
-                    && notice.contains("install --owner easytier-desktop-package"),
+                    && notice.contains("install --owner easytierpp-package"),
                 "{format} {hook}: {notice}"
             );
         }
@@ -839,5 +849,61 @@ mod hook_tests {
         assert!(!broken.run("rpm", "postinstall", &["1"]).status.success());
         let broken = broken.with_service();
         assert!(!broken.run("deb", "preremove", &["remove"]).status.success());
+    }
+
+    #[test]
+    fn legacy_service_is_tolerated_only_when_owned_by_the_old_package() {
+        let pkg_owned = Machine::new(0).with_legacy_service(Some("easytier-desktop-package"));
+        ok(&pkg_owned.run("deb", "preinstall", &["install"]));
+        ok(&pkg_owned.run("rpm", "preinstall", &["1"]));
+        assert!(pkg_owned.calls().is_empty());
+
+        let cli_owned = Machine::new(0).with_legacy_service(None);
+        for (format, args) in [("deb", &["install"][..]), ("rpm", &["1"][..])] {
+            let output = cli_owned.run(format, "preinstall", args);
+            assert!(!output.status.success(), "{format}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("/usr/local/lib/easytier-desk/etd-host uninstall"),
+                "{output:?}"
+            );
+        }
+
+        let other_owner = Machine::new(0).with_legacy_service(Some("someone-else"));
+        assert!(
+            !other_owner
+                .run("deb", "preinstall", &["install"])
+                .status
+                .success()
+        );
+    }
+
+    #[test]
+    fn rpm_defers_service_install_to_posttrans_when_replacing_legacy_package() {
+        let machine = Machine::new(0).with_legacy_service(Some("easytier-desktop-package"));
+        ok(&machine.run("rpm", "preinstall", &["1"]));
+        let post = ok(&machine.run("rpm", "postinstall", &["1"]));
+        assert!(
+            post.contains("deferring service installation to posttrans"),
+            "{post}"
+        );
+        assert!(machine.calls().is_empty());
+
+        // If the legacy package's %preun failed to remove the legacy unit,
+        // %posttrans fails closed without running edpp-host install.
+        let failed = machine.run("rpm", "posttrans", &["0"]);
+        assert!(!failed.status.success());
+        assert!(machine.calls().is_empty());
+
+        // Once the legacy package's %preun removes the legacy unit, %posttrans
+        // installs the new service.
+        fs::remove_file(machine.dir.path().join("legacy-unit")).unwrap();
+        ok(&machine.run("rpm", "posttrans", &["0"]));
+        assert_eq!(machine.calls(), [INSTALL]);
+
+        // With the new unit already present, %posttrans is a no-op.
+        let already = Machine::new(0).with_service();
+        ok(&already.run("rpm", "posttrans", &["0"]));
+        assert!(already.calls().is_empty());
     }
 }

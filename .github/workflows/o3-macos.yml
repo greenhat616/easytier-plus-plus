@@ -69,7 +69,7 @@ jobs:
             "${root[@]}" nextest run --locked -p etd-sysfx-os --profile privileged --run-ignored only --test "$target" --no-fail-fast --success-output immediate 2>&1 | tee "$RUNNER_TEMP/$target.log" || failed=1
           done
           "${root[@]}" nextest run --locked -p etd-host --profile privileged --run-ignored only --test install_roundtrip --success-output immediate 2>&1 | tee "$RUNNER_TEMP/o3-service.log"
-          sudo test ! -e "/Library/Application Support/easytier-desk-maintenance/pf-reference"
+          sudo test ! -e "/Library/Application Support/easytierpp-maintenance/pf-reference"
           exit "$failed"
       - name: Upload runtime evidence
         if: always()

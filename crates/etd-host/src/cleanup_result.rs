@@ -334,7 +334,7 @@ pub fn publish(nonce: &str, result: &anyhow::Result<()>) {
         RESULT_LIMIT,
     );
     if let Err(error) = NativeHostFilesystem.write_cleanup_result(&document) {
-        eprintln!("etd-host: the clean-up result for the app was not written: {error}");
+        eprintln!("edpp-host: the clean-up result for the app was not written: {error}");
     }
 }
 

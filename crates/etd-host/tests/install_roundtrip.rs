@@ -176,7 +176,7 @@ async fn install_connect_uninstall() {
         return;
     }
     assert!(NativeServiceManager.entry_is_elevated().unwrap());
-    let binary = env!("CARGO_BIN_EXE_etd-host");
+    let binary = env!("CARGO_BIN_EXE_edpp-host");
     let layout = NativeHostFilesystem.service_layout().unwrap();
     assert!(!layout.state.exists());
     assert!(!layout.executable.exists());
@@ -355,13 +355,13 @@ async fn install_connect_uninstall() {
     #[cfg(unix)]
     assert!(etd_sysfx_os::service::service_group_id().is_err());
     #[cfg(target_os = "linux")]
-    assert!(!std::path::Path::new("/etc/systemd/system/easytier-desk-host.service").exists());
+    assert!(!std::path::Path::new("/etc/systemd/system/edpp-host.service").exists());
     #[cfg(target_os = "macos")]
-    assert!(!std::path::Path::new("/Library/LaunchDaemons/easytier-desk-host.plist").exists());
+    assert!(!std::path::Path::new("/Library/LaunchDaemons/edpp-host.plist").exists());
     #[cfg(windows)]
     assert_eq!(
         command("sc.exe")
-            .args(["query", "easytier-desk-host"])
+            .args(["query", "edpp-host"])
             .output()
             .unwrap()
             .status
@@ -579,7 +579,7 @@ struct Installed {
 impl Installed {
     fn install() -> Self {
         assert!(NativeServiceManager.entry_is_elevated().unwrap());
-        let binary = std::path::PathBuf::from(env!("CARGO_BIN_EXE_etd-host"));
+        let binary = std::path::PathBuf::from(env!("CARGO_BIN_EXE_edpp-host"));
         let layout = NativeHostFilesystem.service_layout().unwrap();
         assert!(!layout.state.exists() && !layout.executable.exists());
         let installed = command(&binary).arg("install").output().unwrap();
@@ -695,9 +695,9 @@ impl Installed {
 }
 
 #[cfg(target_os = "linux")]
-const UNIT: &str = "/etc/systemd/system/easytier-desk-host.service";
+const UNIT: &str = "/etc/systemd/system/edpp-host.service";
 #[cfg(target_os = "macos")]
-const UNIT: &str = "/Library/LaunchDaemons/easytier-desk-host.plist";
+const UNIT: &str = "/Library/LaunchDaemons/edpp-host.plist";
 
 /// Make the installed registration the stand-in for a previous build's
 /// (`ci-test-fixtures` accepts it), so the upgrade must replace it.

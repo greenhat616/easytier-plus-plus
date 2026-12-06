@@ -21,19 +21,19 @@ use tracing_subscriber::{
 };
 
 /// Name of the current log file; rotated ones get `.1` (newest) to `.N`.
-pub(crate) const FILE_NAME: &str = "etd-ui.log";
+pub(crate) const FILE_NAME: &str = "edpp-ui.log";
 /// A file is rotated before a write would take it past this size.
 const MAX_BYTES: u64 = 1024 * 1024;
 /// Rotated files kept besides the current one.
 const KEEP: usize = 4;
 
 /// `logs/` in the per-user local data directory (never roaming):
-/// `%LOCALAPPDATA%\EasyTierDesk\data\logs` on Windows,
-/// `~/Library/Application Support/EasyTierDesk/logs` on macOS,
-/// `$XDG_DATA_HOME/easytierdesk/logs` on Linux. `None` without a home
+/// `%LOCALAPPDATA%\EasytierPP\data\logs` on Windows,
+/// `~/Library/Application Support/EasytierPP/logs` on macOS,
+/// `$XDG_DATA_HOME/easytierpp/logs` on Linux. `None` without a home
 /// directory.
 pub(crate) fn default_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "EasyTierDesk")
+    directories::ProjectDirs::from("", "", "EasytierPP")
         .map(|dirs| dirs.data_local_dir().join("logs"))
 }
 
@@ -44,7 +44,7 @@ pub(crate) fn init() {
     let file = default_dir().and_then(|dir| match LogFile::open(&dir, MAX_BYTES, KEEP) {
         Ok(file) => Some(file),
         Err(error) => {
-            eprintln!("etd-ui: cannot open the log in {}: {error}", dir.display());
+            eprintln!("edpp-ui: cannot open the log in {}: {error}", dir.display());
             None
         }
     });
@@ -206,12 +206,12 @@ mod tests {
         }
         assert_eq!(
             names(dir.path()),
-            [FILE_NAME, "etd-ui.log.1", "etd-ui.log.2"]
+            [FILE_NAME, "edpp-ui.log.1", "edpp-ui.log.2"]
         );
         let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(read(FILE_NAME), "dddddd\n");
-        assert_eq!(read("etd-ui.log.1"), "cccccc\n");
-        assert_eq!(read("etd-ui.log.2"), "bbbbbb\n");
+        assert_eq!(read("edpp-ui.log.1"), "cccccc\n");
+        assert_eq!(read("edpp-ui.log.2"), "bbbbbb\n");
     }
 
     #[test]
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(names(dir.path()), [FILE_NAME]);
         log.write_all(b"next\n").unwrap();
         let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
-        assert_eq!(read("etd-ui.log.1"), "old\nnew\n");
+        assert_eq!(read("edpp-ui.log.1"), "old\nnew\n");
         assert_eq!(read(FILE_NAME), "next\n");
     }
 

@@ -1371,7 +1371,7 @@ mod tests {
         let paths: [&[u8]; 6] = [
             br"\SystemRoot\system32\ntoskrnl.exe",
             br"\SystemRoot\System32\drivers\wintun.sys",
-            br"\??\C:\Program Files\EasyTierDesk\cores\abc\WinDivert64.sys",
+            br"\??\C:\Program Files\EasytierPP\cores\abc\WinDivert64.sys",
             br"\??\UNC\server\share\x.sys",
             br"\??\Volume{01234567-89ab-cdef-0123-456789abcdef}\x.sys",
             br"\Device\HarddiskVolume3\Windows\x.sys",

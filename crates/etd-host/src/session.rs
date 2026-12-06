@@ -27,6 +27,8 @@ pub enum SessionRefusal {
     OtherUsersLeftovers(Vec<String>),
     /// The session pipe name is taken by another process.
     EndpointUnavailable,
+    /// A legacy 0.1.x EasyTier Desktop service is still installed.
+    LegacyServiceInstalled,
 }
 
 impl SessionRefusal {
@@ -34,6 +36,7 @@ impl SessionRefusal {
     pub const EXIT_NOT_CONFORMING: u8 = etd_ipc::session_exit::NOT_CONFORMING;
     pub const EXIT_OTHER_USERS_LEFTOVERS: u8 = etd_ipc::session_exit::OTHER_USERS_LEFTOVERS;
     pub const EXIT_ENDPOINT_UNAVAILABLE: u8 = etd_ipc::session_exit::ENDPOINT_UNAVAILABLE;
+    pub const EXIT_LEGACY_SERVICE_INSTALLED: u8 = 7;
 
     pub fn exit_code(&self) -> u8 {
         match self {
@@ -41,6 +44,7 @@ impl SessionRefusal {
             Self::NotConforming(_) => Self::EXIT_NOT_CONFORMING,
             Self::OtherUsersLeftovers(_) => Self::EXIT_OTHER_USERS_LEFTOVERS,
             Self::EndpointUnavailable => Self::EXIT_ENDPOINT_UNAVAILABLE,
+            Self::LegacyServiceInstalled => Self::EXIT_LEGACY_SERVICE_INSTALLED,
         }
     }
 
@@ -67,16 +71,19 @@ impl fmt::Display for SessionRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ServiceInstalled => f.write_str(
-                "the system service is installed (or its uninstall is unfinished); use the service, or finish etd-host uninstall first",
+                "the system service is installed (or its uninstall is unfinished); use the service, or finish edpp-host uninstall first",
             ),
             Self::NotConforming(found) => write!(f, "{found}; it is left untouched"),
             Self::OtherUsersLeftovers(sids) => write!(
                 f,
-                "elevated sessions of other users left system changes behind ({}); run etd-host reclaim --mode elevated-session --all-users as administrator",
+                "elevated sessions of other users left system changes behind ({}); run edpp-host reclaim --mode elevated-session --all-users as administrator",
                 sids.join(", ")
             ),
             Self::EndpointUnavailable => f.write_str(
                 "the elevated session endpoint is taken by another process",
+            ),
+            Self::LegacyServiceInstalled => f.write_str(
+                "the legacy EasyTier Desktop 0.1.x background service is still installed; uninstall EasyTier Desktop first",
             ),
         }
     }
@@ -114,6 +121,9 @@ fn enter(layout: &HostLayout) -> Result<MaintenanceLock> {
     let command = NativeHostFilesystem.lock_maintenance(layout)?;
     if NativeServiceManager.is_registered()? || etd_sysfx_os::service::service_state_exists()? {
         bail!(SessionRefusal::ServiceInstalled);
+    }
+    if etd_sysfx_os::service::legacy_service_present()? {
+        bail!(SessionRefusal::LegacyServiceInstalled);
     }
     Ok(command)
 }
@@ -503,7 +513,7 @@ pub(super) async fn drain(purge: bool) -> Result<()> {
         etd_sysfx_os::remove_service_boot_marker()
             .map_err(anyhow::Error::from)
             .context(
-                r"cannot remove the boot marker HKLM\SOFTWARE\EasyTierDesk\Volatile; retry the purge",
+                r"cannot remove the boot marker HKLM\SOFTWARE\EasytierPP\Volatile; retry the purge",
             )?;
     }
     Ok(())
@@ -828,6 +838,7 @@ mod tests {
             }),
             SessionRefusal::OtherUsersLeftovers(vec!["S-1-5-21-1".into()]),
             SessionRefusal::EndpointUnavailable,
+            SessionRefusal::LegacyServiceInstalled,
         ];
         let mut codes: Vec<_> = refusals.iter().map(SessionRefusal::exit_code).collect();
         codes.sort_unstable();
@@ -865,7 +876,7 @@ mod tests {
     fn the_session_pipe_is_named_after_the_owner() {
         assert_eq!(
             endpoint_name("S-1-5-21-1-2-3-1001"),
-            r"\\.\pipe\easytier-desk-session-S-1-5-21-1-2-3-1001"
+            r"\\.\pipe\edpp-session-S-1-5-21-1-2-3-1001"
         );
     }
 }

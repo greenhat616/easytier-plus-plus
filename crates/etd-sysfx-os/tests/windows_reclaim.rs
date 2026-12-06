@@ -131,7 +131,7 @@ fn boot_marker_stable_and_volatile() {
         assert_eq!(
             RegOpenKeyExW(
                 HKEY_LOCAL_MACHINE,
-                &HSTRING::from(r"SOFTWARE\EasyTierDesk\Volatile"),
+                &HSTRING::from(r"SOFTWARE\EasytierPP\Volatile"),
                 None,
                 KEY_READ | KEY_CREATE_SUB_KEY | KEY_WOW64_64KEY,
                 &mut key
@@ -1111,7 +1111,7 @@ fn uninstall_removes_only_the_service_boot_marker() {
         core_store_dir: dir.path().join("core"),
     };
     adapters(&config).unwrap().boot_id.current().unwrap();
-    let parent = r"HKLM:\SOFTWARE\EasyTierDesk";
+    let parent = r"HKLM:\SOFTWARE\EasytierPP";
     let exists = |path: &str| ps_hidden(&format!("Test-Path -LiteralPath '{path}'")) == "True";
     assert!(exists(&format!(r"{parent}\Volatile")));
 

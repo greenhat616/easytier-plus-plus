@@ -21,6 +21,7 @@ pub mod page_transition;
 pub mod popout;
 pub mod progress;
 pub mod row_list;
+pub mod scroll_bar;
 pub mod search;
 pub mod secret_field;
 pub mod suggest;

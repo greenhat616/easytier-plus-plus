@@ -189,7 +189,7 @@ impl Connector for FakeConnector {
                         session: Some(1),
                         elevated: true,
                     },
-                    exe: PathBuf::from("etd-host.exe"),
+                    exe: PathBuf::from("edpp-host.exe"),
                 };
                 Ok((Box::new(client), identity))
             }
@@ -219,7 +219,7 @@ fn session_pipe() -> Endpoint {
 }
 
 fn program() -> PathBuf {
-    PathBuf::from(r"C:\Program Files\EasyTier Desktop\etd-host.exe")
+    PathBuf::from(r"C:\Program Files\Easytier++\edpp-host.exe")
 }
 
 fn session_config() -> ElevatedSessionConfig {
@@ -227,7 +227,7 @@ fn session_config() -> ElevatedSessionConfig {
         program: program(),
         endpoint: session_pipe(),
         expectation: ServerExpectation {
-            exe_dir: r"C:\Program Files\EasyTier Desktop".into(),
+            exe_dir: r"C:\Program Files\Easytier++".into(),
             requirement: ServerRequirement::CurrentUserElevated,
         },
     }
@@ -238,7 +238,7 @@ fn service_config(installed: bool) -> ServiceHostConfig {
     let program = if installed {
         std::env::current_exe().unwrap()
     } else {
-        PathBuf::from("definitely/not/installed/etd-host")
+        PathBuf::from("definitely/not/installed/edpp-host")
     };
     let mut config = ServiceHostConfig::standard(program);
     config.endpoint = pipe("service");
@@ -258,7 +258,7 @@ fn launcher_with(
     choice: Option<HostChoiceFile>,
 ) -> LocalHostLauncher {
     let user = user.then(|| UserHostConfig {
-        program: "etd-host".into(),
+        program: "edpp-host".into(),
         args: Vec::new(),
         endpoint: pipe("user"),
         expectation: ServerExpectation {
@@ -403,6 +403,19 @@ async fn each_early_exit_is_reported_as_its_refusal() {
         assert_eq!(failure.kind, kind, "exit code {code}");
         assert!(failure.guidance().is_some());
     }
+    let world = World::new(UiElevation::Limited, Start::Exits(7));
+    let error = launcher(&world, false)
+        .ensure(HostMode::ElevatedSession)
+        .await
+        .unwrap_err();
+    let failure = LaunchFailure::new(Some(HostMode::ElevatedSession), &error);
+    assert_eq!(failure.kind, LaunchFailureKind::LegacyServiceInstalled);
+    assert!(
+        failure
+            .guidance()
+            .unwrap()
+            .contains("EasyTier Desktop 0.1.x")
+    );
     let world = World::new(UiElevation::Limited, Start::Exits(1));
     let error = launcher(&world, false)
         .ensure(HostMode::ElevatedSession)
@@ -661,6 +674,7 @@ fn a_failed_clean_up_says_what_failed_not_that_a_host_did_not_start() {
         CleanupError::Refused(SessionRefusal::ServiceInstalled),
         CleanupError::Refused(SessionRefusal::NotConforming),
         CleanupError::Refused(SessionRefusal::OtherUsersLeftovers),
+        CleanupError::LegacyServiceInstalled,
         CleanupError::Failed {
             code: 1,
             report: None,
@@ -672,7 +686,9 @@ fn a_failed_clean_up_says_what_failed_not_that_a_host_did_not_start() {
         let text = failure.user_text();
         assert!(!text.contains("host did not start"), "{text}");
         assert!(
-            !text.contains("PowerShell") && !text.contains("etd-host"),
+            !text.contains("PowerShell")
+                && !text.contains("etd-host")
+                && !text.contains("edpp-host"),
             "{text}"
         );
         assert!(!text.is_empty());

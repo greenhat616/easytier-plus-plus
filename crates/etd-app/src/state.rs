@@ -115,6 +115,9 @@ pub enum LaunchFailureKind {
     Timeout,
     /// The elevated session host refused: the system service is installed.
     ServiceInstalled,
+    /// The elevated session host refused: a legacy 0.1.x EasyTier Desktop
+    /// service is still installed.
+    LegacyServiceInstalled,
     /// The elevated session host refused: the user's session directory does
     /// not conform; an administrator has to delete it.
     SessionDirectory,
@@ -144,6 +147,11 @@ impl LaunchFailure {
             LaunchError::NotInstalled => LaunchFailureKind::NotInstalled,
             LaunchError::ElevationDenied => LaunchFailureKind::ElevationDenied,
             LaunchError::Unsupported(_) => LaunchFailureKind::Unsupported,
+            LaunchError::Spawn(message)
+                if message == crate::launcher_session::LEGACY_SERVICE_REFUSAL_MESSAGE =>
+            {
+                LaunchFailureKind::LegacyServiceInstalled
+            }
             LaunchError::Spawn(_) => LaunchFailureKind::Spawn,
             LaunchError::Timeout => LaunchFailureKind::Timeout,
             LaunchError::SessionRefused(SessionRefusal::ServiceInstalled) => {
@@ -178,25 +186,28 @@ impl LaunchFailure {
                 "Administrator permission was not given. Press Connect to be asked again."
             }
             LaunchFailureKind::ServiceInstalled => {
-                "The EasyTier system service is installed on this computer. Connect through the service instead."
+                "The Easytier++ system service is installed on this computer. Connect through the service instead."
+            }
+            LaunchFailureKind::LegacyServiceInstalled => {
+                "The legacy EasyTier Desktop 0.1.x background service is still installed. Uninstall EasyTier Desktop first."
             }
             LaunchFailureKind::SessionDirectory => {
-                "Your EasyTier session folder under %ProgramData%\\EasyTierDesk.session has the wrong owner or permissions. Ask an administrator to delete your folder there, then connect again."
+                "Your Easytier++ session folder under %ProgramData%\\EasytierPP.session has the wrong owner or permissions. Ask an administrator to delete your folder there, then connect again."
             }
             LaunchFailureKind::OtherUsersLeftovers => {
-                "Another user's EasyTier session left network changes behind. Clean them up (asks for administrator permission), then connect again."
+                "Another user's Easytier++ session left network changes behind. Clean them up (asks for administrator permission), then connect again."
             }
             LaunchFailureKind::EndpointOccupied => {
-                "Another program is using EasyTier's connection name, or the program answering is not EasyTier. Restart the computer, or ask an administrator to find the program."
+                "Another program is using Easytier++'s connection name, or the program answering is not Easytier++. Restart the computer, or ask an administrator to find the program."
             }
             LaunchFailureKind::NotAuthorized => {
                 "This account is not allowed to use the Easytier++ service: it is not an administrator of this computer. Ask an administrator to add it under Access control, or sign in with an administrator account."
             }
             LaunchFailureKind::Unsupported if self.mode == Some(HostMode::ElevatedSession) => {
-                "This account is not an administrator. Install the EasyTier system service (needs an administrator's password once)."
+                "This account is not an administrator. Install the Easytier++ system service (needs an administrator's password once)."
             }
             LaunchFailureKind::Spawn if self.mode == Some(HostMode::ElevatedSession) => {
-                "The EasyTier host did not start. Press Connect to try again."
+                "The Easytier++ host did not start. Press Connect to try again."
             }
             _ => return None,
         })

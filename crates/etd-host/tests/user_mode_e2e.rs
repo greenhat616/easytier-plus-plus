@@ -112,7 +112,7 @@ fn private(path: &Path) {
 async fn apply_ready_stop_and_reclaim_over_real_transport() {
     // Run in a copy with the real host filename so LocalConnector exercises
     // its production image verifier, not an unverified test connector.
-    let host_name = format!("etd-host{}", std::env::consts::EXE_SUFFIX);
+    let host_name = format!("edpp-host{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe().unwrap();
     if exe.file_name().unwrap() != host_name.as_str() {
         let dir = tempfile::tempdir().unwrap();
@@ -167,7 +167,7 @@ async fn apply_ready_stop_and_reclaim_over_real_transport() {
     let key = InstallKey([7; 32]);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let process: Arc<dyn ProcessEngine> = Arc::new(ProcessKitEngine::with_console_helper(
-        PathBuf::from(env!("CARGO_BIN_EXE_etd-host")),
+        PathBuf::from(env!("CARGO_BIN_EXE_edpp-host")),
     ));
     let driver = Arc::new(TestDriver::default());
     let descriptor = driver.0.descriptor();

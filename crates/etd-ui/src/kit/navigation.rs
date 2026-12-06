@@ -78,6 +78,238 @@ pub fn nav_view_item(
     )
 }
 
+/// A top-level [`nav_view_item`] whose gear icon plays WinUI's
+/// `AnimatedSettingsVisualSource` rotation (`NavigationView.cpp:1431-1432`,
+/// `AnimatedSettingsVisualSource.cpp:480-555`): 0° → −20° in 150 ms on hover
+/// or press, −20° → 360° in 650 ms on click release, jump to 0° on hover exit,
+/// and static 0° under reduced motion.
+#[inline(never)]
+pub fn nav_settings_item(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    label: &'static str,
+    selected: bool,
+    compact: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    AnimatedNavItem {
+        id: id.into(),
+        icon,
+        label,
+        selected,
+        compact,
+        on_click: Rc::new(on_click),
+    }
+    .into_any_element()
+}
+
+/// Pointer-driven rotation state matching WinUI's
+/// `AnimatedSettingsVisualSource`
+/// (`AnimatedSettingsVisualSource.cpp:480-555`).
+#[derive(Clone, Copy, Debug, Default)]
+struct SettingsGearState {
+    hovered: bool,
+    pressed: bool,
+    anim: Option<GearAnim>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GearAnim {
+    /// Normal → PointerOver / Pressed: 0° → −20° in 150 ms,
+    /// cubic-bezier(0.167, 0.167, 1, 1).
+    HoverIn { since: std::time::Instant },
+    /// Pressed → PointerOver / Normal (click release): −20° → 360° in 650 ms,
+    /// cubic-bezier(0, 0, 0, 1).
+    Spin { since: std::time::Instant },
+}
+
+const GEAR_HOVER_DURATION: std::time::Duration = std::time::Duration::from_millis(150);
+const GEAR_SPIN_DURATION: std::time::Duration = std::time::Duration::from_millis(650);
+const GEAR_TILT_DEG: f32 = -20.;
+const GEAR_SPIN_END_DEG: f32 = 360.;
+
+impl SettingsGearState {
+    fn is_spinning(&self, now: std::time::Instant) -> bool {
+        matches!(
+            self.anim,
+            Some(GearAnim::Spin { since }) if now.saturating_duration_since(since) < GEAR_SPIN_DURATION
+        )
+    }
+
+    fn on_hover(&mut self, hovered: bool, now: std::time::Instant) {
+        if !self.is_spinning(now) && matches!(self.anim, Some(GearAnim::Spin { .. })) {
+            self.anim = None;
+        }
+        if hovered && !self.hovered {
+            self.hovered = true;
+            if !self.pressed && !self.is_spinning(now) {
+                self.anim = Some(GearAnim::HoverIn { since: now });
+            }
+        } else if !hovered && self.hovered {
+            self.hovered = false;
+            if !self.pressed && !self.is_spinning(now) {
+                // PointerOver → Normal jumps back to 0°.
+                self.anim = None;
+            }
+        }
+    }
+
+    fn on_press(&mut self, now: std::time::Instant) {
+        if !self.is_spinning(now) && matches!(self.anim, Some(GearAnim::Spin { .. })) {
+            self.anim = None;
+        }
+        self.pressed = true;
+        if self.anim.is_none() {
+            self.anim = Some(GearAnim::HoverIn { since: now });
+        }
+    }
+
+    fn on_release(&mut self, now: std::time::Instant) {
+        self.pressed = false;
+        if !self.is_spinning(now) {
+            self.anim = Some(GearAnim::Spin { since: now });
+        }
+    }
+
+    fn on_cancel_press(&mut self, now: std::time::Instant) {
+        self.pressed = false;
+        if !self.hovered && !self.is_spinning(now) {
+            self.anim = None;
+        }
+    }
+
+    /// Returns `(angle_degrees, still_animating)` at `now`.
+    fn angle_deg(&self, now: std::time::Instant, reduce_motion: bool) -> (f32, bool) {
+        use gpui_kit::base::animation::cubic_bezier;
+        if reduce_motion {
+            return (0., false);
+        }
+        match self.anim {
+            None => (
+                if self.hovered || self.pressed {
+                    GEAR_TILT_DEG
+                } else {
+                    0.
+                },
+                false,
+            ),
+            Some(GearAnim::HoverIn { since }) => {
+                let elapsed = now.saturating_duration_since(since);
+                if elapsed >= GEAR_HOVER_DURATION {
+                    (GEAR_TILT_DEG, false)
+                } else {
+                    let t = elapsed.as_secs_f32() / GEAR_HOVER_DURATION.as_secs_f32();
+                    let e = cubic_bezier(0.167, 0.167, 1., 1.)(t);
+                    (GEAR_TILT_DEG * e, true)
+                }
+            }
+            Some(GearAnim::Spin { since }) => {
+                let elapsed = now.saturating_duration_since(since);
+                if elapsed >= GEAR_SPIN_DURATION {
+                    (GEAR_SPIN_END_DEG, false)
+                } else {
+                    let t = elapsed.as_secs_f32() / GEAR_SPIN_DURATION.as_secs_f32();
+                    let e = cubic_bezier(0., 0., 0., 1.)(t);
+                    (
+                        GEAR_TILT_DEG + (GEAR_SPIN_END_DEG - GEAR_TILT_DEG) * e,
+                        true,
+                    )
+                }
+            }
+        }
+    }
+}
+
+#[derive(IntoElement)]
+struct AnimatedNavItem {
+    id: ElementId,
+    icon: &'static str,
+    label: &'static str,
+    selected: bool,
+    compact: bool,
+    on_click: ClickHandler,
+}
+
+impl gpui_kit::RenderOnce for AnimatedNavItem {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state((self.id.clone(), "gear"), cx, |_, _| {
+            SettingsGearState::default()
+        });
+        let now = cx.background_executor().now();
+        let (deg, animating) = state.read(cx).angle_deg(now, cx.reduce_motion());
+        if animating {
+            window.request_animation_frame();
+        }
+        let fg = cx.theme().foreground;
+        let icon_el = gpui_kit::svg()
+            .path(self.icon)
+            .size(px(16.))
+            .text_color(fg)
+            .with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(
+                deg.to_radians(),
+            )));
+        let key = self.id.clone();
+        let hover_state = state.clone();
+        let press_state = state.clone();
+        let cancel_state = state.clone();
+        let click_state = state.clone();
+        let on_click = self.on_click;
+        let mut item = nav_item_frame(
+            self.id,
+            SharedString::from(self.label),
+            0,
+            self.selected,
+            true,
+            cx,
+        )
+        .text_color(fg)
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(40.))
+                .flex()
+                .justify_center()
+                .child(icon_el),
+        )
+        .on_hover(move |hovered: &bool, window, cx| {
+            let now = cx.background_executor().now();
+            hover_state.update(cx, |s, _| s.on_hover(*hovered, now));
+            window.refresh();
+        })
+        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            let now = cx.background_executor().now();
+            press_state.update(cx, |s, _| s.on_press(now));
+            window.refresh();
+        })
+        .on_mouse_up_out(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            let now = cx.background_executor().now();
+            cancel_state.update(cx, |s, _| s.on_cancel_press(now));
+            window.refresh();
+        })
+        .on_click(move |_, window, cx| {
+            let now = cx.background_executor().now();
+            click_state.update(cx, |s, _| s.on_release(now));
+            on_click(window, cx);
+            window.refresh();
+        });
+        if self.compact {
+            item = item.tooltip(crate::kit::feedback::fluent_tooltip(self.label));
+        } else {
+            item = item.child(
+                div()
+                    .id("nav-label")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .ms(px(4.), cx)
+                    .child(self.label),
+            );
+        }
+        let item = item.test_support();
+        keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element())
+    }
+}
+
 /// A top-level [`nav_view_item`] that can be disabled, for a command such
 /// as "New network": disabled, it takes `TextFillColorDisabled`, no hover
 /// or pressed fill, no clicks and no Tab stop (NavigationViewItem's
@@ -619,12 +851,12 @@ fn indicator_frames(
                 (to_y, INDICATOR_SIZE + left)
             }
         };
-        // Outgoing pill fades 1 → 0 between 200 ms (1/3) and 600 ms (1.0)
-        // (`NavigationView.cpp:2427-2438`).
+        // Outgoing pill fades 1 → 0 between 200 ms (1/3) and 600 ms (1.0) on
+        // c_frame2 (0.1, 0.9, 0.2, 1.0) (`NavigationView.cpp:2427-2438`).
         let out_opacity = if t <= 1. / 3. {
             1.
         } else {
-            ((1. - t) / (2. / 3.)).clamp(0., 1.)
+            (1. - cubic_bezier(0.1, 0.9, 0.2, 1.)((t - 1. / 3.) * 1.5)).clamp(0., 1.)
         };
         let (out_top, out_h) = clip_span(raw_top, raw_height, from_clip);
         let (in_top, in_h) = clip_span(raw_top, raw_height, to_clip);
@@ -646,8 +878,9 @@ fn indicator_frames(
         // Different-level path (`PlayIndicatorNonSameLevelAnimations`,
         // `NavigationView.cpp:2363-2386`): Scale.Y 1→0 in place on the old pill
         // and 0→1 in place on the new one, anchored at the edge facing the
-        // other item.
-        let e = cubic_bezier(0.1, 0.9, 0.2, 1.)(t);
+        // other item, using Composition's default linear keyframe interpolation
+        // (no custom easing function is passed at `:2373-2375`).
+        let e = t;
         let out_raw_h = INDICATOR_SIZE * (1. - e);
         let out_raw_top = if down {
             from_y + INDICATOR_SIZE * e
@@ -1286,7 +1519,7 @@ mod tests {
         assert_eq!(in_200.height, out_200.height);
 
         let (out_400, in_400) = super::indicator_frames(12., 172., 0, 0, None, None, 2. / 3.);
-        assert!((out_400.opacity - 0.5).abs() < 0.01);
+        assert!(out_400.opacity > 0. && out_400.opacity < 0.5);
         assert_eq!(in_400.opacity, 1.);
         assert!(in_400.height < out_200.height && in_400.height > 16.);
 
@@ -1429,6 +1662,72 @@ mod tests {
             assert!(incoming.size.height < px(16.) && incoming.size.height > px(0.));
         })
         .unwrap();
+    }
+
+    /// WinUI `AnimatedSettingsVisualSource` timings: −20° at 150 ms after
+    /// hover, 360° at 650 ms after click release, jump to 0° on hover exit,
+    /// and 0° under reduced motion.
+    #[test]
+    fn settings_gear_rotation_matches_winui_keyframes() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut gear = super::SettingsGearState::default();
+        assert_eq!(gear.angle_deg(t0, false), (0., false));
+
+        // Normal → PointerOver: 0° → −20° over 150 ms.
+        gear.on_hover(true, t0);
+        assert_eq!(gear.angle_deg(t0, false), (0., true));
+        let (mid, animating) = gear.angle_deg(t0 + Duration::from_millis(75), false);
+        assert!(animating && mid < 0. && mid > -20., "mid={mid}");
+        assert_eq!(
+            gear.angle_deg(t0 + Duration::from_millis(150), false),
+            (-20., false)
+        );
+        // Reduced motion: always 0°, never animating.
+        assert_eq!(
+            gear.angle_deg(t0 + Duration::from_millis(75), true),
+            (0., false)
+        );
+        assert_eq!(
+            gear.angle_deg(t0 + Duration::from_millis(150), true),
+            (0., false)
+        );
+
+        // PointerOver → Normal jumps back to 0°.
+        gear.on_hover(false, t0 + Duration::from_millis(200));
+        assert_eq!(
+            gear.angle_deg(t0 + Duration::from_millis(200), false),
+            (0., false)
+        );
+
+        // Hover, press, then release: −20° → 360° over 650 ms with fast start.
+        let t1 = t0 + Duration::from_millis(300);
+        gear.on_hover(true, t1);
+        let t2 = t1 + Duration::from_millis(150);
+        gear.on_press(t2);
+        assert_eq!(gear.angle_deg(t2, false), (-20., false));
+        let t3 = t2 + Duration::from_millis(50);
+        gear.on_release(t3);
+        let (at_0, a0) = gear.angle_deg(t3, false);
+        assert!(a0 && (at_0 - -20.).abs() < 0.01, "at_0={at_0}");
+        let (at_100, a1) = gear.angle_deg(t3 + Duration::from_millis(100), false);
+        assert!(a1 && at_100 > 100., "fast ease-out start: {at_100}");
+        // Re-pressing and releasing mid-spin keeps the spin running with no
+        // jump back to −20°.
+        let t_mid = t3 + Duration::from_millis(200);
+        let (before_repress, _) = gear.angle_deg(t_mid, false);
+        gear.on_press(t_mid);
+        gear.on_release(t_mid + Duration::from_millis(20));
+        let (after_release, still) = gear.angle_deg(t_mid + Duration::from_millis(20), false);
+        assert!(still && after_release >= before_repress);
+        assert_eq!(
+            gear.angle_deg(t3 + Duration::from_millis(650), false),
+            (360., false)
+        );
+        assert_eq!(
+            gear.angle_deg(t3 + Duration::from_millis(200), true),
+            (0., false)
+        );
     }
 
     /// A disabled command item is reported disabled, takes no click and is

@@ -404,7 +404,7 @@ impl Fixture {
         }
         std::fs::copy(
             std::env::current_exe().unwrap(),
-            binary(root.path(), "etd-host"),
+            binary(root.path(), "edpp-host"),
         )
         .unwrap();
         std::fs::copy(
@@ -420,7 +420,7 @@ impl Fixture {
         }
     }
     fn spawn(root: &Path, service: bool) -> Child {
-        let mut cmd = Command::new(binary(root, "etd-host"));
+        let mut cmd = Command::new(binary(root, "edpp-host"));
         cmd.no_window();
         if service {
             cmd.env(SERVICE, "1");

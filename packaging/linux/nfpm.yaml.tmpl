@@ -1,62 +1,66 @@
-# EasyTier Desktop Linux packages (PK4, doc#16 v2). `cargo xtask dist`
+# Easytier++ Linux packages (PK4, doc#16 v2). `cargo xtask dist`
 # renders this file into <out>/<triple>/nfpm.yaml: it fills in the at-sign
 # placeholders (version, architecture, payload folder, kernel files,
 # maintainer scripts) and runs nfpm once per format (deb, rpm, archlinux).
 #
-# The package owns only /usr/lib/easytier-desktop, the two /usr/bin links,
+# The package owns only /usr/lib/easytierpp, the two /usr/bin links,
 # the desktop entry and the icons. The systemd unit, the protected folder
-# /usr/local/lib/easytier-desk, the easytier-desk group and the state belong
-# to etd-host, which the maintainer scripts run (scripts/maintainer.sh); no
+# /usr/local/lib/easytierpp, the easytierpp group and the state belong
+# to edpp-host, which the maintainer scripts run (scripts/maintainer.sh); no
 # unit file is packaged.
-name: easytier-desktop
+name: easytierpp
 arch: @ARCH@
 platform: linux
 version: @VERSION@
 release: 1
 section: net
 priority: optional
-maintainer: EasyTier Desktop
-vendor: EasyTier Desktop
+maintainer: Easytier++
+vendor: Easytier++
 homepage: https://github.com/greenhat616/easytier-desktop
 license: LGPL-3.0-or-later
+replaces:
+  - easytier-desktop
+conflicts:
+  - easytier-desktop
 description: |-
   Desktop client for EasyTier mesh networks.
-  A GUI (etd-ui), a command line client (etd-ctl) and a system service
-  (etd-host) that runs the pinned EasyTier kernel. Installing the package
+  A GUI (edpp-ui), a command line client (edpp-ctl) and a system service
+  (edpp-host) that runs the pinned EasyTier kernel. Installing the package
   installs and starts the service; removing it uninstalls the service.
 
 contents:
   # The package's own folders, listed so that every format owns them: rpm
   # removes only folders a package lists, and would leave these behind.
-  - dst: /usr/lib/easytier-desktop
+  - dst: /usr/lib/easytierpp
     type: dir
     file_info:
       mode: 0755
-  - dst: /usr/lib/easytier-desktop/cores
+  - dst: /usr/lib/easytierpp/cores
     type: dir
     file_info:
       mode: 0755
-  - src: "@PAYLOAD@/etd-ui"
-    dst: /usr/lib/easytier-desktop/etd-ui
+  - src: "@PAYLOAD@/edpp-ui"
+    dst: /usr/lib/easytierpp/edpp-ui
     file_info:
       mode: 0755
-  - src: "@PAYLOAD@/etd-host"
-    dst: /usr/lib/easytier-desktop/etd-host
+  - src: "@PAYLOAD@/edpp-host"
+    dst: /usr/lib/easytierpp/edpp-host
     file_info:
       mode: 0755
-  - src: "@PAYLOAD@/etd-ctl"
-    dst: /usr/lib/easytier-desktop/etd-ctl
+  - src: "@PAYLOAD@/edpp-ctl"
+    dst: /usr/lib/easytierpp/edpp-ctl
     file_info:
       mode: 0755
 @CORE_CONTENTS@
-  - src: /usr/lib/easytier-desktop/etd-ui
-    dst: /usr/bin/easytier-desktop
+  - src: /usr/lib/easytierpp/edpp-ui
+    dst: /usr/bin/easytierpp
     type: symlink
-  - src: /usr/lib/easytier-desktop/etd-ctl
-    dst: /usr/bin/etd-ctl
+  - src: /usr/lib/easytierpp/edpp-ctl
+    dst: /usr/bin/edpp-ctl
     type: symlink
-  - src: "@ROOT@/packaging/linux/easytier-desktop.desktop"
-    dst: /usr/share/applications/easytier-desktop.desktop
+  - src: "@ROOT@/packaging/linux/easytierpp.desktop"
+    dst: /usr/share/applications/easytierpp.desktop
     file_info:
       mode: 0644
 @ICON_CONTENTS@
@@ -65,7 +69,7 @@ overrides:
   deb:
     depends:
 @DEB_DEPENDS@
-    # etd-ui draws with Vulkan: the loader is a dependency, a driver (ICD)
+    # edpp-ui draws with Vulkan: the loader is a dependency, a driver (ICD)
     # is recommended (vulkan-icd is Debian's virtual package for one).
     recommends:
       - "mesa-vulkan-drivers | vulkan-icd"
@@ -93,9 +97,11 @@ overrides:
       preremove: "@SCRIPTS@/arch-preremove.sh"
 
 archlinux:
-  packager: EasyTier Desktop
+  packager: Easytier++
   scripts:
     postupgrade: "@SCRIPTS@/arch-postupgrade.sh"
 
 rpm:
   summary: Desktop client for EasyTier mesh networks
+  scripts:
+    posttrans: "@SCRIPTS@/rpm-posttrans.sh"

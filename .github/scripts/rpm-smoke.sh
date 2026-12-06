@@ -10,12 +10,15 @@ set -euo pipefail
 release=$1
 next=$2
 
-for tag in PREIN POSTIN PREUN; do
+for tag in PREIN POSTIN PREUN POSTTRANS; do
   rpm -qp --qf "%{$tag}" "$release" > "/tmp/$tag.sh"
   [[ -s "/tmp/$tag.sh" ]] || { echo "the rpm has no $tag scriptlet"; exit 1; }
   sh -n "/tmp/$tag.sh"
   echo "$tag scriptlet parses ($(rpm -qp --qf "%{${tag}PROG}" "$release"))"
 done
+rpm -qp --obsoletes "$release" | grep -qx 'easytier-desktop'
+rpm -qp --conflicts "$release" | grep -qx 'easytier-desktop'
+echo "obsoletes and conflicts declare easytier-desktop"
 
 # The dependencies first (names only; rpm checks the versions), so that the
 # snapshot below sees only what the package itself adds.
@@ -35,25 +38,25 @@ snapshot > /tmp/before
 output=$(rpm -i "$release" 2>&1)
 echo "$output"
 grep -q 'systemd is not running' <<<"$output"
-rpm -q easytier-desktop
-lib=/usr/lib/easytier-desktop
-for file in "$lib/etd-ui" "$lib/etd-host" "$lib/etd-ctl" "$lib"/cores/*/easytier-core; do
+rpm -q easytierpp
+lib=/usr/lib/easytierpp
+for file in "$lib/edpp-ui" "$lib/edpp-host" "$lib/edpp-ctl" "$lib"/cores/*/easytier-core; do
   [[ "$(stat -c '%U:%G %a' "$file")" == "root:root 755" ]] || { stat "$file"; exit 1; }
 done
 for dir in "$lib" "$lib/cores" "$lib"/cores/*/; do
   [[ "$(stat -c '%U:%G %a' "$dir")" == "root:root 755" ]] || { stat "$dir"; exit 1; }
 done
-[[ "$(readlink /usr/bin/easytier-desktop)" == "$lib/etd-ui" ]]
-[[ "$(readlink /usr/bin/etd-ctl)" == "$lib/etd-ctl" ]]
-[[ "$(stat -c '%U:%G %a' /usr/share/applications/easytier-desktop.desktop)" == "root:root 644" ]]
-"$lib/etd-ctl" --version
-echo "installed $(rpm -q easytier-desktop): payload, links and desktop entry root-owned with their modes"
+[[ "$(readlink /usr/bin/easytierpp)" == "$lib/edpp-ui" ]]
+[[ "$(readlink /usr/bin/edpp-ctl)" == "$lib/edpp-ctl" ]]
+[[ "$(stat -c '%U:%G %a' /usr/share/applications/easytierpp.desktop)" == "root:root 644" ]]
+"$lib/edpp-ctl" --version
+echo "installed $(rpm -q easytierpp): payload, links and desktop entry root-owned with their modes"
 
 rpm -U "$next"
-echo "upgraded to $(rpm -q easytier-desktop)"
+echo "upgraded to $(rpm -q easytierpp)"
 
-rpm -e easytier-desktop
-if rpm -q easytier-desktop; then echo "the package is still installed"; exit 1; fi
+rpm -e easytierpp
+if rpm -q easytierpp; then echo "the package is still installed"; exit 1; fi
 snapshot > /tmp/after
 if ! diff -u /tmp/before /tmp/after; then
   echo "erasing the package left the paths above (+) or removed them (-)"

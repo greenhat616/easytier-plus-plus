@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "edpp-host"
+path = "src/main.rs"
+
 # Composition root: wires real implementations; never calls OS APIs itself.
 [dependencies]
 etd-contract = { workspace = true }

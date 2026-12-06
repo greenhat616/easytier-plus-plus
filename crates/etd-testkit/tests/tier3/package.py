@@ -54,20 +54,20 @@ import winreg
 from service import Service, command, eventually, require_runner
 from inventory import digest
 
-PAYLOAD = Path(os.environ["ProgramFiles"]) / "EasyTier Desktop"
+PAYLOAD = Path(os.environ["ProgramFiles"]) / "Easytier++"
 MENU = Path(os.environ["ProgramData"]) / r"Microsoft\Windows\Start Menu\Programs\Easytier++"
-MAINTENANCE = Path(os.environ["ProgramData"]) / "EasyTierDesk.maintenance"
-APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\etd-ctl.exe"
+MAINTENANCE = Path(os.environ["ProgramData"]) / "EasytierPP.maintenance"
+APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\edpp-ctl.exe"
 URL_SCHEME = r"SOFTWARE\Classes\easytierpp"
 UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
-SERVICE = "easytier-desk-host"
+SERVICE = "edpp-host"
 # A well-formed SID enrolled through ETD_ALLOW_USER; no account needs it.
 ALLOWED = "S-1-5-21-1111111111-2222222222-3333333333-4242"
 LOGS = Path(os.environ.get("RUNNER_TEMP", ".")) / "msi-logs"
 
 
 def products():
-    """(product code, version) of every installed EasyTier Desktop."""
+    """(product code, version) of every installed Easytier++."""
     found = []
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, UNINSTALL, 0,
                         winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as root:
@@ -165,7 +165,7 @@ def serving(service, what):
 
 
 def payload_image(msi):
-    return Path(msi).parent / "payload" / "etd-host.exe"
+    return Path(msi).parent / "payload" / "edpp-host.exe"
 
 
 def no_backups(service):
@@ -183,7 +183,7 @@ def module_path(raw):
 def probe_loaded_driver_paths(service):
     """A WinDivert driver loaded from a path as long as the protected store's
     is reported completely to a process without SeDebugPrivilege."""
-    root = Path(os.environ["ProgramFiles"]) / "EasyTierDesk-driver-probe"
+    root = Path(os.environ["ProgramFiles"]) / "EasytierPP-driver-probe"
     store = service.cores / os.environ["ETD_G2_SHA"]
     directory = root / "cores" / os.environ["ETD_G2_SHA"]
     directory.mkdir(parents=True)
@@ -314,7 +314,7 @@ def serviceless_product(service, a, b):
     [(code_b, version)] = products()
     assert version == "0.1.1", products()
     serving(service, "service repaired by the upgrade")
-    assert digest(service.host) == digest(PAYLOAD / "etd-host.exe")
+    assert digest(service.host) == digest(PAYLOAD / "edpp-host.exe")
     record = journal()
     assert record["install_id"] == install_id and "upgrade" not in record, record
     assert settings(service) == kept, "the repair changed the ledger settings"
@@ -367,7 +367,7 @@ def forced_removal(service, b):
     shutil.rmtree(PAYLOAD)
     result = msiexec("/x", code, "uninstall-without-payload")
     assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    assert ran("uninstall-without-payload", f'"{protected / "etd-host.exe"}" uninstall'), \
+    assert ran("uninstall-without-payload", f'"{protected / "edpp-host.exe"}" uninstall'), \
         "the uninstall did not run the service's own image"
     # The service's image hands its own removal to a helper.
     eventually("uninstall journal closed", lambda: (MAINTENANCE / "lifecycle.json").exists(),
@@ -392,7 +392,7 @@ def forced_removal(service, b):
     assert not ran("uninstall-thorough", "notepad"), "a command-line value reached the command"
     if result.returncode == 1603:
         # The forged search made the fixed fallback path run, which is gone.
-        assert ran("uninstall-thorough", f'"{protected / "etd-host.exe"}" uninstall')
+        assert ran("uninstall-thorough", f'"{protected / "edpp-host.exe"}" uninstall')
         result = msiexec("/x", code, "uninstall-thorough-again")
         assert result.returncode == 0, f"msiexec exited {result.returncode}"
     assert not products() and not service_registered()
@@ -404,10 +404,10 @@ def forced_removal(service, b):
     [(code, _)] = products()
     result = msiexec("/x", code, "uninstall-forged-payload", "ETD_PAYLOAD_HOST=" + NOTEPAD)
     assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    assert ran("uninstall-forged-payload", f'"{PAYLOAD / "etd-host.exe"}" uninstall'), \
+    assert ran("uninstall-forged-payload", f'"{PAYLOAD / "edpp-host.exe"}" uninstall'), \
         "a forged search property changed the uninstall command"
     nothing_left(service, "uninstall after the thorough removal")
-    print("thorough removal: the uninstall ran no etd-host; installing again reclaimed the "
+    print("thorough removal: the uninstall ran no edpp-host; installing again reclaimed the "
           "leftovers and served; a forged search property did not change the command", flush=True)
 
 
@@ -431,7 +431,7 @@ def msi_lifecycle():
         for code, version in products():
             removed.append(version)
             result = msiexec("/x", code, f"uninstall-{version}")
-        assert result is not None, "no EasyTier Desktop product to uninstall"
+        assert result is not None, "no Easytier++ product to uninstall"
         return result
 
     removed = []
@@ -440,15 +440,15 @@ def msi_lifecycle():
         # 2. First install.
         [(code_a, version)] = products()
         assert version == "0.1.0", version
-        for name in ("etd-ui.exe", "etd-host.exe", "etd-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
+        for name in ("edpp-ui.exe", "edpp-host.exe", "edpp-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
             assert (PAYLOAD / name).is_file(), f"payload misses {name}"
         assert (MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         command("cargo", "nextest", "run", "--locked", "--profile", "privileged",
                 "--run-ignored", "only", "-p", "etd-sysfx-os", "--lib", "-E",
                 "test(=windows::desktop::tests::installed_shortcut_toast)",
                 cwd=os.environ["GITHUB_WORKSPACE"], timeout=120)
-        assert app_path() == (str(PAYLOAD / "etd-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
-        assert url_handler() == f'"{PAYLOAD / "etd-ui.exe"}" "%1"', url_handler()
+        assert app_path() == (str(PAYLOAD / "edpp-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
+        assert url_handler() == f'"{PAYLOAD / "edpp-ui.exe"}" "%1"', url_handler()
         icon = Path(product_icon(code_a))
         assert icon.is_file() and icon.read_bytes()[:4] == b"\0\0\1\0", f"product icon {icon}"
         print(f"product icon: {icon}", flush=True)
@@ -468,7 +468,7 @@ def msi_lifecycle():
         [(code_a2, version)] = products()
         assert version == "0.1.0" and code_a2 != code_a, products()
         serving(service, "service after the same-version rebuild")
-        assert digest(service.host) == digest(PAYLOAD / "etd-host.exe") == images[a2]
+        assert digest(service.host) == digest(PAYLOAD / "edpp-host.exe") == images[a2]
         record = journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record
         assert digest(service.state / "repair-index.json") == key, "the install key changed"
@@ -483,7 +483,7 @@ def msi_lifecycle():
         [(code_b, version)] = products()
         assert version == "0.1.1" and code_b != code_a, products()
         serving(service, "upgraded service self-check")
-        assert digest(service.host) == digest(PAYLOAD / "etd-host.exe") == images[b]
+        assert digest(service.host) == digest(PAYLOAD / "edpp-host.exe") == images[b]
         record = journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record
         assert digest(service.state / "repair-index.json") == key, "the install key changed"
@@ -502,13 +502,13 @@ def msi_lifecycle():
         assert result.returncode == 1603, f"msiexec exited {result.returncode}"
         assert products() == [(code_b, "0.1.1")], products()
         serving(service, "previous service after the failed upgrade")
-        assert digest(PAYLOAD / "etd-host.exe") == images[b], "the payload was not rolled back"
+        assert digest(PAYLOAD / "edpp-host.exe") == images[b], "the payload was not rolled back"
         assert digest(service.host) == images[b], "the service image was not restored"
         record = journal()
         assert record["install_id"] == install_id and "upgrade" not in record, record
         assert settings(service) == kept
         no_backups(service)
-        print("failed upgrade to 0.1.2: msiexec 1603; etd-host restored and restarted 0.1.1, "
+        print("failed upgrade to 0.1.2: msiexec 1603; edpp-host restored and restarted 0.1.1, "
               "Windows Installer restored its payload", flush=True)
 
         # 5. Loaded-driver paths without SeDebugPrivilege.

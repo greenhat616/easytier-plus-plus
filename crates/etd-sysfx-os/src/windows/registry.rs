@@ -394,9 +394,9 @@ fn marker_lock(machine: bool) -> Result<MutexGuard, WinError> {
     // The host has a per-mode singleton. This mutex additionally protects
     // first creation against concurrent maintenance/reader processes.
     let name = if machine {
-        r"Global\EasyTierDesk-BootMarker-v1"
+        r"Global\EasytierPP-BootMarker-v1"
     } else {
-        r"Local\EasyTierDesk-UserSessionMarker-v1"
+        r"Local\EasytierPP-UserSessionMarker-v1"
     };
     let sd = if machine {
         Some(Descriptor::from_sddl("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)")?)
@@ -451,7 +451,7 @@ pub(super) fn boot_id(machine: bool) -> Result<BootId, WinError> {
 /// this fail rather than delete it.
 pub(super) fn remove_machine_boot_marker() -> Result<(), WinError> {
     let _lock = marker_lock(true)?;
-    let Some(parent) = Key::open(HKEY_LOCAL_MACHINE, r"SOFTWARE\EasyTierDesk", KEY_READ)? else {
+    let Some(parent) = Key::open(HKEY_LOCAL_MACHINE, r"SOFTWARE\EasytierPP", KEY_READ)? else {
         return Ok(());
     };
     delete_key(parent.0, "Volatile", false)?;
@@ -478,7 +478,7 @@ pub(super) fn remove_machine_boot_marker() -> Result<(), WinError> {
     )?;
     drop(parent);
     if subkeys == 0 && values == 0 {
-        delete_key(HKEY_LOCAL_MACHINE, r"SOFTWARE\EasyTierDesk", false)?;
+        delete_key(HKEY_LOCAL_MACHINE, r"SOFTWARE\EasytierPP", false)?;
     }
     Ok(())
 }
@@ -501,7 +501,7 @@ fn read_or_create_boot_id(machine: bool) -> Result<BootId, WinError> {
     let attrs = sd.as_ref().map(Descriptor::attributes);
     let parent = Key::create(
         root,
-        r"SOFTWARE\EasyTierDesk",
+        r"SOFTWARE\EasytierPP",
         REG_OPTION_NON_VOLATILE,
         KEY_READ | KEY_CREATE_SUB_KEY,
         attrs.as_ref(),

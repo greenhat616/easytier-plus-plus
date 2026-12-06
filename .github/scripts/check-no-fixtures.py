@@ -19,9 +19,9 @@ def main(folders):
     failed = False
     for folder in map(Path, folders):
         files = [path for path in folder.rglob("*") if path.is_file() and not path.is_symlink()]
-        hosts = [path for path in files if path.name in ("etd-host", "etd-host.exe")]
+        hosts = [path for path in files if path.name in ("edpp-host", "edpp-host.exe")]
         if not hosts:
-            print(f"{folder}: no etd-host in the extracted package")
+            print(f"{folder}: no edpp-host in the extracted package")
             failed = True
         for path in files:
             if MARKER in path.read_bytes():

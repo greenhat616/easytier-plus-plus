@@ -97,11 +97,15 @@ jobs:
         env:
           ETD_IPC_CI_ACCOUNTS: ${{ runner.os == 'Windows' && '1' || '' }}
         run: cargo nextest run --locked --workspace --profile ci
-      # etd-ui runs its UI on the main thread; its build script reserves
+      # edpp-ui runs its UI on the main thread; its build script reserves
       # 8 MiB for it (Windows' default is 1 MiB). The test step linked it.
-      - name: etd-ui reserves an 8 MiB main-thread stack
+      - name: edpp-ui reserves an 8 MiB main-thread stack
         if: runner.os == 'Windows'
-        run: python -I .github/scripts/check-pe-stack.py target/debug/etd-ui.exe
+        run: python -I .github/scripts/check-pe-stack.py target/debug/edpp-ui.exe
+      # edpp-host restricts DLL loading to System32 via DEPENDENTLOADFLAG 0x800.
+      - name: edpp-host sets DEPENDENTLOADFLAG 0x800
+        if: runner.os == 'Windows'
+        run: python -I .github/scripts/check-pe-loadflags.py target/debug/edpp-host.exe
       # The bundled upstream release kernel (packaging/cores.toml), verified
       # against crates/etd-host/cores.lock, drives E2's real-kernel session.
       - name: Fetch the release kernel
@@ -149,7 +153,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # `etd-host install` imports cores/<version> beside its image, here
+      # `edpp-host install` imports cores/<version> beside its image, here
       # the test build's, as listed in crates/etd-host/cores.lock.
       - name: Fetch the release kernel beside the host image
         run: cargo xtask fetch-cores --target host --bundle target/debug/cores
@@ -179,7 +183,7 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck --no-fail-fast --success-output immediate
       # ES4: the UI's direct start from an elevated UI (the runner's token is
-      # elevated); the test runs target\debug\etd-host.exe, built above.
+      # elevated); the test runs target\debug\edpp-host.exe, built above.
       - name: Elevated session started by an elevated UI on Windows (administrator runner)
         if: runner.os == 'Windows'
         run: |

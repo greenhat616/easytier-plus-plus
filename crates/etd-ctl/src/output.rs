@@ -281,7 +281,7 @@ pub fn status(host: &Negotiated, snapshot: &HostSnapshot, json: bool) -> Result<
     if candidates + conflicts > 0 {
         out.push_str(&format!(
             "awaiting an administrator: {candidates} candidate(s), {conflicts} conflict(s); \
-             see `etd-ctl reclaim-report`\n"
+             see `edpp-ctl reclaim-report`\n"
         ));
     }
     if snapshot.instances.is_empty() {

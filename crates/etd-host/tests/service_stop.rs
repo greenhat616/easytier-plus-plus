@@ -247,7 +247,7 @@ fn a_stop_without_instances_is_short_and_closes_the_ledger() {
         return;
     }
     assert!(NativeServiceManager.entry_is_elevated().unwrap());
-    let binary = env!("CARGO_BIN_EXE_etd-host");
+    let binary = env!("CARGO_BIN_EXE_edpp-host");
     let layout = NativeHostFilesystem.service_layout().unwrap();
     assert!(!layout.state.exists() && !layout.executable.exists());
     let installed = host(binary).arg("install").output().unwrap();

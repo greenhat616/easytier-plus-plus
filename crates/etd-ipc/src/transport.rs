@@ -5,24 +5,30 @@ use std::{io, path::PathBuf};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Windows named pipe of the installed service host.
-pub const SERVICE_PIPE_NAME: &str = r"\\.\pipe\easytier-desk-host";
+pub const SERVICE_PIPE_NAME: &str = r"\\.\pipe\edpp-host";
 /// Unix socket of the installed service host; its directory is root-owned.
 #[cfg(not(target_os = "macos"))]
-pub const SERVICE_SOCKET_PATH: &str = "/run/easytier-desk/host.sock";
+pub const SERVICE_SOCKET_PATH: &str = "/run/easytierpp/host.sock";
 #[cfg(target_os = "macos")]
-pub const SERVICE_SOCKET_PATH: &str = "/Library/Application Support/easytier-desk/run/host.sock";
+pub const SERVICE_SOCKET_PATH: &str = "/Library/Application Support/easytierpp/run/host.sock";
 /// Name of the Unix group the service install creates. The service host seeds
 /// it into the allow list (control role), so its members reach the socket
 /// through a named ACL entry; the socket itself stays mode 0600, owned by root.
-pub const SERVICE_SOCKET_GROUP: &str = "easytier-desk";
+pub const SERVICE_SOCKET_GROUP: &str = "easytierpp";
 
 /// Windows named pipe of a user's elevated session host
-/// (`\\.\pipe\easytier-desk-session-<SID>`).
+/// (`\\.\pipe\edpp-session-<SID>`).
 pub fn session_pipe_name(sid: &str) -> String {
-    format!(r"\\.\pipe\easytier-desk-session-{sid}")
+    format!(r"\\.\pipe\edpp-session-{sid}")
 }
 
-/// Exit codes of `etd-host run|reclaim --mode elevated-session` when it
+/// Windows named pipe of a user's unprivileged host
+/// (`\\.\pipe\edpp-user-<SID>`).
+pub fn user_pipe_name(sid: &str) -> String {
+    format!(r"\\.\pipe\edpp-user-{sid}")
+}
+
+/// Exit codes of `edpp-host run|reclaim --mode elevated-session` when it
 /// refuses to serve. The host exits with them and the UI maps them to its
 /// messages; this is their one definition.
 pub mod session_exit {

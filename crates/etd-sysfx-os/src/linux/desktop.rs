@@ -41,9 +41,9 @@ fn entry() -> Result<LoginFile, DesktopError> {
     }
     let arg = arg.replace('\\', "\\\\");
     Ok(LoginFile {
-        path: directory.join("autostart/easytier-desktop.desktop"),
+        path: directory.join("autostart/easytierpp.desktop"),
         contents: format!(
-            "[Desktop Entry]\nType=Application\nName=EasyTier Desktop\nExec=\"{arg}\"\nTerminal=false\n"
+            "[Desktop Entry]\nType=Application\nName=Easytier++\nExec=\"{arg}\"\nTerminal=false\n"
         ),
     })
 }
@@ -53,6 +53,46 @@ pub(super) fn launch_at_login() -> Result<bool, DesktopError> {
 }
 pub(super) fn set_launch_at_login(enabled: bool) -> Result<(), DesktopError> {
     entry()?.set(enabled)
+}
+
+fn is_legacy_autostart(contents: &str) -> bool {
+    contents.lines().any(|l| l == "Name=EasyTier Desktop")
+        && contents.lines().any(|l| {
+            l.starts_with("Exec=\"") && (l.contains("etd-ui") || l.contains("easytier-desktop"))
+        })
+}
+
+pub(super) fn migrate_legacy_launch_at_login() {
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    let directory = match config {
+        Some(config) => config,
+        None => match login_file::home() {
+            Ok(home) => home.join(".config"),
+            Err(_) => return,
+        },
+    };
+    let legacy = directory.join("autostart/easytier-desktop.desktop");
+    let current = directory.join("autostart/easytierpp.desktop");
+    if current.exists() {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(&legacy) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let Ok(contents) = std::fs::read_to_string(&legacy) else {
+        return;
+    };
+    if !is_legacy_autostart(&contents) {
+        return;
+    }
+    if set_launch_at_login(true).is_ok() {
+        let _ = std::fs::remove_file(&legacy);
+    }
 }
 
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -126,7 +166,7 @@ pub(super) fn show_toast(title: &str, body: &str) -> Result<(), DesktopError> {
                 &(
                     "Easytier++",
                     0u32,
-                    "easytier-desktop",
+                    "easytierpp",
                     title,
                     body,
                     Vec::<String>::new(),
@@ -176,5 +216,15 @@ mod tests {
             file_uri(Path::new("/tmp/a #%?")),
             "file:///tmp/a%20%23%25%3F"
         );
+    }
+
+    #[test]
+    fn legacy_autostart_matches_only_old_desktop_entry() {
+        assert!(is_legacy_autostart(
+            "[Desktop Entry]\nType=Application\nName=EasyTier Desktop\nExec=\"/usr/lib/easytier-desktop/etd-ui\"\nTerminal=false\n"
+        ));
+        assert!(!is_legacy_autostart(
+            "[Desktop Entry]\nType=Application\nName=Other\nExec=\"/usr/bin/other\"\n"
+        ));
     }
 }

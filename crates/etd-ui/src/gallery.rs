@@ -294,7 +294,7 @@ fn gallery_shell(
     cx: &mut Context<Gallery>,
 ) -> AnyElement {
     use crate::kit::navigation::{
-        NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, nav_view_item,
+        NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, nav_settings_item, nav_view_item,
     };
     use crate::kit::navigation_view::{OPEN_PANE_LENGTH, PaneDisplayMode, navigation_view};
     let entries = gallery_pages();
@@ -321,26 +321,31 @@ fn gallery_shell(
                 let (page, id, label, icon) = entries[ix];
                 let entity = entity.clone();
                 let state = state.clone();
-                nav_view_item(
-                    id,
-                    Some(icon),
-                    label,
-                    0,
-                    ix == selected,
-                    None,
-                    frame.compact,
-                    move |_: &mut Window, cx: &mut App| {
-                        state.update(cx, |s, _| s.close_overlay());
-                        entity
-                            .update(cx, |this, cx| {
-                                this.nav_from = gallery_page_index(this.page);
-                                this.page = page;
-                                cx.notify();
-                            })
-                            .ok();
-                    },
-                    cx,
-                )
+                let on_click = move |_: &mut Window, cx: &mut App| {
+                    state.update(cx, |s, _| s.close_overlay());
+                    entity
+                        .update(cx, |this, cx| {
+                            this.nav_from = gallery_page_index(this.page);
+                            this.page = page;
+                            cx.notify();
+                        })
+                        .ok();
+                };
+                if ix == settings {
+                    nav_settings_item(id, icon, label, ix == selected, frame.compact, on_click)
+                } else {
+                    nav_view_item(
+                        id,
+                        Some(icon),
+                        label,
+                        0,
+                        ix == selected,
+                        None,
+                        frame.compact,
+                        on_click,
+                        cx,
+                    )
+                }
             };
             let mut list = div().flex().flex_col();
             for ix in 0..settings {
@@ -2449,6 +2454,18 @@ mod tests {
             assert_eq!(stack.size.height, px(40.));
             // ScrollViewer: the area is 200 tall and its content overflows.
             assert_eq!(window.find("layout-scroll").bounds().size.height, px(200.));
+            window.scroll(
+                "gallery-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-240.))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.find("layout-scroll-bar").visible());
+            assert!(window.find("layout-scroll-horizontal-bar").visible());
+            window.hover("layout-scroll-bar", cx);
+            window.render_frame(cx);
+            window.hover("layout-scroll-horizontal-bar", cx);
+            window.render_frame(cx);
             // Card: 320 wide, as the sample sets it.
             assert_eq!(window.find("layout-card").bounds().size.width, px(320.));
         })
@@ -2708,11 +2725,16 @@ mod tests {
                 window.click("gallery-nav-layout", cx);
                 window.render_frame(cx);
                 assert!(window.find("layout-grid").visible());
-                // Scroll both the embedded ScrollViewer and the page scroller
-                // so their scroll bars show.
+                // Scroll the embedded vertical and horizontal ScrollViewers
+                // plus the page scroller so their rest thumbs show.
                 window.scroll(
                     "layout-scroll",
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-60.))),
+                    cx,
+                );
+                window.scroll(
+                    "layout-scroll-horizontal",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-60.), px(0.))),
                     cx,
                 );
                 window.scroll(
@@ -2721,14 +2743,46 @@ mod tests {
                     cx,
                 );
                 window.render_frame(cx);
-                window.hover("layout-scroll", cx);
-                window.render_frame(cx);
             })
             .unwrap();
             cx.run_until_parked();
             cx.capture_screenshot(handle)
                 .unwrap()
                 .save(output.join(format!("gallery-layout-{name}.png")))
+                .unwrap();
+            // Hover the vertical ScrollBar past the 0.40 s begin delay + 0.167 s
+            // expand duration to capture the expanded track, arrows and 6 px thumb.
+            cx.update_window(handle, |_, window, cx| {
+                cx.set_reduce_motion(false);
+                window.hover("layout-scroll-bar", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.advance_clock(Duration::from_millis(600));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-layout-scrollbar-expanded-{name}.png")))
+                .unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                cx.set_reduce_motion(true);
+                window.scroll(
+                    "gallery-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-240.))),
+                    cx,
+                );
+                window.render_frame(cx);
+                window.hover("layout-scroll-horizontal-bar", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.advance_clock(Duration::from_millis(600));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-layout-scrollbar-h-expanded-{name}.png")))
                 .unwrap();
             // Status & info page, with the copy confirmation showing.
             cx.update_window(handle, |_, window, cx| {
@@ -2907,11 +2961,14 @@ mod tests {
                 cx.advance_clock(Duration::from_millis(400));
                 cx.run_until_parked();
                 // NavigationView selection indicator: same-level slide,
-                // different-level in-place shrink/grow, and body → footer clip.
+                // different-level in-place shrink/grow, nested → footer, and
+                // same-level body → footer (Home → Settings) list clipping.
                 for (target, label) in [
                     ("nav-item-4", "same"),
                     ("nav-item-3", "diff"),
                     ("nav-item-5", "footer"),
+                    ("nav-item-0", "footer-to-home"),
+                    ("nav-item-5", "home-footer"),
                 ] {
                     cx.update_window(handle, |_, window, cx| {
                         window.click(target, cx);

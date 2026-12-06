@@ -225,16 +225,20 @@ fn is_marked(error: &windows_service::Error) -> bool {
     matches!(error, windows_service::Error::Winapi(e) if e.raw_os_error() == Some(MARKED_FOR_DELETE))
 }
 
-/// `C:` of the Windows directory (GetSystemWindowsDirectoryW: the
-/// system's, not a per-user or environment value).
-fn system_drive() -> io::Result<String> {
+fn system_windows_dir() -> io::Result<String> {
     let mut buffer = vec![0u16; 32768];
     // SAFETY: the buffer is writable.
     let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buffer)) } as usize;
     if n == 0 || n >= buffer.len() {
         return Err(io::Error::last_os_error());
     }
-    let windows = String::from_utf16(&buffer[..n]).map_err(other)?;
+    String::from_utf16(&buffer[..n]).map_err(other)
+}
+
+/// `C:` of the Windows directory (GetSystemWindowsDirectoryW: the
+/// system's, not a per-user or environment value).
+fn system_drive() -> io::Result<String> {
+    let windows = system_windows_dir()?;
     let drive = windows.get(..2).unwrap_or_default();
     let bytes = drive.as_bytes();
     if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
@@ -547,7 +551,8 @@ pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
+/// New-install preflight checks independent of any legacy 0.1.x installation.
+pub(super) fn preflight_new_install(layout: &HostLayout) -> io::Result<()> {
     if !elevated()? {
         return Err(denied());
     }
@@ -575,6 +580,23 @@ pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
             io::ErrorKind::AlreadyExists,
             "service directories already exist; refusing to overwrite",
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
+    preflight_new_install(layout)?;
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(scm("OpenSCManager"))?;
+    match manager.open_service(LEGACY_SERVICE_NAME, ServiceAccess::QUERY_CONFIG) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "legacy service easytier-desk-host is still registered; uninstall it first or pass --replace-legacy",
+            ));
+        }
+        Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => (),
+        Err(error) => return Err(scm("OpenService(legacy)")(error)),
     }
     Ok(())
 }
@@ -699,12 +721,16 @@ pub(super) fn start(layout: &HostLayout) -> io::Result<()> {
 }
 
 fn verify_service(svc: &Service, layout: &HostLayout) -> io::Result<()> {
+    verify_service_exe(svc, &layout.executable)
+}
+
+fn verify_service_exe(svc: &Service, executable: &Path) -> io::Result<()> {
     let config = svc.query_config().map_err(scm("QueryServiceConfig"))?;
-    let expected = format!("\"{}\" run --mode service", layout.executable.display());
+    let expected = format!("\"{}\" run --mode service", executable.display());
     // The service crate quotes the path if it contains spaces. Refuse to
     // delete registrations not demonstrably installed by this product.
     let raw = config.executable_path.to_string_lossy();
-    let direct = format!("{} run --mode service", layout.executable.display());
+    let direct = format!("{} run --mode service", executable.display());
     if raw != expected && raw != direct {
         return Err(denied());
     }
@@ -718,6 +744,263 @@ fn verify_service(svc: &Service, layout: &HostLayout) -> io::Result<()> {
         return Err(denied());
     }
     Ok(())
+}
+
+fn legacy_service_marked_for_deletion() -> io::Result<bool> {
+    let subkey = HSTRING::from(format!(
+        r"SYSTEM\CurrentControlSet\Services\{LEGACY_SERVICE_NAME}"
+    ));
+    let mut value = 0u32;
+    let mut len = size_of::<u32>() as u32;
+    // SAFETY: the output is a live u32 of the stated size.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &subkey,
+            w!("DeleteFlag"),
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut len),
+        )
+    };
+    Ok(status.is_ok() && value != 0)
+}
+
+fn open_legacy_service(access: ServiceAccess) -> io::Result<Option<Service>> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(scm("OpenSCManager"))?;
+    match manager.open_service(LEGACY_SERVICE_NAME, access) {
+        Ok(svc) => Ok(Some(svc)),
+        Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
+            Ok(None)
+        }
+        Err(error) => Err(scm("OpenService(legacy)")(error)),
+    }
+}
+
+fn is_privileged_owner_sid(sid: &str) -> bool {
+    matches!(sid, "S-1-5-18" | "S-1-5-32-544")
+}
+
+/// Whether `path` exists as a real (non-reparse) directory owned by SYSTEM
+/// (`S-1-5-18`) or Builtin Administrators (`S-1-5-32-544`). Prevents a
+/// non-admin user from creating `%ProgramData%\EasyTierDesk` to block other
+/// users' elevated sessions (audit msg#5495).
+fn path_owned_by_system_or_admins(path: &Path) -> io::Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(meta) => meta,
+    };
+    if super::related_path(&metadata) || !metadata.is_dir() {
+        return Ok(false);
+    }
+    let mut owner = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: GetNamedSecurityInfoW writes `owner` pointing inside `sd`, which
+    // is released via LocalFree when `_allocation` drops.
+    unsafe {
+        GetNamedSecurityInfoW(
+            &HSTRING::from(path.as_os_str()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            &mut sd,
+        )
+        .ok()
+        .map_err(other)?;
+        let _allocation = Allocation(HLOCAL(sd.0));
+        Ok(is_privileged_owner_sid(&sid_text(owner)?))
+    }
+}
+
+pub(super) fn legacy_service_present() -> io::Result<bool> {
+    if open_legacy_service(ServiceAccess::QUERY_STATUS)?.is_some() {
+        return Ok(true);
+    }
+    path_owned_by_system_or_admins(&program_data()?.join("EasyTierDesk"))
+}
+
+fn drain_bounded(mut reader: impl std::io::Read + Send + 'static) -> thread::JoinHandle<String> {
+    use std::io::Read as _;
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = reader.by_ref().take(64 * 1024).read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    })
+}
+
+fn run_legacy_host(exe: &Path, args: &[&str]) -> io::Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    let windows = system_windows_dir()?;
+    let drive = system_drive()?;
+    let comspec = format!(r"{windows}\System32\cmd.exe");
+    let mut child = Command::new(exe)
+        .args(args)
+        .env_clear()
+        .env("SystemRoot", &windows)
+        .env("windir", &windows)
+        .env("SystemDrive", &drive)
+        .env("ComSpec", &comspec)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(0x0800_0000)
+        .spawn()?;
+    let out_reader = child.stdout.take().map(drain_bounded);
+    let err_reader = child.stderr.take().map(drain_bounded);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "legacy {} {} timed out after 120 s",
+                        exe.display(),
+                        args.join(" ")
+                    ),
+                ));
+            }
+            None => thread::sleep(Duration::from_millis(200)),
+        }
+    };
+    let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    let detail = if !stderr.trim().is_empty() {
+        stderr.trim()
+    } else {
+        stdout.trim()
+    };
+    Err(io::Error::other(format!(
+        "legacy {} {} failed ({status}): {detail}",
+        exe.display(),
+        args.join(" ")
+    )))
+}
+
+/// Option 1 (msg#5409, msg#5411): verify and remove a legacy 0.1.x service
+/// installation by running its own ACL-verified `Program Files\EasyTierDesk\etd-host.exe uninstall`.
+/// Fails closed if any legacy path or service registration does not conform.
+pub(super) fn remove_legacy_installation() -> io::Result<bool> {
+    use ::windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+    use ::windows::core::PCWSTR;
+
+    if !elevated()? {
+        return Err(denied());
+    }
+    let legacy_install = absolute(program_files()?.join("EasyTierDesk"))?;
+    let legacy_exe = legacy_install.join("etd-host.exe");
+    let legacy_state = absolute(program_data()?.join("EasyTierDesk"))?;
+    let legacy_maintenance = absolute(program_data()?.join("EasyTierDesk.maintenance"))?;
+    let legacy_session = absolute(program_data()?.join("EasyTierDesk.session"))?;
+    let legacy_results = absolute(program_data()?.join("EasyTierDesk.results"))?;
+
+    let svc = open_legacy_service(ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS)?;
+    let has_install = legacy_install.try_exists()?;
+    let has_state = legacy_state.try_exists()?;
+    let has_session = legacy_session.try_exists()?;
+    let has_results = legacy_results.try_exists()?;
+    if svc.is_none() && !has_install && !has_state && !has_session && !has_results {
+        return Ok(false);
+    }
+    if let Some(svc) = &svc {
+        if legacy_service_marked_for_deletion()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("the legacy service {MARKED_HINT}, then install again"),
+            ));
+        }
+        verify_service_exe(svc, &legacy_exe)?;
+    }
+    if !has_install || !legacy_exe.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "legacy 0.1.x installation is incomplete (missing Program Files\\EasyTierDesk\\etd-host.exe); refusing unverified removal. If no EasyTier Desktop 0.1.x service is needed, remove the leftover registration as administrator with `sc.exe delete easytier-desk-host` and retry",
+        ));
+    }
+    // Fail closed unless the legacy tree has our exact protected ACLs and no reparse points.
+    validate_acl(&legacy_install, true, true)?;
+    verify_tree(&legacy_install, true)?;
+    if !fs::symlink_metadata(&legacy_exe)?.is_file() {
+        return Err(denied());
+    }
+    if has_state {
+        validate_acl(&legacy_state, false, true)?;
+        verify_tree(&legacy_state, false)?;
+    }
+    if legacy_maintenance.try_exists()? {
+        validate_acl(&legacy_maintenance, false, true)?;
+    }
+    if has_session {
+        validate_acl(&legacy_session, false, true)?;
+    }
+    if has_results {
+        validate_acl(&legacy_results, false, true)?;
+    }
+    // Drop our SCM handle before legacy uninstall deletes the service.
+    drop(svc);
+
+    if has_session || has_results {
+        run_legacy_host(
+            &legacy_exe,
+            &[
+                "reclaim",
+                "--mode",
+                "elevated-session",
+                "--all-users",
+                "--purge",
+            ],
+        )?;
+    }
+    run_legacy_host(&legacy_exe, &["uninstall"])?;
+
+    // Running `etd-host.exe` from its installed path hands final deletion of
+    // `Program Files\EasyTierDesk` to its deferred helper. Wait until both the
+    // legacy install dir, journal, and SCM service are gone.
+    let legacy_journal = legacy_maintenance.join("lifecycle.json");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let install_gone = !legacy_install.try_exists()?;
+        let journal_gone = !legacy_journal.try_exists()?;
+        let service_gone = open_legacy_service(ServiceAccess::QUERY_STATUS)?.is_none();
+        if install_gone && journal_gone && service_gone {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "legacy 0.1.x uninstall did not finish within 30 s (install_gone={install_gone}, journal_gone={journal_gone}, service_gone={service_gone})"
+                ),
+            ));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    // Best-effort cleanup of the legacy maintenance folder; if the deferred
+    // helper queued its temp copy for reboot deletion, queue the parent too.
+    if legacy_maintenance.try_exists()? && fs::remove_dir_all(&legacy_maintenance).is_err() {
+        // SAFETY: valid NUL-terminated HSTRING path and null destination.
+        let _ = unsafe {
+            MoveFileExW(
+                &HSTRING::from(legacy_maintenance.as_os_str()),
+                PCWSTR::null(),
+                MOVEFILE_DELAY_UNTIL_REBOOT,
+            )
+        };
+    }
+    Ok(true)
 }
 
 pub(super) fn stop_and_disable(layout: &HostLayout) -> io::Result<()> {
@@ -963,7 +1246,7 @@ pub(super) fn defer_install_removal(
         .prefix("uninstall-")
         .tempdir_in(&layout.maintenance)?;
     validate_acl(dir.path(), false, false)?;
-    let helper = dir.path().join("etd-host.exe");
+    let helper = dir.path().join("edpp-host.exe");
     let mut source = File::open(&layout.executable)?;
     let mut target = OpenOptions::new()
         .write(true)
@@ -1419,6 +1702,15 @@ mod location_tests {
             (false, Ok(path)) => assert!(path.is_absolute(), "{}", path.display()),
             (elevated, result) => panic!("elevated={elevated}: {result:?}"),
         }
+    }
+
+    #[test]
+    fn privileged_owner_sid_accepts_only_system_and_administrators() {
+        assert!(is_privileged_owner_sid("S-1-5-18"));
+        assert!(is_privileged_owner_sid("S-1-5-32-544"));
+        assert!(!is_privileged_owner_sid("S-1-5-32-545"));
+        assert!(!is_privileged_owner_sid("S-1-5-21-1-2-3-1001"));
+        assert!(!is_privileged_owner_sid(""));
     }
 
     /// The registry-only machine locations are the ones the shell reports.

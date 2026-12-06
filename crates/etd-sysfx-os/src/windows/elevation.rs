@@ -335,9 +335,9 @@ mod tests {
 
     #[test]
     fn the_program_must_be_absolute_and_unquoted() {
-        assert!(absolute_program(Path::new(r"etd-host.exe")).is_err());
-        assert!(absolute_program(Path::new(r#"C:\a"b\etd-host.exe"#)).is_err());
-        assert!(absolute_program(Path::new(r"C:\Program Files\x\etd-host.exe")).is_ok());
+        assert!(absolute_program(Path::new(r"edpp-host.exe")).is_err());
+        assert!(absolute_program(Path::new(r#"C:\a"b\edpp-host.exe"#)).is_err());
+        assert!(absolute_program(Path::new(r"C:\Program Files\x\edpp-host.exe")).is_ok());
     }
 
     #[test]
