@@ -1,0 +1,48 @@
+name: Tray hover wake-ups
+
+# Hovers a real tray icon with real input on a disposable Windows runner and
+# checks that the process goes quiet once the pointer has left (topic#143).
+# Moving the pointer is not done on developer desktops.
+
+on:
+  push:
+    paths:
+      - 'vendor/tray-icon/**'
+      - 'crates/etd-ui/examples/tray_hover_probe.rs'
+      - '.github/scripts/tray-hover-wakes.ps1'
+      - '.github/workflows/tray-hover-wakes.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  hover:
+    # Server 2022's taskbar honours EnableAutoTray, so the icon is not hidden
+    # in the overflow.
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - run: cargo build --locked -p etd-ui --example tray_hover_probe
+      - name: Hover the tray icon and count wake-ups
+        shell: pwsh
+        run: ./.github/scripts/tray-hover-wakes.ps1 -Probe target/debug/examples/tray_hover_probe.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: tray-hover
+          path: ${{ runner.temp }}/tray-hover
