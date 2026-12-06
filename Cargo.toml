@@ -28,7 +28,7 @@ license = "LGPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 etd-contract = { path = "crates/etd-contract" }
 etd-ipc = { path = "crates/etd-ipc" }
 etd-client = { path = "crates/etd-client" }
@@ -46,7 +46,7 @@ assert_cmd = "2.2.2"
 async-channel = "2.5.0"
 async-trait = "0.1.92"
 backon = { version = "1.6.0", default-features = false }
-base64 = "0.22.1"
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = "1.12.2"
 cargo_metadata = "0.23.1"
 clap = { version = "4.6.10", default-features = false }
@@ -100,11 +100,11 @@ tracing-subscriber = { version = "0.3.23", default-features = false }
 tray-icon = { version = "0.28.0", default-features = false }
 url = "2.5.9"
 uuid = { version = "1.29.3", default-features = false }
-windows = { version = "0.62.2", default-features = false }
+windows = { version = "0.101.0", default-features = false }
 windows-service = "0.8.1"
 zbus = { version = "6.5.0", default-features = false }
 zeroize = "1.9.2"
-zip = { version = "8.6.0", default-features = false }
+zip = { version = "9.9.0", default-features = false }
 
 # EasyTier prototype pin (keep upstream types inside etd-core-easytier).
 easytier-proto = { git = "https://github.com/EasyTier/EasyTier.git", rev = "c97f36b8d40f3bde7a95cc9ec99fe95fe35a6ff0", default-features = false }
