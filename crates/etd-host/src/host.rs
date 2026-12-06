@@ -72,6 +72,12 @@ pub(crate) const RUNTIME_SHUTDOWN: std::time::Duration = serving::RUNTIME_SHUTDO
 pub(crate) fn stop_worst_case() -> std::time::Duration {
     serving::stop_worst_case()
 }
+/// Build version shared by the CLI and doctor.
+pub(crate) const VERSION: &str = match option_env!("ETD_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 const LEDGER: &str = "ledger.sqlite3";
 
 fn layout(mode: HostMode) -> Result<HostLayout> {
@@ -854,7 +860,7 @@ fn logging(layout: &HostLayout) -> Result<tracing_appender::non_blocking::Worker
 }
 
 pub fn doctor() -> Result<()> {
-    println!("Easytier++ host {}", crate::VERSION);
+    println!("Easytier++ host {}", VERSION);
     for mode in [HostMode::User, HostMode::Service] {
         // An elevated doctor gets no user layout: the user folder is never
         // resolved for an elevated token.

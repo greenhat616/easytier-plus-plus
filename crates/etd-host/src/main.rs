@@ -18,15 +18,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 use etd_contract::HostMode;
 use std::process::ExitCode;
 
-const VERSION: &str = match option_env!("ETD_BUILD_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
-
 #[derive(Parser)]
 #[command(
     name = "etd-host",
-    version = VERSION,
+    version = host::VERSION,
     about = "Easytier++ host",
     args_conflicts_with_subcommands = true
 )]
