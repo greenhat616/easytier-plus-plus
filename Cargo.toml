@@ -100,7 +100,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false }
 tray-icon = { version = "0.28.0", default-features = false }
 url = "2.5.9"
 uuid = { version = "1.29.3", default-features = false }
-windows = { version = "0.62.2", default-features = false }
+windows = { version = "0.101.0", default-features = false }
 windows-service = "0.8.1"
 zbus = { version = "6.5.0", default-features = false }
 zeroize = "1.9.2"
