@@ -73,7 +73,7 @@ pub fn nav_view_item(
         selected,
         expanded,
         compact,
-        Some(Box::new(on_click)),
+        Some(Rc::new(on_click)),
         cx,
     )
 }
@@ -94,7 +94,7 @@ pub fn nav_command_item(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let on_click: Option<ClickHandler> = enabled.then(|| Box::new(on_click) as ClickHandler);
+    let on_click: Option<ClickHandler> = enabled.then(|| Rc::new(on_click) as ClickHandler);
     nav_item(
         id.into(),
         Some(icon),
@@ -108,7 +108,7 @@ pub fn nav_command_item(
     )
 }
 
-type ClickHandler = Box<dyn Fn(&mut Window, &mut App)>;
+type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[allow(clippy::too_many_arguments)]
 fn nav_item(
@@ -143,7 +143,8 @@ fn nav_item(
                 .justify_center()
                 .children(icon.map(|i| glyph(i, 16., fg))),
         );
-    if let Some(on_click) = on_click {
+    if let Some(on_click) = &on_click {
+        let on_click = on_click.clone();
         item = item.on_click(move |_, window, cx| on_click(window, cx));
     }
     if compact {
@@ -173,9 +174,87 @@ fn nav_item(
         }
     }
     if !enabled {
-        return item.into_any_element();
+        return A11yDisabled(item).test_support().into_any_element();
     }
+    let item = item.test_support();
     keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element())
+}
+
+/// Marks an element's accessibility node disabled, so assistive technology
+/// does not offer a disabled item as actionable (GPUI has no
+/// `aria_disabled`). It adds no layout node.
+struct A11yDisabled<E>(E);
+
+impl<E: gpui_kit::InteractiveElement> gpui_kit::InteractiveElement for A11yDisabled<E> {
+    fn interactivity(&mut self) -> &mut gpui_kit::Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl<E: gpui_kit::Element> gpui_kit::Element for A11yDisabled<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.0.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui_kit::GlobalElementId>,
+        inspector: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui_kit::GlobalElementId>,
+        inspector: Option<&gpui_kit::InspectorElementId>,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.0.prepaint(id, inspector, bounds, layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui_kit::GlobalElementId>,
+        inspector: Option<&gpui_kit::InspectorElementId>,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0
+            .paint(id, inspector, bounds, layout, prepaint, window, cx)
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.0.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui_kit::accesskit::Node) {
+        self.0.write_a11y_info(node);
+        node.set_disabled();
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui_kit::A11ySubtreeBuilder,
+    ) {
+        self.0.a11y_synthetic_children(prepaint, builder);
+    }
 }
 
 /// The NavigationViewItem surface shared by [`nav_view_item`] and
@@ -188,12 +267,11 @@ fn nav_item_frame(
     selected: bool,
     enabled: bool,
     cx: &App,
-) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let subtle = theme::subtle_fill_secondary(cx);
     let pressed = theme::subtle_fill_tertiary(cx);
     let item = div()
         .id(id)
-        .test_support()
         .role(Role::TreeItem)
         .aria_label(label)
         .aria_selected(selected)
@@ -245,6 +323,7 @@ pub fn nav_view_item_content(
     let key = id.clone();
     let name = name.into();
     let item = nav_item_frame(id, name.clone(), 0, selected, true, cx)
+        .test_support()
         .tooltip(crate::kit::feedback::fluent_tooltip(name))
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(
@@ -947,6 +1026,66 @@ mod tests {
         assert_eq!(render(true, 3, 1, false), Some(reduced));
         assert_eq!(render(false, 3, 1, false), None);
         assert_eq!(render(true, 3, 1, false), Some(reduced));
+    }
+
+    /// A disabled command item is reported disabled, takes no click and is
+    /// no Tab stop; enabled, it is none of these.
+    #[gpui_kit::test]
+    fn a_disabled_command_item_is_reported_disabled_and_inert(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
+            WindowOptions, div, test::TestWindowExt as _,
+        };
+        use std::{cell::Cell, rc::Rc};
+        struct Pane {
+            enabled: bool,
+            clicks: Rc<Cell<usize>>,
+        }
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div().size_full().child(super::nav_command_item(
+                    "new",
+                    "fluent/add.svg",
+                    "New",
+                    false,
+                    self.enabled,
+                    false,
+                    move |_, _| clicks.set(clicks.get() + 1),
+                    cx,
+                ))
+            }
+        }
+        let clicks = Rc::new(Cell::new(0));
+        let (handle, pane) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            let clicks = clicks.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Pane {
+                    enabled: false,
+                    clicks,
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("new").disabled(), Some(true));
+            w.click("new", cx);
+            w.press("tab", cx);
+            w.render_frame(cx);
+            assert_ne!(w.find("new").focused(), Some(true));
+            pane.update(cx, |pane, cx| {
+                pane.enabled = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_ne!(w.find("new").disabled(), Some(true));
+            w.click("new", cx);
+        })
+        .unwrap();
+        assert_eq!(clicks.get(), 1);
     }
 
     /// `top` composited over the opaque `bottom`, as 0xRRGGBB.
