@@ -131,26 +131,39 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                     ms = format!("{:.2}", f64::from(r.path_latency_us) / 1000.)
                 )
             };
+            let ipv4: gpui_kit::SharedString = if r.ipv4_cidr.is_empty() {
+                "—".into()
+            } else {
+                r.ipv4_cidr.clone().into()
+            };
+            let proxy: gpui_kit::SharedString = if r.proxy_cidrs.is_empty() {
+                "—".into()
+            } else {
+                r.proxy_cidrs.join(t!("host.list_separator")).into()
+            };
+            let next_hop: gpui_kit::SharedString = format!("#{}", r.next_hop_peer_id).into();
+            let cost: gpui_kit::SharedString = r.cost.to_string().into();
+            let latency: gpui_kit::SharedString = latency.into();
+            let dest: gpui_kit::SharedString = destination.into();
             (
                 format!("route-row-{}", r.peer_id).into(),
                 Row {
                     cells: vec![
-                        destination.into(),
-                        if r.ipv4_cidr.is_empty() {
-                            "—".into()
-                        } else {
-                            r.ipv4_cidr.clone().into()
-                        },
-                        if r.proxy_cidrs.is_empty() {
-                            "—".into()
-                        } else {
-                            r.proxy_cidrs.join(t!("host.list_separator")).into()
-                        },
-                        format!("#{}", r.next_hop_peer_id).into(),
-                        r.cost.to_string().into(),
-                        latency.into(),
+                        dest.clone(),
+                        ipv4.clone(),
+                        proxy.clone(),
+                        next_hop.clone(),
+                        cost.clone(),
+                        latency.clone(),
                     ],
-                    details: Vec::new(),
+                    details: vec![
+                        (t!("UI3-detail.data.destination").into(), dest),
+                        (t!("UI3-detail.data.ipv4").into(), ipv4),
+                        (t!("UI3-detail.data.proxy").into(), proxy),
+                        (t!("UI3-detail.data.next_hop").into(), next_hop),
+                        (t!("UI3-detail.data.cost").into(), cost),
+                        (t!("UI3-detail.data.path_latency").into(), latency),
+                    ],
                 },
             )
         })

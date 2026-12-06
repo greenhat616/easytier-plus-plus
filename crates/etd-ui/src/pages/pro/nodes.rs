@@ -302,16 +302,16 @@ impl NodeTable {
                 if matches!(c, Name | Ipv4 | Ipv6 | Latency | Traffic) {
                     for ((_, row), style) in rows.iter().zip(&styles) {
                         let measured = table::padded_text_width(&row.cells[ix], window);
-                        // The first column also contains the expander, its gap,
-                        // and the own-node tag pill when present. Bound long
-                        // hostnames so they cannot displace the address columns.
+                        // The first column also carries the own-node tag pill
+                        // when present. Bound long hostnames so they cannot
+                        // displace the address columns.
                         let needed = if *c == Name {
                             let tag_extra = style
                                 .tag
                                 .as_ref()
                                 .map(|tag| table::padded_text_width(tag, window) + px(6.))
                                 .unwrap_or(px(0.));
-                            (measured + px(20.) + tag_extra).min(px(300.))
+                            (measured + tag_extra).min(px(300.))
                         } else {
                             measured
                         };

@@ -324,8 +324,9 @@ pub(super) fn capture(
                 app.run_until_parked();
             }
         }
-        // An expanded node, the host log page and the new-network editor,
-        // each beside the pane.
+        // A selected node with its details pane, a selected route with its
+        // details pane, the host log page and the new-network editor, each
+        // beside the pane.
         app.update_window(main, |_, w, cx| {
             w.click("tab-nodes", cx);
             w.render_frame(cx);
@@ -353,6 +354,18 @@ pub(super) fn capture(
             app.capture_screenshot(main)
                 .unwrap()
                 .save(output.join(format!("pro-detail-nodes-scroll-{theme}.png")))
+                .unwrap();
+            app.update_window(main, |_, w, cx| {
+                w.click("tab-routes", cx);
+                w.render_frame(cx);
+                w.click("route-row-7720011", cx);
+                w.render_frame(cx);
+                assert!(w.find("route-row-7720011-details").visible());
+            })
+            .unwrap();
+            app.capture_screenshot(main)
+                .unwrap()
+                .save(output.join(format!("pro-detail-routes-selected-{theme}.png")))
                 .unwrap();
             app.update_window(main, |_, w, cx| {
                 w.click("tab-overview", cx);

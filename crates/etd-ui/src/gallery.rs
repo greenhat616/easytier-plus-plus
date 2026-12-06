@@ -1947,16 +1947,16 @@ mod tests {
             window.press("enter", cx);
             window.render_frame(cx);
             // atlas, cedar, juniper after the hostname sort; table starts with
-            // no selection, so Down selects atlas (0) then cedar (2).
+            // no selection, so Down selects atlas (0) then cedar (2), filling
+            // the separate details pane, and Escape clears it.
             tab_to(window, "node-table", cx);
             window.press("down", cx);
             window.press("down", cx);
-            window.press("enter", cx);
             window.render_frame(cx);
-            assert_eq!(window.find(("node-table", 2usize)).expanded(), Some(true));
-            window.press("enter", cx);
+            assert!(window.find("node-table-2-details").visible());
+            window.press("escape", cx);
             window.render_frame(cx);
-            assert_eq!(window.find(("node-table", 2usize)).expanded(), Some(false));
+            assert!(window.try_find("node-table-2-details").is_none());
             open(window, cx, "kit-search");
             tab_to(window, "nodes-search", cx);
             window.input("192.0.2.11", cx);
@@ -2983,7 +2983,7 @@ mod tests {
                         window.render_frame(cx);
                         window.click(("node-table", 0usize), cx);
                         window.render_frame(cx);
-                        assert_eq!(window.find(("node-table", 0usize)).expanded(), Some(true));
+                        assert!(window.find("node-table-0-details").visible());
                     }
                 })
                 .unwrap();
