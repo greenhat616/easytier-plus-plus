@@ -20,7 +20,7 @@
     <img src="https://img.shields.io/badge/license-LGPL--3.0--or--later-blue" alt="License: LGPL-3.0-or-later" />
   </a>
   <a href="rust-toolchain.toml">
-    <img src="https://img.shields.io/badge/rust-1.100.0-orange?logo=rust" alt="Rust 1.100.0" />
+    <img src="https://img.shields.io/badge/rust-1.100.1-orange?logo=rust" alt="Rust 1.100.1" />
   </a>
   <img src="https://img.shields.io/badge/status-pre--release-red" alt="Status: pre-release" />
 </p>
@@ -179,7 +179,7 @@ copy of WinUI Gallery's interface.
 
 Prerequisites:
 
-- [rustup](https://rustup.rs). `rust-toolchain.toml` pins Rust 1.100.0 with rustfmt
+- [rustup](https://rustup.rs). `rust-toolchain.toml` pins Rust 1.100.1 with rustfmt
   and Clippy.
 - `protoc` 36.2 on `PATH`.
 - A platform C/C++ toolchain: MSVC and the Windows SDK on Windows, Xcode Command Line
