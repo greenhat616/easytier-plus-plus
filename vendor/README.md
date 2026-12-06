@@ -60,7 +60,9 @@ a tray-only process; with the fix it drops to 0 MB and about 3.
 - `src/events.rs`: `WM_DESTROY` revokes the drop target while the window still exists.
 - `src/window.rs`: `WindowsWindow::drop` no longer revokes it.
 
-Upstream: not yet reported (PR draft in topic#143).
+Upstream: fixed in 0.1.20 by longbridge/gpui-fast#198 (commit `792db9c`), which also
+skips the other teardown calls on the destroyed handle; this is only its
+`RevokeDragDrop` part.
 
 ### `tray-icon`: stop the leave timer once the pointer has left (Windows)
 
