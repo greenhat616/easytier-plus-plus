@@ -431,7 +431,7 @@ impl CleanupReport {
                 }
                 CauseClass::Error if cause.reason.as_deref() == Some("host_running") => sentences
                     .push(
-                    "An Easytier++ background host is still running. Stop it before cleaning up."
+                    "An Easytier++ background service is still running. Stop it before cleaning up."
                         .into(),
                 ),
                 CauseClass::Error => sentences.push(format!(
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(report.causes[0].reason.as_deref(), Some("host_running"));
         assert_eq!(
             report.headline().as_deref(),
-            Some("An Easytier++ background host is still running. Stop it before cleaning up.")
+            Some("An Easytier++ background service is still running. Stop it before cleaning up.")
         );
         assert!(parse(result.as_bytes(), NONCE, 0, true).is_none());
     }
