@@ -18,24 +18,33 @@ use crate::{
 use etd_contract::{QueryKind, capability, v1::Node};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, px,
 };
 use std::collections::BTreeSet;
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+    render_with_scroll(view, None, cx)
+}
+
+#[inline(never)]
+pub(crate) fn render_with_scroll(
+    view: &MainView,
+    reveal_scroll: Option<ScrollHandle>,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap_3()
-        .child(panel(view.controller.model.read(cx), cx))
+        .child(panel(view.controller.model.read(cx), reveal_scroll, cx))
         .child(super::sessions::connections(&view.controller, cx))
         .into_any_element()
 }
 
 #[inline(never)]
-pub(crate) fn panel(model: &UiModel, cx: &App) -> AnyElement {
+pub(crate) fn panel(model: &UiModel, reveal_scroll: Option<ScrollHandle>, cx: &App) -> AnyElement {
     let page = div()
         .id("page-nodes")
         .test_support()
@@ -102,7 +111,7 @@ pub(crate) fn panel(model: &UiModel, cx: &App) -> AnyElement {
         .and_then(|w| w.nodes.as_deref())
     {
         Some(nodes) => page
-            .child(members::full_rows(entry.id.as_str(), nodes))
+            .child(members::full_rows(entry.id.as_str(), nodes, reveal_scroll))
             .into_any_element(),
         None => page
             .child(loading_state(
@@ -251,6 +260,7 @@ impl NodeTable {
         &self,
         snapshots: &[members::MemberRow],
         movement: Move,
+        reveal_scroll: Option<ScrollHandle>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -339,6 +349,7 @@ impl NodeTable {
                 rows: styles,
                 movement,
             },
+            reveal_scroll,
         };
         self.layout(table.into_any_element(), snapshots.is_empty(), cx)
     }

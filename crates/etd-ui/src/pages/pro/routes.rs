@@ -15,11 +15,20 @@ use crate::{
 use etd_contract::QueryKind;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+    render_with_scroll(view, None, cx)
+}
+
+#[inline(never)]
+pub(crate) fn render_with_scroll(
+    view: &MainView,
+    reveal_scroll: Option<ScrollHandle>,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let model = view.controller.model.read(cx);
     let store = &model.store;
     let Some(entry) = selected_entry(model) else {
@@ -186,6 +195,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             rows: styles,
             movement: Move::reposition(0),
         },
+        reveal_scroll,
     })
     .into_any_element()
 }

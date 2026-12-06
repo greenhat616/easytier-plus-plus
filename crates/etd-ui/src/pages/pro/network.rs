@@ -138,9 +138,9 @@ fn detail_frame(
                 else {
                     return div().into_any_element();
                 };
-                let content = render_tab_body(view, tab, window, cx);
                 let id = SharedString::from(format!("detail-scroll-{page}"));
                 let handle = scroll_handle(id.clone(), window, cx);
+                let content = render_tab_body(view, tab, &handle, window, cx);
                 scroll_viewer_area(
                     id,
                     ScrollSize::Full,
@@ -158,6 +158,7 @@ fn detail_frame(
 fn render_tab_body(
     view: &MainView,
     active: DetailTab,
+    scroll: &gpui_kit::ScrollHandle,
     window: &mut Window,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
@@ -175,8 +176,8 @@ fn render_tab_body(
     }
     match active {
         DetailTab::Overview => super::overview::render(view, cx),
-        DetailTab::Nodes => super::nodes::render(view, cx),
-        DetailTab::Routes => super::routes::render(view, cx),
+        DetailTab::Nodes => super::nodes::render_with_scroll(view, Some(scroll.clone()), cx),
+        DetailTab::Routes => super::routes::render_with_scroll(view, Some(scroll.clone()), cx),
         DetailTab::Traffic => super::traffic::render(view, cx),
         DetailTab::Logs => div()
             .id("page-network-logs")

@@ -396,6 +396,7 @@ fn table(
             rows: styles,
             movement: Move::make_room(),
         },
+        reveal_scroll: None,
     })
     .into_any_element()
 }
