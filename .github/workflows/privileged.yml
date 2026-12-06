@@ -183,6 +183,7 @@ jobs:
           # Non-commercial open source use of the WiX 7 binaries (msg#1468).
           wix eula accept wix7
           wix extension add -g WixToolset.Util.wixext/7.0.1
+          wix extension add -g WixToolset.UI.wixext/7.0.1
           # The fixture build carries the marker: dist must refuse it unless allowed.
           $PSNativeCommandUseErrorActionPreference = $false
           $refused = cargo xtask dist --dry-run --bin-dir target/debug --cores target/debug/cores/2.7.1 --out (Join-Path $env:RUNNER_TEMP 'msi-refused') 2>&1 | Out-String

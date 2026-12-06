@@ -23,6 +23,15 @@ const ICON: &str = "packaging/assets/icons/app.ico";
 pub(crate) const WIX_VERSION: &str = "7.0.1";
 const WIX_EULA: &str = "wix7";
 const UTIL_EXTENSION: &str = "WixToolset.Util.wixext";
+/// The wizard's dialogs and their translations.
+const UI_EXTENSION: &str = "WixToolset.UI.wixext";
+/// The package's base culture first, then each culture embedded as a
+/// language transform, with its decimal language ID.
+const CULTURES: [(&str, u16); 2] = [("en-US", 1033), ("zh-CN", 2052)];
+/// The installer text of each culture, `<dir>/<culture>.wxl`.
+const LOCALIZATION_DIR: &str = "packaging/windows";
+/// Embeds a culture's MSI into the base one as a language transform.
+const EMBED_SCRIPT: &str = "packaging/windows/embed-language.ps1";
 
 /// MSI ProductVersion: <major>.<minor>.<build> with major and minor below
 /// 256 and build below 65536. Windows Installer ignores a fourth field when
@@ -140,7 +149,8 @@ fn check_wix() -> Result<()> {
     let output = wix(&["--version"]).output().with_context(|| {
         format!(
             "cannot run wix; install it with `dotnet tool install --global wix --version {WIX_VERSION}`, \
-             `wix extension add -g {UTIL_EXTENSION}/{WIX_VERSION}`"
+             `wix extension add -g {UTIL_EXTENSION}/{WIX_VERSION}` and \
+             `wix extension add -g {UI_EXTENSION}/{WIX_VERSION}`"
         )
     })?;
     let version = String::from_utf8_lossy(&output.stdout);
@@ -187,23 +197,85 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
         payload.version
     ));
     let source = source.to_str().context("output path is not UTF-8")?;
-    let target = msi.to_str().context("output path is not UTF-8")?;
-    let status = wix(&[
-        "build",
-        "-acceptEula",
-        WIX_EULA,
-        "-arch",
-        wix_arch,
-        "-ext",
-        UTIL_EXTENSION,
-        "-o",
-        target,
-        source,
-    ])
-    .status()
-    .context("cannot run wix build")?;
-    ensure!(status.success(), "wix build failed ({status})");
+    let localizations = CULTURES
+        .iter()
+        .map(|(culture, _)| {
+            let path =
+                std::path::absolute(root.join(LOCALIZATION_DIR).join(format!("{culture}.wxl")))?;
+            Ok(path
+                .to_str()
+                .context("localization path is not UTF-8")?
+                .to_owned())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let staging = payload.out.join("cultures");
+    fs::create_dir_all(&staging)?;
+    let mut built = Vec::new();
+    for (culture, language) in CULTURES {
+        let target = staging.join(format!("{culture}.msi"));
+        let target_text = target.to_str().context("output path is not UTF-8")?;
+        let mut args = vec![
+            "build",
+            "-acceptEula",
+            WIX_EULA,
+            "-arch",
+            wix_arch,
+            "-ext",
+            UTIL_EXTENSION,
+            "-ext",
+            UI_EXTENSION,
+            "-culture",
+            culture,
+        ];
+        for localization in &localizations {
+            args.extend(["-loc", localization.as_str()]);
+        }
+        args.extend(["-o", target_text, source]);
+        let status = wix(&args).status().context("cannot run wix build")?;
+        ensure!(
+            status.success(),
+            "wix build -culture {culture} failed ({status})"
+        );
+        built.push((target, language));
+    }
+    let ((base, _), localized) = built.split_first().context("no base culture")?;
+    fs::copy(base, &msi)?;
+    for (culture_msi, language) in localized {
+        embed_language(root, &msi, culture_msi, *language)?;
+    }
+    fs::remove_dir_all(&staging)?;
     Ok(Some(msi))
+}
+
+/// Runs `EMBED_SCRIPT` with Windows PowerShell, which every Windows has.
+fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> Result<()> {
+    let script = std::path::absolute(root.join(EMBED_SCRIPT))?;
+    let mut command = Command::new("powershell.exe");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script)
+        .arg("-Base")
+        .arg(msi)
+        .arg("-Localized")
+        .arg(localized)
+        .arg("-Language")
+        .arg(language.to_string())
+        .arg("-Out")
+        .arg(msi);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    let status = command.status().context("cannot run powershell.exe")?;
+    ensure!(
+        status.success(),
+        "{EMBED_SCRIPT} failed for language {language} ({status})"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -316,6 +388,108 @@ mod tests {
         assert_eq!(text.matches(r#"DllEntry="WixQuietExec""#).count(), 4);
         assert_eq!(text.matches(r#"Impersonate="no""#).count(), 4);
         assert!(text.contains(r#"Scope="perMachine""#));
+    }
+
+    /// The wizard has no folder page and no way to move the install folder,
+    /// and launches the app only as an unelevated client (topic#142).
+    #[test]
+    fn the_wizard_keeps_the_folder_fixed_and_launches_unelevated() {
+        let text = template();
+        for dialog in [
+            "InstallDirDlg",
+            "BrowseDlg",
+            "LicenseAgreementDlg",
+            "WelcomeEulaDlg",
+            "WIXUI_INSTALLDIR",
+        ] {
+            assert!(!text.contains(&format!("\"{dialog}\"")), "{dialog}");
+            assert!(!text.contains(&format!("[{dialog}]")), "{dialog}");
+        }
+        assert!(text.contains(r#"<UIRef Id="WixUI_Common" />"#));
+        assert!(text.contains(
+            r#"<SetDirectory Id="INSTALLFOLDER" Action="SetInstallFolder" Sequence="both"
+                  Value="[ProgramFiles64Folder]EasyTier Desktop\" />"#
+        ));
+        assert_eq!(text.matches("<SetDirectory ").count(), 1);
+        assert!(!text.contains("Secure=\"yes\""));
+        // The checkbox exists only for an unelevated client, and Finish
+        // launches only then, only on a first install or upgrade.
+        assert!(text.contains(
+            r#"Sequence="ui" Before="CostInitialize" Condition="NOT MsiRunningElevated""#
+        ));
+        assert!(text.contains(
+            r#"Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT AND NOT Installed AND NOT MsiRunningElevated""#
+        ));
+        assert!(text.contains(
+            r#"DllEntry="WixShellExec" Execute="immediate" Impersonate="yes" Return="ignore""#
+        ));
+        assert!(text.contains(r#"<Property Id="WixShellExecTarget" Value="[#EtdUi]" />"#));
+        assert_eq!(text.matches(r#"Event="DoAction""#).count(), 1);
+    }
+
+    fn strings(culture: &str) -> Vec<(String, String)> {
+        let path = format!(
+            "{}/../{LOCALIZATION_DIR}/{culture}.wxl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&format!(r#"Culture="{culture}""#)), "{path}");
+        text.split("<String Id=\"")
+            .skip(1)
+            .map(|entry| {
+                let (id, rest) = entry.split_once('"').unwrap();
+                let value = rest.split_once("Value=\"").unwrap().1;
+                (id.to_owned(), value.split_once('"').unwrap().0.to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_culture_defines_the_templates_strings_in_product_terms() {
+        let text = template();
+        let used: BTreeSet<&str> = text
+            .split("!(loc.")
+            .skip(1)
+            .map(|rest| rest.split_once(')').unwrap().0)
+            .collect();
+        // "background service", never the internal names; the one command
+        // an administrator types is quoted literally.
+        let forbidden = [
+            (
+                "en-US",
+                &["host", "hosts", "system service", "core", "adapter"][..],
+            ),
+            ("zh-CN", &["宿主", "系统服务", "适配器", "host"][..]),
+        ];
+        for (culture, language) in CULTURES {
+            let strings = strings(culture);
+            let ids: BTreeSet<&str> = strings.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(ids, used, "{culture}.wxl ids differ from the template's");
+            let lang = strings
+                .iter()
+                .find(|(id, _)| id == "ProductLanguage")
+                .unwrap();
+            assert_eq!(lang.1, language.to_string());
+            let terms = forbidden.iter().find(|(c, _)| *c == culture).unwrap().1;
+            for (id, value) in &strings {
+                let visible = value.replace("etd-host uninstall", "").to_lowercase();
+                let words = format!(
+                    " {} ",
+                    visible
+                        .split(|c: char| !c.is_alphanumeric())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                for term in terms {
+                    let found = if term.is_ascii() {
+                        words.contains(&format!(" {term} "))
+                    } else {
+                        visible.contains(term)
+                    };
+                    assert!(!found, "{culture} {id}: {term:?} in {value:?}");
+                }
+            }
+        }
     }
 
     #[test]

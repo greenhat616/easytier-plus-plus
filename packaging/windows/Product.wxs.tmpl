@@ -27,15 +27,22 @@
 
   A first install over an existing service (installed with the CLI, or by a
   product whose registration is gone) is refused before any change.
+
+  The wizard (topic#142) is WiX's standard set without a licence or folder
+  page: welcome, ready, progress, finish; repair and remove through the
+  maintenance pages. User-facing text comes from en-US.wxl and zh-CN.wxl
+  beside this file; dist builds both cultures and embeds the zh-CN one as a
+  language transform (embed-language.ps1).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Easytier++" Manufacturer="EasyTier Desktop" Version="@VERSION@"
-           UpgradeCode="89AB7D73-819C-4BB3-BA52-DCB90C01C4ED" Scope="perMachine" Language="1033">
+           UpgradeCode="89AB7D73-819C-4BB3-BA52-DCB90C01C4ED" Scope="perMachine"
+           Language="!(loc.ProductLanguage)">
     <!-- Same-version rebuilds upgrade too, instead of installing a second
          product over the same service (ICE61 flags this by design; wix
          build does not run ICE validation). -->
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="A newer version of Easytier++ is already installed." />
+                  DowngradeErrorMessage="!(loc.NewerInstalled)" />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -53,9 +60,9 @@
          Conditions only: a command line can set these properties, so the
          uninstall command is never built from their values. AppSearch runs
          before INSTALLFOLDER is resolved, so the payload search looks in the
-         default folder: a product installed to a custom INSTALLFOLDER
-         uninstalls through the service's own image, which is equally
-         correct. -->
+         default folder, which is the only one this package installs to
+         (SetInstallFolder below). A product an older package installed to
+         a custom INSTALLFOLDER uninstalls with that package's own tables. -->
     <Property Id="ETD_PAYLOAD_HOST">
       <DirectorySearch Id="PayloadHostDir" Path="[ProgramFiles64Folder]EasyTier Desktop" Depth="0">
         <FileSearch Name="etd-host.exe" />
@@ -67,7 +74,7 @@
       </DirectorySearch>
     </Property>
     <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETD_SERVICE_PRESENT"
-            Message="Easytier++'s service is already installed on this computer. Uninstall it first (etd-host uninstall), or install a package that upgrades the installed product. If you just uninstalled it, restart Windows first." />
+            Message="!(loc.ServiceAlreadyInstalled)" />
 
     <!-- ETD_ALLOW_USER (optional, set by an administrator on the command
          line): one more account SID allowed to administer the service,
@@ -78,7 +85,19 @@
          cannot pass it). -->
     <Property Id="ETD_QUOTE" Value="&quot;" />
     <Launch Condition="NOT ETD_ALLOW_USER OR NOT (ETD_ALLOW_USER &gt;&lt; ETD_QUOTE OR ETD_ALLOW_USER &gt;&lt; &quot; &quot;)"
-            Message="ETD_ALLOW_USER must be one account SID (S-1-5-21-...) without quotes or spaces." />
+            Message="!(loc.AllowUserInvalid)" />
+
+    <!-- The install folder is fixed. The elevated custom actions run the
+         etd-host.exe in it, so a folder a standard user can write (one passed
+         as INSTALLFOLDER=... on the command line, or set by a transform's
+         Directory or Property rows) would hand them LocalSystem. This
+         action sets it again, in both sequences, before costing resolves
+         the directories, whatever value it had; the wizard has no folder
+         page. A transform can also delete this row: transforms are chosen
+         by whoever runs the elevated install, who could equally edit the
+         custom actions themselves. -->
+    <SetDirectory Id="INSTALLFOLDER" Action="SetInstallFolder" Sequence="both"
+                  Value="[ProgramFiles64Folder]EasyTier Desktop\" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="EasyTier Desktop">
@@ -178,5 +197,54 @@
       <Custom Action="UninstallHostService" Before="RemoveFiles"
               Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (ETD_PAYLOAD_HOST OR ETD_PROTECTED_HOST)" />
     </InstallExecuteSequence>
+
+    <!-- Launch after a full-UI install. Dialog actions run in the msiexec
+         client, as whoever started it: from Explorer that is the signed-in
+         user, unelevated (only the execute sequence elevates). From an
+         elevated prompt the client is elevated (MsiRunningElevated), and
+         nothing would drop the app's rights, so there is no checkbox and no
+         launch. Silent and basic installs show no dialog, so never launch. -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <SetProperty Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Action="SetLaunchCheckboxText"
+                 Sequence="ui" Before="CostInitialize" Condition="NOT MsiRunningElevated"
+                 Value="!(loc.LaunchApp)" />
+    <Property Id="WixShellExecTarget" Value="[#EtdUi]" />
+    <CustomAction Id="LaunchApplication" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixShellExec" Execute="immediate" Impersonate="yes" Return="ignore" />
+
+    <!-- WixUI_Minimal's dialogs with WelcomeDlg instead of WelcomeEulaDlg:
+         no licence page and no folder page. -->
+    <UI Id="EtdWizard">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="!(loc.UIFont)" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="!(loc.UIFont)" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="!(loc.UIFont)" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication" Order="1"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT AND NOT Installed AND NOT MsiRunningElevated" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="1"
+               Condition="NOT Installed OR PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2"
+               Condition="Installed AND NOT PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
   </Package>
 </Wix>
