@@ -1,6 +1,7 @@
 //! Main-thread UI controller coordinating `AppBridge`, `WindowTray`, `TrayDriver`,
 //! `ExitGate`, window generation tracking, and service installation.
 
+mod gpu;
 mod launch;
 mod notify;
 mod pro;
@@ -101,6 +102,8 @@ pub struct UiController {
     watched_members: Rc<RefCell<Option<InstanceId>>>,
     pro_watches: Rc<RefCell<pro::ProWatches>>,
     shown_menu: Rc<RefCell<Option<etd_app::TrayMenu>>>,
+    /// The GPU was released while no window is open (`gpu.rs`).
+    gpu_released: Rc<Cell<bool>>,
     exit_gate: ExitGate,
     exit_hook: ExitHook,
 }
@@ -208,6 +211,7 @@ impl UiController {
             watched_members: Default::default(),
             pro_watches: Default::default(),
             shown_menu: Default::default(),
+            gpu_released: Default::default(),
             exit_gate: ExitGate::new(ExitDeadlines::default()),
             exit_hook,
         };
@@ -240,6 +244,15 @@ impl UiController {
             })
             .detach();
         }
+
+        // With no window left the tray alone needs no GPU. Check after the
+        // closed window has been dropped.
+        let idle_ctrl = controller.clone();
+        cx.on_window_closed(move |cx, _| {
+            let ctrl = idle_ctrl.clone();
+            cx.defer(move |cx| ctrl.release_gpu_when_idle(cx));
+        })
+        .detach();
 
         // Logoff, shutdown or a platform quit end the GPUI event loop without
         // our exit command: run the gate from GPUI's quit hook then.
@@ -309,6 +322,7 @@ impl UiController {
             watched_members: Default::default(),
             pro_watches: Default::default(),
             shown_menu: Default::default(),
+            gpu_released: Default::default(),
             exit_gate: ExitGate::new(ExitDeadlines::default()),
             exit_hook,
         }
@@ -599,6 +613,14 @@ impl UiController {
             *self.active_window.borrow_mut() = None;
         }
 
+        if let Err(error) = self.ensure_windowed(cx) {
+            // No window opened: back to the tray, so the next click tries again.
+            let _ = self
+                .window_tray
+                .borrow_mut()
+                .handle(WindowInput::WindowGone { generation });
+            return Err(error);
+        }
         let ctrl = self.clone();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
