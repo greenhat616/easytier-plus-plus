@@ -456,10 +456,14 @@ pub fn navigation_pane(
 ) -> AnyElement {
     let handle = scroll_handle(id, window, cx);
     let viewport = handle.bounds().size.height;
-    let scrolled = handle.offset().y;
-    let y = |slot: PaneSlot| match slot {
-        PaneSlot::Body(top) => top + f32::from(scrolled),
-        PaneSlot::Footer(top) => f32::from(viewport) + top,
+    let scrolled = f32::from(handle.offset().y);
+    // A row's key stays put while the items scroll, so scrolling never
+    // restarts a slide; its shift places it in the pane. Footer keys sit far
+    // below any body row so the two never collide.
+    const FOOTER: f32 = -1.0e6;
+    let place = |slot: PaneSlot| match slot {
+        PaneSlot::Body(top) => (top, scrolled),
+        PaneSlot::Footer(top) => (FOOTER + top, f32::from(viewport) - FOOTER),
     };
     div()
         .id((ElementId::from(id), "pane"))
@@ -478,7 +482,22 @@ pub fn navigation_pane(
         ))
         .child(div().flex_shrink_0().child(parts.footer))
         .children(parts.selection.map(|selection| {
-            nav_selection_indicator_at(selection.id, y(selection.from), y(selection.to), cx)
+            // Settled on a body row, the pill stays inside the items'
+            // viewport, as an item's own indicator is clipped by
+            // MenuItemsScrollViewer; only the slide crosses into the footer.
+            let clip = match selection.to {
+                PaneSlot::Body(_) if viewport > px(0.) => Some((0., f32::from(viewport))),
+                _ => None,
+            };
+            let ((from, from_shift), (to, to_shift)) = (place(selection.from), place(selection.to));
+            NavIndicator {
+                id: selection.id,
+                from,
+                to,
+                shift: (from_shift, to_shift),
+                clip,
+                color: theme::accent_fill(ControlState::Rest, cx),
+            }
         }))
         .into_any_element()
 }
@@ -517,6 +536,8 @@ pub fn nav_selection_indicator_at(id: &'static str, from: f32, to: f32, cx: &App
         id,
         from,
         to,
+        shift: (0., 0.),
+        clip: None,
         color: theme::accent_fill(ControlState::Rest, cx),
     }
     .into_any_element()
@@ -525,8 +546,13 @@ pub fn nav_selection_indicator_at(id: &'static str, from: f32, to: f32, cx: &App
 #[derive(IntoElement)]
 struct NavIndicator {
     id: &'static str,
+    /// The rows' keys: where they start, before `shift`.
     from: f32,
     to: f32,
+    /// Added to `from` and `to` to place them, in px down the parent.
+    shift: (f32, f32),
+    /// The span, in the parent's px, a settled pill is cut to.
+    clip: Option<(f32, f32)>,
     color: Hsla,
 }
 
@@ -538,8 +564,19 @@ impl gpui_kit::RenderOnce for NavIndicator {
             id,
             from,
             to,
+            shift,
+            clip,
             color,
         } = self;
+        let asked_from = from;
+        let settled = move |top: f32, height: f32| match clip {
+            Some((low, high)) => {
+                let bottom = (top + height).min(high);
+                let top = top.max(low);
+                (top, (bottom - top).max(0.))
+            }
+            None => (top, height),
+        };
         // The pane can remount with the shell still reporting the previous
         // selection. Only start a transition observed by this mounted marker.
         let slide = window.use_keyed_state((ElementId::from(id), "selection"), cx, |_, _| (to, to));
@@ -551,8 +588,10 @@ impl gpui_kit::RenderOnce for NavIndicator {
             }
             *slide
         });
+        // The kept start is the asked one or, settled, the target itself.
+        let from_shift = if from == asked_from { shift.0 } else { shift.1 };
         // The pill sits 10 px into the item, below its 2 px top margin.
-        let (from_y, to_y) = (from + 12., to + 12.);
+        let (from_y, to_y) = (from + from_shift + 12., to + shift.1 + 12.);
         let pill = |top: f32, height: f32| {
             div()
                 .id(id)
@@ -566,7 +605,8 @@ impl gpui_kit::RenderOnce for NavIndicator {
                 .bg(color)
         };
         if from == to {
-            return pill(to_y, SIZE).into_any_element();
+            let (top, height) = settled(to_y, SIZE);
+            return pill(top, height).into_any_element();
         }
         let distance = (to_y - from_y).abs();
         let down = from_y < to_y;
@@ -575,7 +615,9 @@ impl gpui_kit::RenderOnce for NavIndicator {
                 SharedString::from(format!("{id}-{from}-{to}")),
                 Animation::new(std::time::Duration::from_millis(600)),
                 move |el, t| {
-                    let (top, height) = if t < 1. / 3. {
+                    let (top, height) = if t >= 1. {
+                        settled(to_y, SIZE)
+                    } else if t < 1. / 3. {
                         let grow = cubic_bezier(0.9, 0.1, 1., 0.2)(t * 3.) * distance;
                         if down {
                             (from_y, SIZE + grow)

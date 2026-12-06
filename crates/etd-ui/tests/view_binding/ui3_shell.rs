@@ -284,6 +284,75 @@ fn the_indicator_slides_between_a_network_and_settings(cx: &mut TestAppContext) 
     }
 }
 
+/// A selected network scrolled below the pane's viewport keeps its pill
+/// inside the viewport, off the footer, as MenuItemsScrollViewer clips an
+/// item's indicator.
+#[gpui_kit::test]
+fn a_selection_scrolled_out_of_view_keeps_its_pill_off_the_footer(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point};
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES]);
+    for ix in 0..30 {
+        let entry = make_entry(
+            &format!("n{ix:02}"),
+            &format!("Net {ix:02}"),
+            InstanceState::Stopped,
+            ManagementAccess::Available,
+            false,
+        );
+        store.instances.insert(entry.id.clone(), entry);
+    }
+    harness.push_store(store, cx);
+    let last = "btn-select-instance-n29";
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.within("pro-nav-pane").scroll(
+            "pro-nav",
+            ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            cx,
+        );
+        w.render_frame(cx);
+        w.click(last, cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(700));
+    cx.run_until_parked();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        let pill = w.find("pro-nav-indicator").bounds();
+        let row = w.find(last).bounds();
+        assert_eq!(pill.top(), row.top() + px(10.));
+        assert_eq!(pill.size.height, px(16.));
+        w.within("pro-nav-pane").scroll(
+            "pro-nav",
+            ScrollDelta::Pixels(point(px(0.), px(4000.))),
+            cx,
+        );
+        w.render_frame(cx);
+        // Scrolling does not replay the slide: the settled pill is cut away.
+        assert_eq!(w.find("pro-nav-indicator").bounds().size.height, px(0.));
+    })
+    .unwrap();
+    // Even long after, the pill stays out of the footer.
+    cx.executor().advance_clock(Duration::from_millis(700));
+    cx.run_until_parked();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        let viewport = w.within("pro-nav-pane").find("pro-nav").bounds();
+        assert!(w.find(last).bounds().top() >= viewport.bottom());
+        // Nothing of the pill shows outside the items' viewport.
+        let pill = w.find("pro-nav-indicator").bounds();
+        assert!(
+            pill.size.height == px(0.) || pill.bottom() <= viewport.bottom(),
+            "{pill:?} {viewport:?}"
+        );
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
