@@ -22,7 +22,8 @@
     {
       "description": "Treat the two EasyTier source pins as one reviewed kernel protocol change.",
       "matchManagers": ["cargo"],
-      "matchPackageNames": ["easytier-core", "easytier-proto"],
+      "matchDepNames": ["easytier-core", "easytier-proto"],
+      "matchDatasources": ["git-refs"],
       "groupName": "EasyTier source pins",
       "dependencyDashboardApproval": true
     },
