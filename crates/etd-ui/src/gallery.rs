@@ -2449,6 +2449,18 @@ mod tests {
             assert_eq!(stack.size.height, px(40.));
             // ScrollViewer: the area is 200 tall and its content overflows.
             assert_eq!(window.find("layout-scroll").bounds().size.height, px(200.));
+            window.scroll(
+                "gallery-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-240.))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.find("layout-scroll-bar").visible());
+            assert!(window.find("layout-scroll-horizontal-bar").visible());
+            window.hover("layout-scroll-bar", cx);
+            window.render_frame(cx);
+            window.hover("layout-scroll-horizontal-bar", cx);
+            window.render_frame(cx);
             // Card: 320 wide, as the sample sets it.
             assert_eq!(window.find("layout-card").bounds().size.width, px(320.));
         })
@@ -2708,11 +2720,16 @@ mod tests {
                 window.click("gallery-nav-layout", cx);
                 window.render_frame(cx);
                 assert!(window.find("layout-grid").visible());
-                // Scroll both the embedded ScrollViewer and the page scroller
-                // so their scroll bars show.
+                // Scroll the embedded vertical and horizontal ScrollViewers
+                // plus the page scroller so their rest thumbs show.
                 window.scroll(
                     "layout-scroll",
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-60.))),
+                    cx,
+                );
+                window.scroll(
+                    "layout-scroll-horizontal",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-60.), px(0.))),
                     cx,
                 );
                 window.scroll(
@@ -2721,14 +2738,46 @@ mod tests {
                     cx,
                 );
                 window.render_frame(cx);
-                window.hover("layout-scroll", cx);
-                window.render_frame(cx);
             })
             .unwrap();
             cx.run_until_parked();
             cx.capture_screenshot(handle)
                 .unwrap()
                 .save(output.join(format!("gallery-layout-{name}.png")))
+                .unwrap();
+            // Hover the vertical ScrollBar past the 0.40 s begin delay + 0.167 s
+            // expand duration to capture the expanded track, arrows and 6 px thumb.
+            cx.update_window(handle, |_, window, cx| {
+                cx.set_reduce_motion(false);
+                window.hover("layout-scroll-bar", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.advance_clock(Duration::from_millis(600));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-layout-scrollbar-expanded-{name}.png")))
+                .unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                cx.set_reduce_motion(true);
+                window.scroll(
+                    "gallery-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-240.))),
+                    cx,
+                );
+                window.render_frame(cx);
+                window.hover("layout-scroll-horizontal-bar", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.advance_clock(Duration::from_millis(600));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-layout-scrollbar-h-expanded-{name}.png")))
                 .unwrap();
             // Status & info page, with the copy confirmation showing.
             cx.update_window(handle, |_, window, cx| {
