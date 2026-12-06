@@ -313,7 +313,7 @@ jobs:
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_wizard_keeps_the_folder_and_speaks_both_languages)' --success-output immediate
       - name: Keep the wizard screenshots
         if: always() && matrix.suite == 'msi'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: msi-wizard-screenshots
           path: ${{ runner.temp }}/msi-wizard
