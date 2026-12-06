@@ -1406,6 +1406,13 @@ pub(super) fn navigation_page(
                 PaneSlot::Body(shown(ix) as f32 * NAV_ITEM_STRIDE)
             }
         };
+        let level = |ix: usize| {
+            if !frame.compact && navigation.get(ix).is_some_and(|e| e.2 == Some("child")) {
+                1
+            } else {
+                0
+            }
+        };
         PaneParts {
             body: vec![list.into_any_element()],
             footer: footer.into_any_element(),
@@ -1413,6 +1420,8 @@ pub(super) fn navigation_page(
                 id: "nav-indicator",
                 from: slot(prev),
                 to: slot(selected),
+                from_level: level(prev),
+                to_level: level(selected),
             }),
         }
     };
@@ -2506,11 +2515,15 @@ fn demo_table(cx: &mut Context<Gallery>) -> Entity<DataTable> {
                     label: t!("UI3-detail.network.addresses").into(),
                     width: px(200.),
                 },
+                Column {
+                    label: t!("kit.transport").into(),
+                    width: px(120.),
+                },
             ],
             NODES
                 .iter()
                 .map(|&(name, ip, protocol)| Row {
-                    cells: vec![name.into(), ip.into()],
+                    cells: vec![name.into(), ip.into(), protocol.into()],
                     details: vec![
                         (
                             t!("kit.connection").into(),

@@ -50,7 +50,7 @@ impl TomlProfileStore {
     }
 
     /// Best-effort one-time copy of per-user files (`profiles.toml`,
-    /// `ui-prefs.toml`, `host-choice`) from the legacy 0.1.x `EasyTierDesk`
+    /// `ui-preferences.json`, `host-choice`) from the legacy 0.1.x `EasyTierDesk`
     /// config directory into `EasytierPP`. Never overwrites existing files,
     /// ignores symlinks, and leaves the legacy directory untouched.
     pub fn migrate_legacy_user_config() {
@@ -1224,7 +1224,7 @@ impl From<StoredZoneRecord> for v1::ZoneRecord {
     }
 }
 
-const MIGRATED_USER_FILES: [&str; 3] = ["profiles.toml", "ui-prefs.toml", "host-choice"];
+const MIGRATED_USER_FILES: [&str; 3] = ["profiles.toml", "ui-preferences.json", "host-choice"];
 
 fn migrate_config_dir(legacy_dir: &Path, current_dir: &Path) -> io::Result<usize> {
     if !legacy_dir.is_dir() {
@@ -1270,10 +1270,14 @@ mod migration_tests {
         fs::create_dir_all(&legacy).unwrap();
         fs::create_dir_all(&current).unwrap();
         fs::write(legacy.join("profiles.toml"), "legacy-profiles").unwrap();
-        fs::write(legacy.join("ui-prefs.toml"), "legacy-prefs").unwrap();
+        fs::write(legacy.join("ui-preferences.json"), "{\"version\":1}").unwrap();
         fs::write(legacy.join("host-choice"), "service").unwrap();
         fs::write(legacy.join("unrelated.txt"), "ignore-me").unwrap();
-        fs::write(current.join("ui-prefs.toml"), "new-prefs").unwrap();
+        fs::write(
+            current.join("ui-preferences.json"),
+            "{\"version\":1,\"theme\":\"dark\"}",
+        )
+        .unwrap();
 
         let copied = migrate_config_dir(&legacy, &current).unwrap();
         assert_eq!(copied, 2);
@@ -1282,8 +1286,8 @@ mod migration_tests {
             "legacy-profiles"
         );
         assert_eq!(
-            fs::read_to_string(current.join("ui-prefs.toml")).unwrap(),
-            "new-prefs"
+            fs::read_to_string(current.join("ui-preferences.json")).unwrap(),
+            "{\"version\":1,\"theme\":\"dark\"}"
         );
         assert_eq!(
             fs::read_to_string(current.join("host-choice")).unwrap(),

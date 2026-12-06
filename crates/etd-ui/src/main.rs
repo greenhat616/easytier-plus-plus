@@ -32,6 +32,7 @@ use gpui_kit::QuitMode;
 const INSTANCE: &str = "edpp-ui";
 
 fn main() {
+    etd_app::profiles_toml::TomlProfileStore::migrate_legacy_user_config();
     etd_ui::i18n::init_desktop();
     logging::init();
     // Only ever read as share links or codes (`UiController::serve_launches`).
