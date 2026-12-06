@@ -1,0 +1,61 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "prConcurrentLimit": 4,
+  "branchConcurrentLimit": 4,
+  "prHourlyLimit": 2,
+  "rebaseWhen": "conflicted",
+  "automerge": false,
+  "dependencyDashboard": { "enabled": true },
+  "vulnerabilityAlerts": {
+    "prConcurrentLimit": 1,
+    "branchConcurrentLimit": 1,
+    "automerge": false,
+    "rebaseWhen": "conflicted",
+    "dependencyDashboardApproval": true
+  },
+  "ignorePaths": ["**/vendor/**", "**/node_modules/**", "**/bower_components/**"],
+  "git-submodules": {
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "description": "Treat the two EasyTier source pins as one reviewed kernel protocol change.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["easytier-core", "easytier-proto"],
+      "groupName": "EasyTier source pins",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Review GPUI updates together with the fork and visual regression gates.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["gpui", "gpui-*"],
+      "groupName": "GPUI family",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Review the RPC and protobuf generation stack together.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["tonic", "tonic-*", "prost", "prost-*"],
+      "groupName": "tonic and prost",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Runner image majors require a platform compatibility review.",
+      "matchDatasources": ["github-runners"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action", "workflow"],
+      "matchUpdateTypes": ["minor", "patch", "pinDigest", "digest"],
+      "groupName": "GitHub Actions non-major updates"
+    },
+    {
+      "matchManagers": ["mise"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "mise tools non-major updates"
+    }
+  ]
+}
