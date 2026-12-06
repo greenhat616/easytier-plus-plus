@@ -374,7 +374,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
                 .text_size(px(14.))
                 .line_height(px(20.))
                 .text_color(crate::theme::text_secondary(cx))
-                .child(env!("CARGO_PKG_VERSION"))
+                .child(env!("ETD_UI_VERSION"))
                 .into_any_element(),
         ),
         demo.expanded[1],

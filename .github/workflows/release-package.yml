@@ -91,6 +91,7 @@ jobs:
           cargo xtask fetch-cores --target x86_64-pc-windows-msvc --github-env ETD_RELEASE_CORE
           $core = (Get-Content -LiteralPath $env:GITHUB_ENV | Select-String '^ETD_RELEASE_CORE=').Line.Split('=', 2)[1]
           "core-sha=$((Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          $env:ETD_BUILD_VERSION = $env:VERSION
           cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
           # WiX and its Util extension from packages whose SHA-256 is checked,
           # through a NuGet configuration whose only source is that folder.
@@ -136,13 +137,11 @@ jobs:
           Write-Output "WiX 7.0.1 and WixToolset.Util.wixext 7.0.1 installed from SHA-256-checked packages"
           $out = Join-Path $env:RUNNER_TEMP 'release'
           cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:VERSION --out $out --sign-hook none
-          # The smoke upgrade target: the same build as the next patch, with
-          # bytes appended to etd-host so the upgrade replaces the image.
-          $bin = Join-Path $env:RUNNER_TEMP 'next-bin'
-          New-Item -ItemType Directory -Force $bin | Out-Null
-          Copy-Item target/release/etd-ui.exe, target/release/etd-host.exe, target/release/etd-ctl.exe $bin
-          [IO.File]::AppendAllText((Join-Path $bin 'etd-host.exe'), "`0etd-release-smoke-next")
-          cargo xtask dist --target x86_64-pc-windows-msvc --bin-dir $bin --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
+          # Re-stamp the test-only upgrade build so its binaries also match
+          # the package and the upgrade replaces the host image.
+          $env:ETD_BUILD_VERSION = $env:NEXT
+          cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
+          cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
       - name: Sign (not implemented, issue #2)
         if: env.ETD_SIGNING_ENABLED == 'true'
         run: |
@@ -213,15 +212,12 @@ jobs:
           cargo xtask fetch-cores --target x86_64-unknown-linux-gnu --github-env ETD_RELEASE_CORE
           core=$(sed -n 's/^ETD_RELEASE_CORE=//p' "$GITHUB_ENV" | tail -n1)
           echo "core-sha=$(sha256sum "$core" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
+          ETD_BUILD_VERSION="$VERSION" cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
           cargo xtask dist --target x86_64-unknown-linux-gnu --package-version "$VERSION" \
             --out "$RUNNER_TEMP/release" --sign-hook none
           # The smoke upgrade target (see package-windows).
-          bin="$RUNNER_TEMP/next-bin"
-          mkdir -p "$bin"
-          cp target/release/etd-ui target/release/etd-host target/release/etd-ctl "$bin/"
-          printf '\0etd-release-smoke-next' >> "$bin/etd-host"
-          cargo xtask dist --target x86_64-unknown-linux-gnu --bin-dir "$bin" --package-version "$NEXT" \
+          ETD_BUILD_VERSION="$NEXT" cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
+          cargo xtask dist --target x86_64-unknown-linux-gnu --package-version "$NEXT" \
             --out "$RUNNER_TEMP/next" --sign-hook none
       - name: Sign (not implemented, issue #2)
         if: env.ETD_SIGNING_ENABLED == 'true'

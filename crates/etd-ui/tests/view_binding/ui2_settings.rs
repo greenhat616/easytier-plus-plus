@@ -123,6 +123,8 @@ fn settings_subpages_share_lobby_fields_and_unavailable_platform_controls(cx: &m
         );
         scroll_to(window, "settings-open-logs", cx);
         assert_eq!(window.find("settings-open-logs").disabled(), Some(true));
+        scroll_to(window, "settings-about-build", cx);
+        assert!(window.find("settings-about-build").visible());
         window.click("simple-settings-back", cx);
         window.click("simple-identity-header", cx);
         assert_eq!(window.find("simple-hostname").value(), Some("Game PC"));

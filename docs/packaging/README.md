@@ -5,6 +5,10 @@ This release builds the Windows MSI (PK3) and Linux `.deb`/`.rpm`/Arch packages 
 and `.github/workflows/release-package.yml` builds, checks and smoke tests them for a
 release (PK5); macOS is not packaged this release. The plan is
 doc#16 v2 in topic#53.
+The release workflow sets `ETD_BUILD_VERSION` to the package version before compiling
+all three binaries; the UI About section, host handshake and CLI version use that
+value. Unstamped source builds fall back to the Cargo package version. The test-only
+next-patch package is rebuilt with its own version, too.
 
 ## Two folders
 

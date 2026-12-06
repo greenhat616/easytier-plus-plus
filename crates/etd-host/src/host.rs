@@ -854,7 +854,7 @@ fn logging(layout: &HostLayout) -> Result<tracing_appender::non_blocking::Worker
 }
 
 pub fn doctor() -> Result<()> {
-    println!("Easytier++ host {}", env!("CARGO_PKG_VERSION"));
+    println!("Easytier++ host {}", crate::VERSION);
     for mode in [HostMode::User, HostMode::Service] {
         // An elevated doctor gets no user layout: the user folder is never
         // resolved for an elevated token.
