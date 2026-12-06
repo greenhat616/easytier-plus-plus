@@ -153,7 +153,7 @@ fn full_node_columns_respond_to_width_visibility_and_mode(cx: &mut TestAppContex
                 let value = cell.label().unwrap();
                 let text = w.text_system().shape_line(
                     value.to_owned().into(),
-                    style.font_size.to_pixels(w.rem_size()),
+                    px(14.),
                     &[style.to_run(value.len())],
                     None,
                 );
@@ -278,7 +278,7 @@ fn node_headers_and_longest_cidrs_get_their_full_measured_width(cx: &mut TestApp
             w.text_system()
                 .shape_line(
                     text.to_owned().into(),
-                    style.font_size.to_pixels(w.rem_size()),
+                    px(14.),
                     &[style.to_run(text.len())],
                     None,
                 )

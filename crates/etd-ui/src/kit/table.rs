@@ -36,14 +36,13 @@ const CELL_PADDING: Pixels = px(8.);
 const SORT_GLYPH: Pixels = px(12.);
 const SORT_GAP: Pixels = px(4.);
 
-/// Include both cell insets and leave room for layout rounding.
+/// Include both cell insets and leave room for layout rounding. Cells are
+/// in the windows' 14 px Body text (`i18n::root`).
 pub(crate) fn padded_text_width(text: &SharedString, window: &Window) -> Pixels {
-    let style = window.text_style();
-    let run = style.to_run(text.len());
-    let size = style.font_size.to_pixels(window.rem_size());
+    let run = window.text_style().to_run(text.len());
     let line = window
         .text_system()
-        .shape_line(text.clone(), size, &[run], None);
+        .shape_line(text.clone(), px(14.), &[run], None);
     line.width.ceil() + CELL_PADDING * 2. + px(1.)
 }
 
