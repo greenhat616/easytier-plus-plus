@@ -30,12 +30,12 @@ use crate::theme;
 
 /// `ScrollBarSize` (`ScrollBar_themeresources.xaml`): 12 px track width/height.
 pub(crate) const SCROLL_BAR_SIZE: f32 = 12.;
-/// Arrow repeat button length along the scrolling axis.
-const ARROW_EXTENT: f32 = 16.;
+/// `VerticalSmallDecrease` / `HorizontalSmallDecrease` length (`ScrollBarSize`).
+const ARROW_EXTENT: f32 = SCROLL_BAR_SIZE;
 /// `ScrollBarVerticalThumbMinHeight` / `ScrollBarHorizontalThumbMinWidth`.
 const MIN_THUMB_LEN: f32 = 30.;
-/// One line step when clicking an arrow button.
-pub(crate) const LINE_STEP: f32 = 48.;
+/// WinUI `c_scrollPresenterLineDelta` / `ScrollViewerLineDelta` (16 px).
+pub(crate) const LINE_STEP: f32 = 16.;
 
 /// `ScrollBarExpandBeginTime` (`ScrollBar_themeresources.xaml:173-189`).
 pub(crate) const EXPAND_BEGIN: Duration = Duration::from_millis(400);
@@ -534,8 +534,10 @@ impl RenderOnce for FluentScrollBar {
             schedule_wake(&state, delay, window, cx);
         }
 
-        // Thumb geometry along the bar's main axis.
-        let margin = 2. + (ARROW_EXTENT - 2.) * metrics.thumb_expand;
+        // Thumb geometry along the bar's main axis: WinUI keeps the 12 px
+        // arrow rows reserved at opacity 0 so thumb length and travel never
+        // shift while the thumb widens.
+        let margin = ARROW_EXTENT;
         let usable = (viewport - 2. * margin).max(0.);
         let content_len = viewport + max_offset;
         let thumb_len = if content_len > 0. {
@@ -554,7 +556,6 @@ impl RenderOnce for FluentScrollBar {
         let thumb_color = base_thumb.opacity(base_thumb.a * metrics.bar_opacity);
         let track_alpha = metrics.track_opacity * metrics.bar_opacity;
         let bg_color = track_fill(cx).opacity(track_alpha);
-        let border_color = theme::card_stroke(cx).opacity(theme::card_stroke(cx).a * track_alpha);
 
         let hovered_arrow = state.read(cx).hovered_arrow;
         let arrow_color = |dir: ArrowDir| {
@@ -707,8 +708,6 @@ impl RenderOnce for FluentScrollBar {
             .absolute()
             .rounded(px(SCROLL_BAR_SIZE / 2.))
             .bg(bg_color)
-            .border_1()
-            .border_color(border_color)
             .flex()
             .on_hover(move |over: &bool, window, cx| {
                 let now = cx.background_executor().now();
@@ -871,13 +870,16 @@ mod tests {
             )
             .unwrap()
         });
-        cx.update_window(handle, |_, w, cx| {
-            w.render_frame(cx);
-            assert_eq!(w.find("v-box-bar-thumb").bounds().size.width, px(2.));
-            w.hover("v-box-bar", cx);
-            w.render_frame(cx);
-        })
-        .unwrap();
+        let rest_thumb = cx
+            .update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                let bounds = w.find("v-box-bar-thumb").bounds();
+                assert_eq!(bounds.size.width, px(2.));
+                w.hover("v-box-bar", cx);
+                w.render_frame(cx);
+                bounds
+            })
+            .unwrap();
         // Still 2 px before 0.40 s.
         cx.executor().advance_clock(Duration::from_millis(350));
         cx.update_window(handle, |_, w, cx| {
@@ -885,11 +887,14 @@ mod tests {
             assert_eq!(w.find("v-box-bar-thumb").bounds().size.width, px(2.));
         })
         .unwrap();
-        // Expanded by 0.567 s.
+        // Expanded by 0.567 s; thumb length and top stay fixed while widening.
         cx.executor().advance_clock(Duration::from_millis(250));
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
-            assert_eq!(w.find("v-box-bar-thumb").bounds().size.width, px(6.));
+            let expanded = w.find("v-box-bar-thumb").bounds();
+            assert_eq!(expanded.size.width, px(6.));
+            assert_eq!(expanded.top(), rest_thumb.top());
+            assert_eq!(expanded.size.height, rest_thumb.size.height);
             // Clicking inc arrow scrolls down one line; dec arrow scrolls back.
             w.click("v-box-bar-inc", cx);
             w.render_frame(cx);
