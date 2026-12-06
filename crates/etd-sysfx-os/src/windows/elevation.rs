@@ -32,7 +32,7 @@ use std::{
 
 use ::windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, WAIT_OBJECT_0},
+        Foundation::{HANDLE, HWND, WAIT_OBJECT_0, WIN32_ERROR},
         Security::{GetTokenInformation, TOKEN_QUERY, TokenElevation, TokenElevationType},
         System::{
             Com::{
@@ -53,7 +53,7 @@ use ::windows::{
             WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow, SW_HIDE},
         },
     },
-    core::{HRESULT, PCWSTR, PWSTR, w},
+    core::{PCWSTR, PWSTR, w},
 };
 
 /// `ERROR_CANCELLED`: the user declined the UAC prompt.
@@ -173,7 +173,7 @@ pub fn start_with_consent(
     unsafe { CoUninitialize() };
     if let Err(error) = result {
         return Err(
-            if error.code() == HRESULT::from_win32(ERROR_CANCELLED as u32) {
+            if error.code() == WIN32_ERROR(ERROR_CANCELLED as u32).to_hresult() {
                 io::Error::from_raw_os_error(ERROR_CANCELLED)
             } else {
                 other(error)

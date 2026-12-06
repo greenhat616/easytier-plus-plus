@@ -1,10 +1,10 @@
 [tools]
 protoc = "36.2"
 cargo-nextest = "0.9.152"
-cargo-deny = "0.22.1"
-buf = "1.75.0"
+cargo-deny = "0.22.3"
+buf = "1.76.0"
 just = "1.59.0"
-python = "3.12.10"
+python = "3.15.2"
 
 [settings]
 python.compile = false
