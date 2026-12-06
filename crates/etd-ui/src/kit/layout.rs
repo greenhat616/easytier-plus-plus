@@ -8,7 +8,7 @@
 
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, ScrollHandle, SharedString, Stateful,
+    ParentElement as _, Pixels, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
     base::{LogicalStyledExt as _, ObservedElement},
     component::{ActiveTheme as _, Icon, Sizable as _, Size, scroll::Scrollbar},
@@ -469,6 +469,55 @@ pub fn card(id: impl Into<ElementId>, cx: &App) -> ObservedElement<Stateful<Div>
         .bg(theme::card_fill(cx))
 }
 
+/// A page's margins, from WinUI Gallery's pages (Pages/ItemPage.xaml): in a
+/// window at least 640 px wide (Breakpoint640Plus) the header sits
+/// 36,24,36,0 in and the content 36,0,36,36; narrower, 16,12,16,0 and
+/// 16,0,16,16. Every page takes its margins from here, not from numbers of
+/// its own.
+#[derive(Clone, Copy, Debug)]
+pub struct PageInsets {
+    /// Left and right of the header and content.
+    pub side: Pixels,
+    /// Above the header.
+    pub top: Pixels,
+    /// Below the content.
+    pub bottom: Pixels,
+}
+
+pub fn page_insets(window: &Window) -> PageInsets {
+    if window.viewport_size().width >= px(640.) {
+        PageInsets {
+            side: px(36.),
+            top: px(24.),
+            bottom: px(36.),
+        }
+    } else {
+        PageInsets {
+            side: px(16.),
+            top: px(12.),
+            bottom: px(16.),
+        }
+    }
+}
+
+/// A whole page, header and content, inset by [`page_insets`].
+pub fn page_column(window: &Window) -> Div {
+    let inset = page_insets(window);
+    div()
+        .flex()
+        .flex_col()
+        .px(inset.side)
+        .pt(inset.top)
+        .pb(inset.bottom)
+}
+
+/// A page's content under a header laid out on its own: the sides and
+/// bottom of [`page_insets`].
+pub fn page_body(window: &Window) -> Div {
+    let inset = page_insets(window);
+    div().flex().flex_col().px(inset.side).pb(inset.bottom)
+}
+
 /// The header of a page in a window without a NavigationView: an optional
 /// back button (NavigationBackButton: an icon-only subtle button with the
 /// arrow glyph, named "Back"), the title in SubtitleTextBlockStyle (20/28
@@ -481,8 +530,11 @@ pub fn page_header(
     back: Option<(SharedString, Handler)>,
     title: impl Into<SharedString>,
     commands: Option<AnyElement>,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
+    // The title lines up with the page content's inset.
+    let side = page_insets(window).side - px(4.);
     let title: SharedString = title.into();
     let back = back.map(|(id, on_back)| {
         crate::kit::ui::action_button(
@@ -507,7 +559,7 @@ pub fn page_header(
         .flex()
         .items_center()
         .gap(px(4.))
-        .px(px(12.))
+        .px(side)
         .border_b_1()
         .border_color(theme::card_stroke(cx))
         .children(back)

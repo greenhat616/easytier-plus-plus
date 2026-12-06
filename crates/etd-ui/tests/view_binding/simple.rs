@@ -141,6 +141,21 @@ fn lobby_connect_passes_entered_room_and_options_to_the_join_command(cx: &mut Te
         assert!(window.find("simple-password").value().is_none());
         window.click("simple-identity-header", cx);
         window.click("simple-more-header", cx);
+        // An option is a SettingsExpander item: its name 16 px in, as the
+        // header's, and its switch at the item's end, 44 px from the edge.
+        let content = window.find("simple-more-content").bounds();
+        let row = window.find("simple-latency-first-row").bounds();
+        let switch = window.find("simple-latency-first").bounds();
+        assert_eq!(row.left(), content.left() + gpui_kit::px(17.));
+        assert_eq!(row.right(), content.right() - gpui_kit::px(45.));
+        assert_eq!(switch.right(), row.right());
+        assert!(switch.left() > row.center().x, "{switch:?} {row:?}");
+        // The page content keeps WinUI's page inset beside the header.
+        let page = window.find("simple-content").bounds();
+        assert_eq!(
+            window.find("simple-identity").bounds().left(),
+            page.left() + gpui_kit::px(36.)
+        );
         window.click("simple-latency-first", cx);
         window.click("simple-private-mode", cx);
         window.click("simple-more-header", cx);

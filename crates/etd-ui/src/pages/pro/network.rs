@@ -79,9 +79,8 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
                 cx,
             )
         } else {
-            div()
+            crate::kit::layout::page_column(window)
                 .id("detail-missing")
-                .p_6()
                 .text_sm()
                 .child(t!("UI3-detail.network.instance_gone"))
                 .into_any_element()
@@ -97,10 +96,7 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
     let actions = render_actions(&entry, row, mutable, reclaim, view.network_more_open, cx);
     let header = render_header(&entry, row, actions, show_nodes, status_detail, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
-    let pane = div()
-        .p_4()
-        .flex()
-        .flex_col()
+    let pane = crate::kit::layout::page_column(window)
         .gap_4()
         .child(header)
         .children(super::timeline::catalog_retry(view, cx))
@@ -625,11 +621,8 @@ fn render_profile(
         .find(|s| !s.is_empty())
         .unwrap_or(&id.0)
         .clone();
-    let view = div()
-        .flex()
-        .flex_col()
+    let view = crate::kit::layout::page_column(window)
         .gap_3()
-        .p_4()
         .child(detail_title(&id, &name))
         .child(
             div()

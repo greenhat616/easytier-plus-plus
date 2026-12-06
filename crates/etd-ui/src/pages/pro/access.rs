@@ -662,17 +662,17 @@ impl Render for AccessPage {
     #[inline(never)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = scroll_handle("page-access", window, cx);
-        let page = self.page(cx);
+        let page = self.page(window, cx);
         scroll_viewer_area("page-access", ScrollSize::Full, &handle, page, cx)
     }
 }
 
 impl AccessPage {
     #[inline(never)]
-    fn page(&mut self, cx: &mut Context<Self>) -> Div {
+    fn page(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let model = self.controller.model.read(cx);
         let store = &model.store;
-        let mut page = div().p_5().flex().flex_col().gap_3();
+        let mut page = crate::kit::layout::page_body(window).gap_3();
         if !model
             .pro_vm()
             .system_pages

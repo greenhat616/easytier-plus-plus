@@ -708,7 +708,11 @@ fn availability(view: &MainView, op: TomlOperation, cx: &App) -> Result<(), Toml
 }
 
 #[inline(never)]
-pub(super) fn toolbar(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(super) fn toolbar(
+    view: &MainView,
+    side: gpui_kit::Pixels,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let import = availability(view, TomlOperation::Import, cx);
     let export = availability(view, TomlOperation::Export, cx);
     let unsaved = import.is_ok() && view.editor.has_unsaved_changes(cx);
@@ -718,7 +722,7 @@ pub(super) fn toolbar(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         .flex()
         .flex_col()
         .gap_1()
-        .px_5()
+        .px(side)
         .py_2()
         .child(command_bar(
             "editor-toml-commands",

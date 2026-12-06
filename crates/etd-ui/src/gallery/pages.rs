@@ -1554,6 +1554,7 @@ pub(super) fn navigation_page(
             false,
             cx,
         )),
+        window,
         cx,
     );
 
