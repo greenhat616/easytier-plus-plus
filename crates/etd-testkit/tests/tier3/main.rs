@@ -133,6 +133,13 @@ fn msi_installs_upgrades_rolls_back_and_uninstalls() {
     run_script("package.py", "msi_lifecycle");
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "drives the Windows MSI wizard and installs it in both languages on a disposable hosted runner"]
+fn msi_wizard_keeps_the_folder_and_speaks_both_languages() {
+    run_script("wizard.py", "msi_wizard");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "installs, upgrades and purges the Debian package on a disposable hosted runner"]
