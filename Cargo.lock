@@ -2401,7 +2401,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "directories",
  "etd-client",
  "etd-contract",
@@ -2477,7 +2477,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "easytier-core",
  "easytier-proto",
@@ -2567,7 +2567,7 @@ name = "etd-host-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "etd-contract",
  "etd-core-api",
  "etd-ipc",
