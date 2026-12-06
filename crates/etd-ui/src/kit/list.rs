@@ -40,6 +40,7 @@ pub fn selectable_list(
             .id(id)
             .test_support()
             .role(Role::ListBox)
+            .relative()
             .track_focus(focus)
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if count == 0 {
@@ -105,6 +106,9 @@ pub fn selectable_list(
                 .w_full()
                 .h(height),
             )
+            .child(crate::kit::layout::wheel_rule(
+                crate::kit::layout::WheelAxis::Vertical,
+            ))
             .into_any_element()
     })
 }

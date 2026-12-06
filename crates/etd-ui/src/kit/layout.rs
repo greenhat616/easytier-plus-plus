@@ -345,43 +345,45 @@ pub(crate) fn one_axis<E: Styled>(mut element: E) -> E {
 /// capture phase, outermost first) and scrolls sideways by the wheel's
 /// distance. A vertical viewer never scrolls on Ctrl+wheel: it stops the
 /// event before its own scroll listener, which was registered earlier and
-/// so runs later in the bubble phase.
+/// so runs later in the bubble phase. Both take the wheel only where the
+/// viewer is hit, as GPUI's own scroll listeners do, so a dialog, menu or
+/// flyout over the viewer keeps its events. A horizontal viewer with
+/// nothing to scroll sideways lets Ctrl+wheel through.
 pub(crate) fn wheel_rule(axis: WheelAxis) -> impl IntoElement {
-    use gpui_kit::{DispatchPhase, ScrollEvent, canvas, point};
+    use gpui_kit::{DispatchPhase, HitboxBehavior, ScrollEvent, canvas, point};
     canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let bounds = bounds.intersect(&window.content_mask().bounds);
-            match axis {
-                WheelAxis::Horizontal(handle) => {
-                    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Capture
-                            || !event.modifiers.control
-                            || !bounds.contains(&event.position)
-                        {
-                            return;
-                        }
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        let by = if delta.x != px(0.) { delta.x } else { delta.y };
-                        let offset = handle.offset();
-                        let x = (offset.x + by).clamp(-handle.max_offset().x, px(0.));
-                        if x != offset.x {
-                            handle.set_offset(point(x, offset.y));
-                            window.refresh();
-                        }
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| match axis {
+            WheelAxis::Horizontal(handle) => {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    let max = handle.max_offset().x;
+                    if phase != DispatchPhase::Capture
+                        || !event.modifiers.control
+                        || max <= px(0.)
+                        || !hitbox.should_handle_scroll(window)
+                    {
+                        return;
+                    }
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    let by = if delta.x != px(0.) { delta.x } else { delta.y };
+                    let offset = handle.offset();
+                    let x = (offset.x + by).clamp(-max, px(0.));
+                    if x != offset.x {
+                        handle.set_offset(point(x, offset.y));
+                        window.refresh();
+                    }
+                    cx.stop_propagation();
+                })
+            }
+            WheelAxis::Vertical => {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.modifiers.control
+                        && hitbox.should_handle_scroll(window)
+                    {
                         cx.stop_propagation();
-                    })
-                }
-                WheelAxis::Vertical => {
-                    window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Bubble
-                            && event.modifiers.control
-                            && bounds.contains(&event.position)
-                        {
-                            cx.stop_propagation();
-                        }
-                    })
-                }
+                    }
+                })
             }
         },
     )
@@ -592,6 +594,8 @@ mod tests {
         outer: ScrollHandle,
         inner: ScrollHandle,
         alone: ScrollHandle,
+        /// A layer over the outer viewer, as a dialog or menu would be.
+        covered: bool,
     }
 
     impl Render for Wheel {
@@ -635,6 +639,17 @@ mod tests {
                     )
                     .w(px(300.)),
                 )
+                .children(self.covered.then(|| {
+                    div()
+                        .id("cover")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(300.))
+                        .h(px(200.))
+                        .occlude()
+                }))
         }
     }
 
@@ -682,6 +697,7 @@ mod tests {
                     outer: ScrollHandle::new(),
                     inner: ScrollHandle::new(),
                     alone: ScrollHandle::new(),
+                    covered: false,
                 })
             })
             .unwrap()
@@ -758,5 +774,16 @@ mod tests {
             "Ctrl+wheel scrolls sideways: {before:?} {after:?}"
         );
         assert_eq!(after.1, before.1, "Ctrl+wheel does not scroll vertically");
+        // Over a layer covering the viewer, Ctrl+wheel belongs to the layer.
+        view.update(cx, |v, cx| {
+            v.covered = true;
+            cx.notify();
+        });
+        cx.update_window(handle, |_, w, cx| {
+            wheel(w, "cover", point(0., -2.), true, cx)
+        })
+        .unwrap();
+        let covered = view.read_with(cx, |v, _| (v.outer.offset().x, v.inner.offset().y));
+        assert_eq!(covered, after, "a covered viewer keeps still");
     }
 }
