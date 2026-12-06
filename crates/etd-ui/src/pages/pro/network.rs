@@ -4,7 +4,7 @@ use crate::{
     i18n::{Diagnostic, t},
     kit::connected::connected,
     kit::feedback::{Status, status_badge},
-    kit::layout::{ScrollSize, scroll_handle, scroll_viewer_area},
+    kit::layout::{ScrollSize, page_body, page_header_layout, scroll_handle, scroll_viewer_area},
     kit::menus::{BarCommand, BarOverflow, MenuEntry, MenuItem, command_bar, menu_flyout},
     kit::navigation::keyed_selector_bar,
     kit::page_transition::{PageTransition, page_frame},
@@ -96,15 +96,16 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
     let actions = render_actions(&entry, row, mutable, reclaim, view.network_more_open, cx);
     let header = render_header(&entry, row, actions, show_nodes, status_detail, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
-    let pane = crate::kit::layout::page_column(window)
+    let top = div()
+        .flex()
+        .flex_col()
         .gap_4()
+        .pb_4()
         .child(header)
         .children(super::timeline::catalog_retry(view, cx))
         .child(tabs)
-        .child(frame);
-    let handle = scroll_handle("instance-detail-pane", window, cx);
-    scroll_viewer_area("instance-detail-pane", ScrollSize::Full, &handle, pane, cx)
-        .into_any_element()
+        .into_any_element();
+    page_header_layout("instance-detail-pane", top, frame, window).into_any_element()
 }
 
 fn detail_frame(
@@ -116,7 +117,7 @@ fn detail_frame(
 ) -> AnyElement {
     let entity = cx.entity();
     let tabs_in_scope = tabs.to_vec();
-    let frame = page_frame(
+    page_frame(
         format!("detail-frame-{}", target.0),
         active as usize,
         PageTransition::SlideFromRight,
@@ -140,16 +141,17 @@ fn detail_frame(
                 let content = render_tab_body(view, tab, window, cx);
                 let id = SharedString::from(format!("detail-scroll-{page}"));
                 let handle = scroll_handle(id.clone(), window, cx);
-                scroll_viewer_area(id, ScrollSize::Full, &handle, div().child(content), cx)
-                    .into_any_element()
+                scroll_viewer_area(
+                    id,
+                    ScrollSize::Full,
+                    &handle,
+                    page_body(window).child(content),
+                    cx,
+                )
+                .into_any_element()
             })
         },
-    );
-    div()
-        .flex_1()
-        .min_h(gpui_kit::px(150.))
-        .child(frame)
-        .into_any_element()
+    )
 }
 
 #[inline(never)]
@@ -621,8 +623,11 @@ fn render_profile(
         .find(|s| !s.is_empty())
         .unwrap_or(&id.0)
         .clone();
-    let view = crate::kit::layout::page_column(window)
+    let top = div()
+        .flex()
+        .flex_col()
         .gap_3()
+        .pb_3()
         .child(detail_title(&id, &name))
         .child(
             div()
@@ -631,18 +636,22 @@ fn render_profile(
         )
         .child(div().flex().flex_row().gap_2().child(edit).child(delete))
         .child(tabs)
-        .child(frame);
-    let scroll = SharedString::from(format!("profile-row-{}", id.0));
-    let handle = scroll_handle(scroll.clone(), window, cx);
-    scroll_viewer_area(scroll, ScrollSize::Full, &handle, view, cx)
-        .aria_label(SharedString::from(name))
-        .into_any_element()
+        .into_any_element();
+    page_header_layout(
+        SharedString::from(format!("profile-row-{}", id.0)),
+        top,
+        frame,
+        window,
+    )
+    .aria_label(SharedString::from(name))
+    .into_any_element()
 }
 
 fn profile_tab_body(profile: &Profile, active: DetailTab, cx: &Context<MainView>) -> AnyElement {
     if active == DetailTab::Configuration {
         div()
             .id("page-configuration")
+            .test_support()
             .flex()
             .flex_col()
             .gap_2()
@@ -651,6 +660,7 @@ fn profile_tab_body(profile: &Profile, active: DetailTab, cx: &Context<MainView>
     } else {
         div()
             .id("page-overview")
+            .test_support()
             .flex()
             .flex_col()
             .gap_2()
