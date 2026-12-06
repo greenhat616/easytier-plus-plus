@@ -12,7 +12,7 @@
   LocalSystem, without a window, at these points:
 
   - no service yet (a first install, an upgrade from 0.1.x whose legacy
-    easytier-desk-host is replaced via --replace-legacy, or an upgrade after
+    easytier-desk-host is replaced via the replace-legacy option, or an upgrade after
     the service was removed): `edpp-host install` tagged with this ProductCode
     as owner, last before InstallFinalize. Its rollback action runs `edpp-host
     uninstall` limited to that owner, which removes only the installation
