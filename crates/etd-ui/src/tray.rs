@@ -1,8 +1,8 @@
 //! `etd_app::TrayBackend` implementation backed by `tray-icon` + `muda`.
 //!
 //! Incorporates the S3 runtime coexistence findings:
-//! - Both `tray-icon` (`OnceCell`) and `muda` (`OnceLock`) only accept
-//!   `set_event_handler` once per process, so a single process-wide forwarder
+//! - `tray-icon` only accepts `set_event_handler` once per process. We install
+//!   both its handler and the replaceable `muda` handler once; the forwarder
 //!   routes events through a replaceable `Mutex<Option<TrayDispatch>>` slot
 //!   using non-blocking `try_send`.
 //! - On Windows, `tray-icon` ignores `Shell_NotifyIconW(NIM_ADD) == FALSE` to
@@ -15,7 +15,7 @@
 
 use crate::i18n::t;
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_channel::{Receiver, Sender};
 use etd_app::{TrayBackend, TrayError, TrayEvent, TrayIndicator, TrayMenu};
@@ -166,9 +166,9 @@ fn ensure_global_handlers_installed() {
             }
         }));
 
-        MenuEvent::set_event_handler(Some(|event: MenuEvent| {
+        let _ = MenuEvent::set_event_handler(Some(Arc::new(|event: MenuEvent| {
             emit_event(TrayEvent::Menu(event.id.0));
-        }));
+        })));
     });
 }
 

@@ -30,6 +30,8 @@ jobs:
       PM_OUT: C:\pm\out
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
       - uses: ./.github/actions/setup-tools
         with:
           tools: protoc cargo-nextest

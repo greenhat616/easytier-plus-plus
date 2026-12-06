@@ -571,9 +571,11 @@ mod tests {
             }
             open("edit-secret", w, cx);
             assert_eq!(view.read(cx).editor.secret.mode(), SecretMode::Keep);
-            tab_to(w, "secret-policy-1", cx);
-            w.press("space", cx);
+            // RadioGroup is a single Tab stop; arrows select and move focus.
+            tab_to(w, "secret-policy-0", cx);
+            w.press("down", cx);
             w.render_frame(cx);
+            assert_eq!(w.find("secret-policy-1").focused(), Some(true));
             let replacement = view.read(cx).editor.secret.replacement().unwrap();
             let first = replacement.entity_id();
             let appearance = replacement.read(cx).presentation();
@@ -584,14 +586,15 @@ mod tests {
             // Protected input does not publish its contents to accessibility.
             w.input("x", cx);
             assert!(w.find("secret-policy-replacement").value().is_none());
-            tab_to(w, "secret-policy-2", cx);
-            w.press("space", cx);
+            tab_to(w, "secret-policy-1", cx);
+            w.press("down", cx);
             w.render_frame(cx);
+            assert_eq!(w.find("secret-policy-2").focused(), Some(true));
             assert_eq!(view.read(cx).editor.secret.mode(), SecretMode::Clear);
             assert!(view.read(cx).editor.secret.replacement().is_none());
-            tab_to(w, "secret-policy-1", cx);
-            w.press("space", cx);
+            w.press("up", cx);
             w.render_frame(cx);
+            assert_eq!(w.find("secret-policy-1").focused(), Some(true));
             assert_ne!(
                 first,
                 view.read(cx)
