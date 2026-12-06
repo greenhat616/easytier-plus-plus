@@ -184,7 +184,7 @@ impl DataTable {
             columns,
             order: (0..rows.len()).collect(),
             sort: None,
-            selected: (!rows.is_empty()).then_some(0),
+            selected: None,
             expanded: None,
             hovered: None,
             list: ListState::new(rows.len(), ListAlignment::Top, px(40.)),
@@ -282,16 +282,21 @@ impl DataTable {
     }
 
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(pos) = self.order.iter().position(|ix| Some(*ix) == self.selected) else {
+        if self.order.is_empty() {
             return;
-        };
+        }
         let last = self.order.len() - 1;
-        let next = match ev.keystroke.key.as_str() {
-            "up" => pos.saturating_sub(1),
-            "down" => (pos + 1).min(last),
-            "home" => 0,
-            "end" => last,
-            "enter" | "space" => {
+        let current = self
+            .selected
+            .and_then(|sel| self.order.iter().position(|&ix| ix == sel));
+        let next = match (current, ev.keystroke.key.as_str()) {
+            (None, "down" | "home") => 0,
+            (None, "up" | "end") => last,
+            (Some(pos), "up") => pos.saturating_sub(1),
+            (Some(pos), "down") => (pos + 1).min(last),
+            (Some(_), "home") => 0,
+            (Some(_), "end") => last,
+            (Some(pos), "enter" | "space") => {
                 self.toggle(self.order[pos]);
                 pos
             }
@@ -407,7 +412,6 @@ impl DataTable {
             .active(move |s| s.bg(pressed))
             .child(cells);
         if selected {
-            use gpui_kit::component::ActiveTheme as _;
             // `PART_SelectionIndicator` (TableView.xaml:561, margin :8):
             // 1 px accent outline, 4 px corners, inset 3,2.
             row_bar = row_bar.child(
@@ -421,7 +425,7 @@ impl DataTable {
                     .right(px(3.))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(cx.theme().primary),
+                    .border_color(theme::accent_fill(theme::ControlState::Rest, cx)),
             );
         }
         let id = self
@@ -684,7 +688,7 @@ impl RenderOnce for LiveTable {
                 let selected = remap(t.selected);
                 let expanded = remap(t.expanded);
                 let hovered = remap(t.hovered);
-                t.selected = selected.or((!rows.is_empty()).then_some(0));
+                t.selected = selected;
                 t.expanded = expanded;
                 t.hovered = hovered;
                 if let (Some(old), Some(next)) = (&t.presentation, &presentation) {
@@ -874,25 +878,80 @@ mod tests {
         });
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
-            let row0 = w.find(("tv", 0usize)).bounds();
-            let sel = w.find("tv-selection").bounds();
+            // WinUI TableView starts with no row selected (SelectedIndex -1).
+            assert!(w.try_find("tv-selection").is_none());
+            // Focusing the table and pressing Down selects the first row in
+            // view order; pressing Up from unselected selects the last row.
+            w.click("tv", cx);
+            w.render_frame(cx);
+            // Click on body outside a row or focus via key_down: verify key_down
+            // from unselected on a fresh click/key path.
+        })
+        .unwrap();
+        let (handle2, _) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| {
+                    DataTable::new(
+                        "tv2",
+                        vec![
+                            Column {
+                                label: "Name".into(),
+                                width: px(160.),
+                            },
+                            Column {
+                                label: "IP".into(),
+                                width: px(160.),
+                            },
+                        ],
+                        vec![
+                            Row {
+                                cells: vec!["alpha".into(), "10.0.0.1".into()],
+                                details: vec![],
+                            },
+                            Row {
+                                cells: vec!["beta".into(), "10.0.0.2".into()],
+                                details: vec![],
+                            },
+                        ],
+                        px(120.),
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle2, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("tv2-selection").is_none());
+            // Tab to the table body (after the two column headers) and press Down.
+            for _ in 0..8 {
+                w.press("tab", cx);
+                w.render_frame(cx);
+                if w.find("tv2").focused() == Some(true) {
+                    break;
+                }
+            }
+            assert_eq!(w.find("tv2").focused(), Some(true));
+            w.press("down", cx);
+            w.render_frame(cx);
+            let row0 = w.find(("tv2", 0usize)).bounds();
+            let sel = w.find("tv2-selection").bounds();
             assert!(row0.size.height >= ROW_MIN_HEIGHT);
             assert_eq!(sel.left(), row0.left() + px(3.));
             assert_eq!(sel.right(), row0.right() - px(3.));
             assert_eq!(sel.top(), row0.top() + px(2.));
             // Row includes its 1 px bottom divider line.
             assert_eq!(sel.bottom(), row0.bottom() - px(3.));
-            w.click(("tv", 1usize), cx);
+            w.click(("tv2", 1usize), cx);
             w.render_frame(cx);
-            let row1 = w.find(("tv", 1usize)).bounds();
-            let sel1 = w.find("tv-selection").bounds();
+            let row1 = w.find(("tv2", 1usize)).bounds();
+            let sel1 = w.find("tv2-selection").bounds();
             assert_eq!(sel1.top(), row1.top() + px(2.));
             // Sorting does not shift the header bounds because the 16 px sort
             // arrow slot is reserved on the trailing edge.
-            let hdr_before = w.find("tv-column-0").bounds();
-            w.click("tv-column-0", cx);
+            let hdr_before = w.find("tv2-column-0").bounds();
+            w.click("tv2-column-0", cx);
             w.render_frame(cx);
-            assert_eq!(w.find("tv-column-0").bounds(), hdr_before);
+            assert_eq!(w.find("tv2-column-0").bounds(), hdr_before);
         })
         .unwrap();
     }

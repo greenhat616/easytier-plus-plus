@@ -1965,8 +1965,10 @@ mod tests {
             tab_to(window, "node-table-column-0", cx);
             window.press("enter", cx);
             window.render_frame(cx);
-            // atlas, cedar, juniper after the hostname sort.
+            // atlas, cedar, juniper after the hostname sort; table starts with
+            // no selection, so Down selects atlas (0) then cedar (2).
             tab_to(window, "node-table", cx);
+            window.press("down", cx);
             window.press("down", cx);
             window.press("enter", cx);
             window.render_frame(cx);
