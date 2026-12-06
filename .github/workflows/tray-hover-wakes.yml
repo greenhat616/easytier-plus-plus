@@ -7,7 +7,12 @@ name: Tray hover wake-ups
 on:
   push:
     paths:
+      - '.gitmodules'
+      - 'vendor/gpui-fast'
       - 'crates/etd-ui/examples/tray_hover_probe.rs'
+      - 'crates/etd-ui/build.rs'
+      - 'crates/etd-ui/app-manifest.rc'
+      - 'crates/etd-ui/app.manifest.xml'
       - '.github/scripts/tray-hover-wakes.ps1'
       - '.github/workflows/tray-hover-wakes.yml'
       - 'Cargo.toml'
@@ -30,6 +35,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
       - uses: ./.github/actions/setup-tools
         with:
           tools: protoc

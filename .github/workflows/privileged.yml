@@ -15,6 +15,8 @@ on:
       - 'xtask/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.gitmodules'
+      - 'vendor/gpui-fast'
       - 'packaging/cores.toml'
       - 'rust-toolchain.toml'
       - 'mise.toml'
@@ -28,6 +30,8 @@ on:
     paths:
       - 'crates/**'
       - 'Cargo.*'
+      - '.gitmodules'
+      - 'vendor/gpui-fast'
       - '.config/**'
       - 'rust-toolchain.toml'
       - 'mise.toml'
@@ -96,6 +100,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          submodules: true
           persist-credentials: false
       - name: Install Linux libraries and network inspection tools
         if: runner.os == 'Linux'
@@ -343,6 +348,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          submodules: true
           persist-credentials: false
       - name: Install Linux libraries and network inspection tools
         if: runner.os == 'Linux'

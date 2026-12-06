@@ -1,7 +1,7 @@
 # etd-ui
 
 The desktop UI of EasyTier Desktop (UI side; binary `etd-ui` plus a library). It is built
-on GPUI through `gpui-kit` 0.11 (features `component`, `assets`, `x11`, `gpui-fast`) with
+on GPUI through `gpui-kit` 0.12 (features `component`, `assets`, `x11`, `gpui-fast`) with
 a native tray from `tray-icon` + `muda`. All views bind to `etd_app::StateStore` and send
 `etd_app::UserCommand`s through `etd_app::AppBridge`; the UI never talks to the host
 itself and never starts a kernel. Visual design is in progress: this README describes
@@ -295,6 +295,9 @@ under a unique `.bad` name. A newer file version stays intact.
   `app_id = "easytier-desktop"` and embeds `app-64.png` for X11 `_NET_WM_ICON`; the system
   tray loads the pre-rendered Triad tray PNGs and switches `light`/`dark` and `16`/`24`
   live with taskbar theme and DPI.
+- **Windows manifest:** `app.manifest.xml` is embedded in every UI executable,
+  including test and example binaries. It selects Common Controls v6 (required by
+  GPUI), per-monitor DPI awareness and the segment heap without requesting elevation.
 
 ## Platform notes
 

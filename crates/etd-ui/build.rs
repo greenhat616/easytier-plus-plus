@@ -60,10 +60,18 @@ fn main() {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=locales");
     println!("cargo:rerun-if-changed=app.rc");
+    println!("cargo:rerun-if-changed=app-manifest.rc");
+    println!("cargo:rerun-if-changed=app.manifest.xml");
     println!("cargo:rerun-if-changed=../../packaging/assets/icons/app.ico");
 
     #[cfg(target_os = "windows")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // GPUI Fast delegates the manifest to the host. Kit 0.12 no longer
+        // builds gpui-pre as a side effect of choosing Fast. TaskDialogIndirect
+        // imports Common Controls v6, so tests/examples need the manifest too.
+        embed_resource::compile_for_everything("app-manifest.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("failed to compile Windows application manifest");
         embed_resource::compile("app.rc", embed_resource::NONE)
             .manifest_required()
             .expect("failed to compile Windows icon resource app.rc");

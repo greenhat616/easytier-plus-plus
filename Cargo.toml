@@ -17,7 +17,7 @@ members = [
     "crates/etd-testkit",
     "xtask",
 ]
-# Vendored registry crates (vendor/README.md) are patched in below, not members.
+# Fork release packages (vendor/README.md) are patched in below, not members.
 exclude = ["vendor"]
 
 [workspace.package]
@@ -55,7 +55,7 @@ embed-resource = "3.0.12"
 encoding_rs = "0.8.44"
 flate2 = "1.1.11"
 futures-util = { version = "0.3.34", default-features = false }
-gpui-kit = { version = "=0.11.0", default-features = false }
+gpui-kit = { version = "=0.12.0", default-features = false }
 hmac = "0.13.0"
 hyper-util = { version = "0.1.21", default-features = false }
 image = { version = "0.25.10", default-features = false }
@@ -117,6 +117,6 @@ easytier-core = { git = "https://github.com/EasyTier/EasyTier.git", rev = "c97f3
 unused_dependencies = "allow"
 
 # Fixes we need before upstream releases them; see vendor/README.md. Remove an
-# entry with its copy once the upstream release we depend on has the fix.
+# entry with its submodule once the upstream release we depend on has the fix.
 [patch.crates-io]
-gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
+gpui-fast-windows = { path = "vendor/gpui-fast/release/gpui-fast-windows-0.1.20" }

@@ -40,6 +40,8 @@ jobs:
       ETD_HOST_CI_INSTALL: '1'
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
       - uses: ./.github/actions/setup-tools
         with:
           tools: protoc cargo-nextest
