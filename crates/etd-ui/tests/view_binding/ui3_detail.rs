@@ -362,3 +362,74 @@ fn header_badges_centre_with_the_commands(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Network detail and saved-profile views keep their header and tabs fixed
+/// while a single full-width scroller carries the page inset inside it, so
+/// the scroll bar sits on the pane's right edge.
+#[gpui_kit::test]
+fn network_and_profile_scrollers_reach_pane_right_edge(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::QUERY_NODES]);
+    let entry = make_entry(
+        "run",
+        "Office Mesh",
+        InstanceState::ReadyFull,
+        ManagementAccess::Available,
+        true,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    store.profiles.push(etd_app::Profile {
+        instance_id: InstanceId("saved".into()),
+        spec: etd_contract::v1::NetworkSpec {
+            display_name: "Saved Mesh".into(),
+            network_name: "saved-mesh".into(),
+            ..Default::default()
+        },
+        updated_at: Default::default(),
+    });
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("btn-select-instance-run", cx);
+        w.render_frame(cx);
+        let pane = w.find("page-content").bounds();
+        let overview = w.find("detail-scroll-0").bounds();
+        assert_eq!(overview.right(), pane.right());
+        let inset = etd_ui::kit::layout::page_insets(w).side;
+        assert_eq!(
+            w.find("page-overview").bounds().left(),
+            pane.left() + gpui_kit::px(1.) + inset
+        );
+        let tabs_top = w.find("tab-overview").bounds().top();
+        w.scroll(
+            "detail-scroll-0",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-80.))),
+            cx,
+        );
+        w.render_frame(cx);
+        assert_eq!(w.find("tab-overview").bounds().top(), tabs_top);
+
+        w.click("tab-nodes", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        let pane = w.find("page-content").bounds();
+        let inset = etd_ui::kit::layout::page_insets(w).side;
+        assert_eq!(w.find("detail-scroll-1").bounds().right(), pane.right());
+
+        w.click("btn-select-instance-saved", cx);
+        w.render_frame(cx);
+        let profile_scroll = w.find("detail-scroll-0").bounds();
+        assert_eq!(profile_scroll.right(), pane.right());
+        assert_eq!(
+            w.find("page-overview").bounds().left(),
+            pane.left() + gpui_kit::px(1.) + inset
+        );
+    })
+    .unwrap();
+}

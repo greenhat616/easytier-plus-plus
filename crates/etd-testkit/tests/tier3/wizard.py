@@ -86,7 +86,8 @@ def installed_in_place(service, msi, what):
 
 
 def fixed_folder(service, a):
-    """1. INSTALLFOLDER from the command line or a transform is ignored."""
+    """1. INSTALLFOLDER from the command line or a transform, and
+    ProgramFiles64Folder from the command line, are ignored."""
     writable = Path(os.environ["RUNNER_TEMP"]) / "writable-folder"
     writable.mkdir(parents=True, exist_ok=True)
     command("icacls.exe", writable, "/grant", "*S-1-5-32-545:(OI)(CI)M")  # Users: modify
@@ -100,6 +101,17 @@ def fixed_folder(service, a):
     uninstall_all("folder-command-line")
     nothing_left(service, "after the command-line folder case")
     print(f"INSTALLFOLDER={folder} on the command line: installed to {PAYLOAD}; "
+          f"nothing in the writable folder", flush=True)
+
+    # The folder action starts from [ProgramFiles64Folder] (msg#5435).
+    result = msiexec("/i", a, "folder-system-property", f"ProgramFiles64Folder={folder}")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    installed_in_place(service, a, "ProgramFiles64Folder on the command line")
+    assert not any(writable.iterdir()), list(writable.iterdir())
+    assert logged_property("folder-system-property", "INSTALLFOLDER", "S") == str(PAYLOAD) + "\\"
+    uninstall_all("folder-system-property")
+    nothing_left(service, "after the system folder case")
+    print(f"ProgramFiles64Folder={folder} on the command line: installed to {PAYLOAD}; "
           f"nothing in the writable folder", flush=True)
 
     transform = Path(os.environ["RUNNER_TEMP"]) / "folder.mst"

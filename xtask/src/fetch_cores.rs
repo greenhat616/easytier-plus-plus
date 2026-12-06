@@ -667,12 +667,20 @@ mod tests {
 
     #[test]
     fn extracts_only_listed_members() {
+        check_listed_members(zip::CompressionMethod::Stored);
+    }
+
+    #[test]
+    fn extracts_only_listed_deflated_members() {
+        check_listed_members(zip::CompressionMethod::Deflated);
+    }
+
+    fn check_listed_members(compression: zip::CompressionMethod) {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("a.zip");
         let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
+        let options = zip::write::SimpleFileOptions::default().compression_method(compression);
         for (name, body) in [
             ("easytier-linux-x86_64/easytier-core", "core"),
             ("easytier-linux-x86_64/easytier-cli", "cli"),

@@ -246,10 +246,18 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
     Ok(Some(msi))
 }
 
+/// Windows PowerShell under the Windows folder, not whichever
+/// `powershell.exe` comes first on PATH (msg#5435).
+fn windows_powershell(system_root: &Path) -> PathBuf {
+    system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+}
+
 /// Runs `EMBED_SCRIPT` with Windows PowerShell, which every Windows has.
 fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> Result<()> {
     let script = std::path::absolute(root.join(EMBED_SCRIPT))?;
-    let mut command = Command::new("powershell.exe");
+    let system_root = std::env::var_os("SystemRoot").context("SystemRoot is not set")?;
+    let powershell = windows_powershell(Path::new(&system_root));
+    let mut command = Command::new(&powershell);
     command
         .args([
             "-NoProfile",
@@ -269,7 +277,9 @@ fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> R
         .arg(msi);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
-    let status = command.status().context("cannot run powershell.exe")?;
+    let status = command
+        .status()
+        .with_context(|| format!("cannot run {}", powershell.display()))?;
     ensure!(
         status.success(),
         "{EMBED_SCRIPT} failed for language {language} ({status})"
@@ -497,6 +507,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_is_taken_from_the_windows_folder() {
+        assert_eq!(
+            windows_powershell(Path::new(r"C:\Windows")),
+            PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        );
     }
 
     #[test]

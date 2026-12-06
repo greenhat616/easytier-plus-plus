@@ -140,7 +140,7 @@ jobs:
       - name: Doctor names the fallback; package and user rules never move the verdict
         if: ${{ !cancelled() }}
         run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck -E 'test(doctor_names_the_powershell_fallback) | test(package_and_user_rules_never_move_the_verdict)' --no-fail-fast --success-output immediate
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: windows-fw-fallback-${{ matrix.os }}

@@ -113,7 +113,7 @@ jobs:
           }
           & .github/scripts/kcom-hits.ps1 -Name direct -Out $env:PM_OUT
           exit 0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: kernel-com-${{ matrix.os }}

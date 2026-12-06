@@ -28,7 +28,7 @@ env:
 
 jobs:
   version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       next: ${{ steps.version.outputs.next }}
@@ -68,7 +68,7 @@ jobs:
 
   package-windows:
     needs: version
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 90
     outputs:
       core-sha: ${{ steps.build.outputs.core-sha }}
@@ -83,6 +83,10 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           tools: protoc python
+      - name: Setup .NET 11 SDK for WiX
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
       # No build cache: a release is built from the tree alone.
       - name: Build the release binaries and the MSI (WiX 7.0.1, OSMF EULA accepted)
         id: build
@@ -168,12 +172,12 @@ jobs:
           # Every .exe and .dll: no VC++ runtime or UCRT import (crt-static).
           & $python -I .github/scripts/check-pe-imports.py $extract
           if ($LASTEXITCODE -ne 0) { throw 'a shipped binary imports a C runtime the MSI does not ship' }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows
           path: ${{ runner.temp }}/release/x86_64-pc-windows-msvc/*.msi
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-windows
           path: ${{ runner.temp }}/next/x86_64-pc-windows-msvc/*.msi
@@ -250,7 +254,7 @@ jobs:
           (cd "$x/rpm" && rpm2cpio "$rpm" | cpio -idm --quiet)
           tar --zstd -xf "$arch" -C "$x/arch"
           python3 -I "$FIXTURE_CHECK" "$x/deb" "$x/rpm" "$x/arch"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-linux
           path: |
@@ -258,7 +262,7 @@ jobs:
             ${{ runner.temp }}/release/x86_64-unknown-linux-gnu/*.rpm
             ${{ runner.temp }}/release/x86_64-unknown-linux-gnu/*.pkg.tar.zst
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-linux
           path: |
@@ -281,7 +285,7 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-windows
           path: ${{ runner.temp }}/release
@@ -311,7 +315,7 @@ jobs:
 
   smoke-windows:
     needs: [version, package-windows]
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 45
     env:
       ETD_G2_CI: '1'
@@ -324,11 +328,11 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           tools: python
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-windows
           path: ${{ runner.temp }}/release
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: smoke-windows
           path: ${{ runner.temp }}/next
@@ -354,7 +358,7 @@ jobs:
           & $python -B -u crates/etd-testkit/tests/tier3/release.py msi_release
       - name: Keep the MSI logs
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-windows-msi-logs
           path: ${{ runner.temp }}/msi-logs
@@ -377,11 +381,11 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           tools: python
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-linux
           path: ${{ runner.temp }}/release
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: smoke-linux
           path: ${{ runner.temp }}/next
@@ -410,7 +414,7 @@ jobs:
   # (scriptlets, files, upgrade, and that erasing it leaves nothing).
   smoke-rpm:
     needs: [version, package-linux]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -420,11 +424,11 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-linux
           path: ${{ runner.temp }}/pkg/release
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: smoke-linux
           path: ${{ runner.temp }}/pkg/next
@@ -439,7 +443,7 @@ jobs:
   # The same for the Arch package (no systemd in the container either).
   smoke-arch:
     needs: [version, package-linux]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -449,11 +453,11 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-linux
           path: ${{ runner.temp }}/pkg/release
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: smoke-linux
           path: ${{ runner.temp }}/pkg/next
@@ -469,16 +473,16 @@ jobs:
   # dispatch stops here with an artifact; nothing gets write permission.
   checksums:
     needs: [version, package-windows, package-linux, smoke-windows, smoke-windows-clean, smoke-linux, smoke-rpm, smoke-arch]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-windows
           path: release
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-linux
           path: release
@@ -495,7 +499,7 @@ jobs:
           fi
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ env.VERSION }}
           path: release/*
@@ -510,14 +514,14 @@ jobs:
   release:
     needs: [version, checksums]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ needs.version.outputs.version }}
           path: release
