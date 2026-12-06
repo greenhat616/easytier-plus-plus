@@ -27,16 +27,25 @@ pub(crate) fn table_header(
     div()
         .id(id)
         .role(Role::Row)
+        .w_full()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .font_weight(gpui_kit::FontWeight::NORMAL)
         .text_color(theme::text_secondary(cx))
         .border_b_1()
-        .border_color(theme::card_stroke(cx))
+        .border_color(theme::divider_stroke(cx))
         .flex()
         .flex_row()
 }
 
-const CELL_PADDING: Pixels = px(8.);
-const SORT_GLYPH: Pixels = px(12.);
-const SORT_GAP: Pixels = px(4.);
+/// WinUI TableView Standard density (`TableView_themeresources.xaml:194-213`):
+/// row min height 32 px, cell padding 12,6; trailing 16 px sort indicator
+/// with space reserved (`SortIndicator_themeresources.xaml:18-21`).
+const CELL_PADDING_X: Pixels = px(12.);
+const CELL_PADDING_Y: Pixels = px(6.);
+const ROW_MIN_HEIGHT: Pixels = px(32.);
+const SORT_GLYPH: Pixels = px(16.);
+const SORT_GAP: Pixels = px(6.);
 
 /// Include both cell insets and leave room for layout rounding. Cells are
 /// in the windows' Body text ([`crate::i18n::BODY_TEXT`]).
@@ -46,7 +55,7 @@ pub(crate) fn padded_text_width(text: &SharedString, window: &Window) -> Pixels 
         window
             .text_system()
             .shape_line(text.clone(), px(crate::i18n::BODY_TEXT), &[run], None);
-    line.width.ceil() + CELL_PADDING * 2. + px(1.)
+    line.width.ceil() + CELL_PADDING_X * 2. + px(1.)
 }
 
 #[derive(PartialEq)]
@@ -140,7 +149,9 @@ pub(crate) struct Presentation {
 
 #[derive(PartialEq)]
 pub(crate) struct RowStyle {
-    pub accent: bool,
+    /// Optional neutral tag rendered inside the first cell (e.g. own-node
+    /// marker) instead of tinting the whole row.
+    pub tag: Option<SharedString>,
     pub leaving: Option<Instant>,
     pub numeric: Vec<Option<u64>>,
 }
@@ -305,13 +316,15 @@ impl DataTable {
         let selected = self.selected == Some(row);
         let style = self.presentation.as_ref().and_then(|p| p.rows.get(row));
         let key = self.row_ids.get(row).cloned();
-        let mut cells = div().flex().flex_row().items_center();
+        let tag = style.and_then(|r| r.tag.as_ref());
+        let mut cells = div().flex().flex_row().items_center().min_h(ROW_MIN_HEIGHT);
         for (ix, width) in widths.iter().copied().enumerate() {
             let mut cell = div()
                 .w(width)
+                .min_h(ROW_MIN_HEIGHT)
                 .flex_shrink_0()
-                .px(CELL_PADDING)
-                .py_2()
+                .px(CELL_PADDING_X)
+                .py(CELL_PADDING_Y)
                 .flex()
                 .flex_row()
                 .gap_2()
@@ -335,38 +348,82 @@ impl DataTable {
                 .map(|(column, key)| gpui_kit::ElementId::from(format!("{key}-{column}")))
                 .unwrap_or_else(|| ("cell", ix).into());
             let value = data.cells.get(ix).cloned().unwrap_or_default();
-            cells = cells.child(
-                cell.id(cell_id)
-                    .test_support()
-                    .role(Role::Cell)
-                    .aria_label(value.clone())
-                    .child(div().min_w_0().truncate().child(value)),
-            );
+            let cell_label = if ix == 0
+                && let Some(tag) = tag
+            {
+                SharedString::from(format!("{value} ({tag})"))
+            } else {
+                value.clone()
+            };
+            let mut cell = cell
+                .id(cell_id)
+                .test_support()
+                .role(Role::Cell)
+                .aria_label(cell_label)
+                .child(div().min_w_0().truncate().child(value));
+            if ix == 0
+                && let Some(tag) = tag
+            {
+                cell = cell.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "{}-tag",
+                            key.as_deref().unwrap_or(self.id)
+                        )))
+                        .test_support()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(theme::subtle_fill_secondary(cx))
+                        .border_1()
+                        .border_color(theme::divider_stroke(cx))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(theme::text_secondary(cx))
+                        .child(tag.clone()),
+                );
+            }
+            cells = cells.child(cell);
         }
         let handle = focus.clone();
-        let fill = if style.is_some_and(|r| r.accent) {
-            use gpui_kit::component::ActiveTheme as _;
-            cx.theme().primary.opacity(if self.hovered == Some(row) {
-                0.18
-            } else {
-                0.10
-            })
-        } else if selected || self.hovered == Some(row) {
-            theme::subtle_fill_secondary(cx)
-        } else {
-            gpui_kit::transparent_black()
+        // WinUI TableView row states (TableView_themeresources.xaml:11-118):
+        // rest transparent, hover/selected SubtleFillColorSecondary,
+        // selected+hover and pressed SubtleFillColorTertiary; discrete (no
+        // colour animation).
+        let hovered = self.hovered == Some(row);
+        let fill = match (selected, hovered) {
+            (true, true) => theme::subtle_fill_tertiary(cx),
+            (true, false) | (false, true) => theme::subtle_fill_secondary(cx),
+            (false, false) => gpui_kit::transparent_black(),
         };
-        let fill = super::implicit::background(
-            (
-                key.clone()
-                    .map(gpui_kit::ElementId::from)
-                    .unwrap_or_else(|| (self.id, row).into()),
-                "fill",
-            ),
-            fill,
-            window,
-            cx,
-        );
+        let pressed = theme::subtle_fill_tertiary(cx);
+        let mut row_bar = div()
+            .id(SharedString::from(format!("{}-bar-{row}", self.id)))
+            .relative()
+            .w_full()
+            .min_h(ROW_MIN_HEIGHT)
+            .bg(fill)
+            .active(move |s| s.bg(pressed))
+            .child(cells);
+        if selected {
+            use gpui_kit::component::ActiveTheme as _;
+            // `PART_SelectionIndicator` (TableView.xaml:561, margin :8):
+            // 1 px accent outline, 4 px corners, inset 3,2.
+            row_bar = row_bar.child(
+                div()
+                    .id(SharedString::from(format!("{}-selection", self.id)))
+                    .test_support()
+                    .absolute()
+                    .top(px(2.))
+                    .bottom(px(2.))
+                    .left(px(3.))
+                    .right(px(3.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(cx.theme().primary),
+            );
+        }
         let id = self
             .row_ids
             .get(row)
@@ -380,7 +437,6 @@ impl DataTable {
             .test_support()
             .role(Role::Row)
             .aria_selected(selected)
-            .bg(fill)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let Some(row) = this.current_row(row, hover_key.as_ref()) else {
                     return;
@@ -393,7 +449,7 @@ impl DataTable {
                 cx.notify();
             }))
             .border_b_1()
-            .border_color(theme::card_stroke(cx))
+            .border_color(theme::divider_stroke(cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let Some(row) = this.current_row(row, click_key.as_ref()) else {
                     return;
@@ -402,13 +458,22 @@ impl DataTable {
                 this.toggle(row);
                 cx.notify();
             }))
-            .child(cells);
+            .child(row_bar);
         if !self.row_ids.is_empty() {
             item = item.aria_label(
                 data.cells
                     .iter()
-                    .map(|s| s.as_ref())
-                    .collect::<Vec<&str>>()
+                    .enumerate()
+                    .map(|(ix, s)| {
+                        if ix == 0
+                            && let Some(tag) = tag
+                        {
+                            format!("{s} ({tag})")
+                        } else {
+                            s.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
                     .join(" · "),
             );
         }
@@ -523,6 +588,10 @@ pub(crate) fn element_table(
     )
     .role(Role::Table)
     .aria_label(label)
+    .rounded(px(4.))
+    .border_1()
+    .border_color(theme::divider_stroke(cx))
+    .overflow_hidden()
     .into_any_element()
 }
 
@@ -542,10 +611,12 @@ pub(crate) fn element_table_row(
         .role(Role::Row)
         .aria_label(label)
         .min_w(min_width)
+        .min_h(ROW_MIN_HEIGHT)
         .flex()
         .flex_row()
+        .items_center()
         .border_b_1()
-        .border_color(theme::card_stroke(cx))
+        .border_color(theme::divider_stroke(cx))
         .children(
             columns
                 .iter()
@@ -566,8 +637,8 @@ fn element_cell(
     let cell = div()
         .id(id)
         .role(role)
-        .px(CELL_PADDING)
-        .py_2()
+        .px(CELL_PADDING_X)
+        .py(CELL_PADDING_Y)
         .min_w_0()
         .child(content);
     match width {
@@ -670,7 +741,29 @@ impl Render for DataTable {
                 .and_then(|p| p.columns.get(ix))
                 .map(|slug| SharedString::from(format!("{id}-header-{slug}")))
                 .unwrap_or_else(|| SharedString::from(format!("{id}-column-{ix}")));
-            let mut button = div()
+            let sort_indicator = div()
+                .size(SORT_GLYPH)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(self.sort.filter(|&(sort_col, _)| sort_col == ix).map(
+                    |(_, descending)| {
+                        let angle = if descending {
+                            -std::f32::consts::FRAC_PI_2
+                        } else {
+                            std::f32::consts::FRAC_PI_2
+                        };
+                        gpui_kit::svg()
+                            .path("fluent/arrow-left.svg")
+                            .size(SORT_GLYPH)
+                            .text_color(theme::text_secondary(cx))
+                            .with_transformation(gpui_kit::Transformation::rotate(
+                                gpui_kit::radians(angle),
+                            ))
+                    },
+                ));
+            let button = div()
                 .id(key.clone())
                 .test_support()
                 .role(Role::ColumnHeader)
@@ -679,29 +772,18 @@ impl Render for DataTable {
                 .flex_row()
                 .items_center()
                 .gap(SORT_GAP)
-                .px(CELL_PADDING)
-                .py_2()
+                .px(CELL_PADDING_X)
+                .py(CELL_PADDING_Y)
+                .min_h(ROW_MIN_HEIGHT)
                 .w(width)
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .child(col.label.clone())
+                .child(div().flex_1().min_w_0().truncate().child(col.label.clone()))
+                .child(sort_indicator)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sort_column(ix);
                     cx.notify();
                 }));
-            if let Some((sort_col, descending)) = self.sort
-                && sort_col == ix
-            {
-                button = button.child(super::navigation::glyph(
-                    if descending {
-                        "fluent/chevron-down.svg"
-                    } else {
-                        "fluent/chevron-up.svg"
-                    },
-                    12.,
-                    theme::text_secondary(cx),
-                ));
-            }
             header = header.child(keyboard_focus(key, move |f| {
                 button.track_focus(f).into_any_element()
             }));
@@ -720,6 +802,7 @@ impl Render for DataTable {
             div()
                 .id(id)
                 .test_support()
+                .w_full()
                 .min_w(total_width)
                 .track_focus(focus)
                 .on_key_down(key_down)
@@ -741,13 +824,78 @@ impl Render for DataTable {
             cx,
         )
         .role(Role::Table)
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme::divider_stroke(cx))
+        .overflow_hidden()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{AppContext as _, TestAppContext, WindowOptions, test::TestWindowExt as _};
     use std::time::Duration;
+
+    #[gpui_kit::test]
+    fn table_view_selection_outline_and_row_metrics(cx: &mut TestAppContext) {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| {
+                    DataTable::new(
+                        "tv",
+                        vec![
+                            Column {
+                                label: "Name".into(),
+                                width: px(160.),
+                            },
+                            Column {
+                                label: "IP".into(),
+                                width: px(160.),
+                            },
+                        ],
+                        vec![
+                            Row {
+                                cells: vec!["alpha".into(), "10.0.0.1".into()],
+                                details: vec![],
+                            },
+                            Row {
+                                cells: vec!["beta".into(), "10.0.0.2".into()],
+                                details: vec![],
+                            },
+                        ],
+                        px(120.),
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let row0 = w.find(("tv", 0usize)).bounds();
+            let sel = w.find("tv-selection").bounds();
+            assert!(row0.size.height >= ROW_MIN_HEIGHT);
+            assert_eq!(sel.left(), row0.left() + px(3.));
+            assert_eq!(sel.right(), row0.right() - px(3.));
+            assert_eq!(sel.top(), row0.top() + px(2.));
+            // Row includes its 1 px bottom divider line.
+            assert_eq!(sel.bottom(), row0.bottom() - px(3.));
+            w.click(("tv", 1usize), cx);
+            w.render_frame(cx);
+            let row1 = w.find(("tv", 1usize)).bounds();
+            let sel1 = w.find("tv-selection").bounds();
+            assert_eq!(sel1.top(), row1.top() + px(2.));
+            // Sorting does not shift the header bounds because the 16 px sort
+            // arrow slot is reserved on the trailing edge.
+            let hdr_before = w.find("tv-column-0").bounds();
+            w.click("tv-column-0", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("tv-column-0").bounds(), hdr_before);
+        })
+        .unwrap();
+    }
 
     #[test]
     fn arrivals_follow_inserted_ids_across_polls_and_reordering() {

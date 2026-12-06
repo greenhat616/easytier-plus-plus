@@ -136,7 +136,7 @@ fn peer_table(scope: &str, stats: &TrafficStats) -> AnyElement {
         .peers
         .iter()
         .map(|peer| RowStyle {
-            accent: false,
+            tag: None,
             leaving: None,
             numeric: vec![
                 Some(peer.peer_id.into()),

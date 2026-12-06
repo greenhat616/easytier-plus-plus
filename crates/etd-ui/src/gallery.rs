@@ -2960,6 +2960,8 @@ mod tests {
                     window.click(id, cx);
                     window.render_frame(cx);
                     if page == pages::Specimen::Table {
+                        window.click("node-table-column-0", cx);
+                        window.render_frame(cx);
                         window.click(("node-table", 0usize), cx);
                         window.render_frame(cx);
                         assert_eq!(window.find(("node-table", 0usize)).expanded(), Some(true));
