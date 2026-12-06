@@ -1,0 +1,230 @@
+"""The Windows MSI's wizard, fixed folder and languages (topic#142).
+
+Uses ETD_MSI_A (0.1.0) and ETD_MSI_B (0.1.1) from privileged.yml, the
+packages `cargo xtask dist` builds with the zh-CN language transform
+embedded. On one disposable runner:
+
+1. the install folder cannot be moved: INSTALLFOLDER=<a folder users can
+   write> on the command line, or the same through a transform's Property
+   row, still installs to Program Files\\EasyTier Desktop, and the service
+   runs that payload's etd-host;
+2. languages: the default install is English (1033); TRANSFORMS=:2052
+   installs the embedded Chinese transform (2052). Whether Windows Installer
+   picks the transform by itself for a Chinese UI language is printed, not
+   asserted: the runner's UI language is English;
+3. the wizard, driven through UI Automation (msi_wizard.ps1), with a
+   screenshot of every page: install, upgrade, repair and remove in English,
+   and a Chinese install. msiexec runs elevated here (MsiRunningElevated),
+   so the finish page has no launch check box and nothing is launched;
+4. a basic-UI install (/qb) launches nothing either.
+"""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import psutil
+
+from service import Service, command, eventually, require_runner
+from inventory import digest
+from package import (LOGS, PAYLOAD, app_path, msiexec, nothing_left, payload_image, products,
+                     serving)
+
+HERE = Path(__file__).parent
+SHOTS = Path(os.environ.get("RUNNER_TEMP", ".")) / "msi-wizard"
+POWERSHELL = Path(os.environ["SystemRoot"]) / r"System32\WindowsPowerShell\v1.0\powershell.exe"
+
+
+def powershell(script, *args, timeout=1800):
+    result = command(POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                     "-File", HERE / script, *args, check=False, timeout=timeout)
+    print(result.stdout, end="", flush=True)
+    assert result.returncode == 0, f"{script} failed ({result.returncode}): {result.stderr}"
+    return result.stdout
+
+
+def log_text(name):
+    raw = (LOGS / f"{name}.log").read_bytes()
+    return raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
+
+
+def logged_property(name, prop, side):
+    """A property's final value in msiexec's log; side "C" is the client
+    (dialogs), "S" the server (execute sequence)."""
+    prefix = f"Property({side}): {prop} = "
+    values = [line.strip()[len(prefix):] for line in log_text(name).splitlines()
+              if line.strip().startswith(prefix)]
+    return values[-1] if values else None
+
+
+def product_language(code):
+    import ctypes
+    from ctypes import wintypes
+    info = ctypes.WinDLL("msi").MsiGetProductInfoW
+    info.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPWSTR,
+                     ctypes.POINTER(wintypes.DWORD)]
+    info.restype = wintypes.UINT
+    size = wintypes.DWORD(64)
+    buffer = ctypes.create_unicode_buffer(size.value)
+    assert info(code, "Language", buffer, ctypes.byref(size)) == 0
+    return buffer.value
+
+
+def ui_processes():
+    return [p.info for p in psutil.process_iter(["pid", "name", "username"])
+            if (p.info["name"] or "").lower() == "etd-ui.exe"]
+
+
+def uninstall_all(what):
+    for code, _ in products():
+        result = msiexec("/x", code, f"uninstall-{what}")
+        assert result.returncode == 0, f"msiexec exited {result.returncode}"
+
+
+def installed_in_place(service, msi, what):
+    [(code, _)] = products()
+    serving(service, what)
+    assert (PAYLOAD / "etd-host.exe").is_file(), f"{what}: no payload in {PAYLOAD}"
+    assert digest(service.host) == digest(payload_image(msi)), f"{what}: service image"
+    assert app_path() == (str(PAYLOAD / "etd-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
+    return code
+
+
+def fixed_folder(service, a):
+    """1. INSTALLFOLDER from the command line or a transform is ignored."""
+    writable = Path(os.environ["RUNNER_TEMP"]) / "writable-folder"
+    writable.mkdir(parents=True, exist_ok=True)
+    command("icacls.exe", writable, "/grant", "*S-1-5-32-545:(OI)(CI)M")  # Users: modify
+    folder = str(writable) + "\\"
+
+    result = msiexec("/i", a, "folder-command-line", f"INSTALLFOLDER={folder}")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    installed_in_place(service, a, "INSTALLFOLDER on the command line")
+    assert not any(writable.iterdir()), list(writable.iterdir())
+    assert logged_property("folder-command-line", "INSTALLFOLDER", "S") == str(PAYLOAD) + "\\"
+    uninstall_all("folder-command-line")
+    nothing_left(service, "after the command-line folder case")
+    print(f"INSTALLFOLDER={folder} on the command line: installed to {PAYLOAD}; "
+          f"nothing in the writable folder", flush=True)
+
+    transform = Path(os.environ["RUNNER_TEMP"]) / "folder.mst"
+    powershell("msi_transform.ps1", "-Msi", a, "-Folder", folder, "-Out", transform)
+    result = msiexec("/i", a, "folder-transform", f"TRANSFORMS={transform}")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    installed_in_place(service, a, "INSTALLFOLDER from a transform")
+    assert not any(writable.iterdir()), list(writable.iterdir())
+    uninstall_all("folder-transform")
+    nothing_left(service, "after the transform folder case")
+    print(f"a transform setting INSTALLFOLDER={folder}: installed to {PAYLOAD}; nothing in "
+          f"the writable folder", flush=True)
+
+
+def languages(service, a):
+    """2. English by default; the embedded transform is Chinese."""
+    result = msiexec("/i", a, "language-default")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    code = installed_in_place(service, a, "default language")
+    assert product_language(code) == "1033", product_language(code)
+    uninstall_all("language-default")
+
+    result = msiexec("/i", a, "language-2052", "TRANSFORMS=:2052")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    code = installed_in_place(service, a, "Chinese transform")
+    assert product_language(code) == "2052", product_language(code)
+    assert logged_property("language-2052", "ProductLanguage", "S") == "2052"
+    uninstall_all("language-2052")
+    nothing_left(service, "after the language cases")
+    ui = subprocess.run([POWERSHELL, "-NoProfile", "-Command", "(Get-UICulture).Name"],
+                        capture_output=True, text=True, check=False,
+                        creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+    print(f"languages: default install 1033, TRANSFORMS=:2052 installs 2052 with the Chinese "
+          f"strings; automatic choice for a Chinese UI language not shown here (runner UI "
+          f"language {ui})", flush=True)
+
+
+def wizard(name, action, target, steps, properties=()):
+    started = time.monotonic()
+    log = LOGS / f"{name}.log"
+    LOGS.mkdir(parents=True, exist_ok=True)
+    output = powershell("msi_wizard.ps1", "-Action", action, "-Target", target, "-Log", log,
+                        "-Shots", SHOTS, "-Prefix", name, "-Steps", ",".join(steps),
+                        "-Properties", ",".join(properties))
+    code = int(output.strip().splitlines()[-1].split()[-1])
+    print(f"wizard {name}: exit {code} after {time.monotonic() - started:.1f}s", flush=True)
+    assert code == 0, f"{name}: msiexec exited {code}"
+    return output
+
+
+def no_launch(output, name):
+    """The finish page offered no launch and Finish started nothing."""
+    finish = [line for line in output.splitlines() if line.startswith("checkboxes ")][-1]
+    assert finish.split(": ", 1)[1].startswith("0"), f"{name}: {finish}"
+    assert logged_property(name, "MsiRunningElevated", "C") == "1", \
+        f"{name}: the client was not elevated"
+    assert logged_property(name, "WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT", "C") is None
+    time.sleep(5)
+    assert not ui_processes(), f"{name}: etd-ui started: {ui_processes()}"
+
+
+def wizards(service, a, b):
+    """3. Every page of install, upgrade, repair and remove."""
+    output = wizard("wizard-install", "/i", a, ["Next", "Install", "Finish"])
+    no_launch(output, "wizard-install")
+    installed_in_place(service, a, "wizard install")
+
+    output = wizard("wizard-upgrade", "/i", b, ["Next", "Install", "Finish"])
+    no_launch(output, "wizard-upgrade")
+    [(code, version)] = products()
+    assert version == "0.1.1", products()
+    installed_in_place(service, b, "wizard upgrade")
+
+    wizard("wizard-repair", "/i", b, ["Next", "Repair", "Repair", "Finish"])
+    installed_in_place(service, b, "wizard repair")
+    wizard("wizard-remove", "/i", b, ["Next", "Remove", "Remove", "Finish"])
+    eventually("product removed", products, lambda found: not found, timeout=60)
+    nothing_left(service, "after the wizard removal")
+    print("wizard: install, upgrade, repair and remove went through their pages; no launch "
+          "check box for the elevated client and nothing launched", flush=True)
+
+    output = wizard("wizard-zh", "/i", a, ["下一步", "安装", "完成"], ["TRANSFORMS=:2052"])
+    no_launch(output, "wizard-zh")
+    pages = "\n".join(line for line in output.splitlines() if line.startswith("page "))
+    assert "安装向导" in pages, pages
+    code = installed_in_place(service, a, "Chinese wizard install")
+    assert product_language(code) == "2052"
+    uninstall_all("wizard-zh")
+    nothing_left(service, "after the Chinese wizard")
+    print("Chinese wizard: pages in Chinese, installed as language 2052", flush=True)
+
+
+def basic_ui(service, a):
+    """4. /qb shows progress only: no finish page, no launch."""
+    LOGS.mkdir(parents=True, exist_ok=True)
+    result = command("msiexec.exe", "/i", a, "/qb", "/norestart", "/l*v", LOGS / "basic-ui.log",
+                     check=False, timeout=900)
+    assert result.returncode == 0, f"msiexec /qb exited {result.returncode}"
+    installed_in_place(service, a, "basic UI install")
+    time.sleep(5)
+    assert not ui_processes(), f"/qb started etd-ui: {ui_processes()}"
+    uninstall_all("basic-ui")
+    nothing_left(service, "after the basic UI install")
+    print("/qb install: nothing launched", flush=True)
+
+
+def msi_wizard():
+    service = Service()
+    a, b = (Path(os.environ[name]) for name in ("ETD_MSI_A", "ETD_MSI_B"))
+    assert not products(), products()
+    assert not ui_processes(), ui_processes()
+    fixed_folder(service, a)
+    languages(service, a)
+    basic_ui(service, a)
+    wizards(service, a, b)
+
+
+if __name__ == "__main__":
+    require_runner()
+    assert sys.platform == "win32", "the MSI case runs on Windows"
+    {"msi_wizard": msi_wizard}[sys.argv[1]]()
