@@ -1654,6 +1654,7 @@ pub fn render_editor(
         t!("UI3-editor.contents"),
         &names,
         &view.editor.scroll,
+        window,
         cx,
     );
     let toc_toggle: Handler = Rc::new(cx.listener(|this, _, _, cx| {

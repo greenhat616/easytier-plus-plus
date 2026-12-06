@@ -22,6 +22,14 @@ fn new_network_leads_with_basic_fields_and_folds_the_groups(cx: &mut TestAppCont
     cx.update_window(harness.window, |_, w, cx| {
         w.click("btn-new-network", cx);
         w.render_frame(cx);
+        // "New network" is a pane item: the open editor selects it and the
+        // pane's indicator marks it.
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        assert_eq!(w.find("btn-new-network").selected(), Some(true));
+        let item = w.find("btn-new-network").bounds();
+        let indicator = w.find("pro-nav-indicator").bounds();
+        assert!(indicator.top() >= item.top() && indicator.bottom() <= item.bottom());
         let first_group = w.find("editor-identity").bounds().origin.y;
         for id in [
             "editor-display-name",

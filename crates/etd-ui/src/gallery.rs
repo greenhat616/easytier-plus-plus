@@ -756,7 +756,7 @@ impl Render for Gallery {
             ),
             Page::Data(page) => (page.title(), data_pages::page(self, page, cx)),
             Page::Editor(page) => (page.title(), editor_pages::page(self, page, cx)),
-            Page::Kit(page) => (page.title(), pages::kit_page(self, page, window, cx)),
+            Page::Kit(page) => (page.title(), pages::kit_page(self, page, cx)),
             Page::Settings => (t!("gallery.settings"), pages::settings_page(self, cx)),
             Page::BasicInput => (
                 t!("gallery.basic_input"),
@@ -1904,20 +1904,6 @@ mod tests {
                 window.press("enter", cx);
                 window.render_frame(cx);
             };
-            open(window, cx, "kit-footer");
-            let footer = window.find("pane-settings").bounds();
-            window.scroll(
-                "sample-pane",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
-                cx,
-            );
-            window.render_frame(cx);
-            assert_eq!(window.find("pane-settings").bounds(), footer);
-            assert!(window.find("pane-report").visible());
-            tab_to(window, "pane-settings", cx);
-            window.press("enter", cx);
-            window.render_frame(cx);
-            assert_eq!(window.find("pane-settings").selected(), Some(true));
             open(window, cx, "kit-list");
             tab_to(window, "nodes-list", cx);
             window.press("down", cx);
@@ -1947,7 +1933,9 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find(("result", 2usize)).visible());
             assert!(window.try_find(("result", 0usize)).is_none());
-            open(window, cx, "kit-toc");
+            // The table of contents is a Navigation sample.
+            window.click("gallery-nav-navigation", cx);
+            window.render_frame(cx);
             tab_to(window, "section-links-2", cx);
             window.press("enter", cx);
             window.render_frame(cx);
@@ -1983,20 +1971,13 @@ mod tests {
             use gpui_kit::ElementId;
             for (page, id, label, insets) in [
                 (
-                    "kit-groups",
-                    "pane-networks".into(),
+                    "gallery-nav-navigation",
+                    "nav-item-networks".into(),
                     t!("kit.networks"),
-                    24.,
-                ),
-                ("kit-groups", "pane-report".into(), t!("kit.cleanup"), 84.),
-                (
-                    "kit-footer",
-                    "pane-settings".into(),
-                    t!("gallery.settings"),
-                    48.,
+                    32.,
                 ),
                 (
-                    "kit-badges",
+                    "gallery-nav-feedback",
                     (ElementId::from("badge-dot"), "caption").into(),
                     t!("kit.attention"),
                     0.,
@@ -2032,14 +2013,16 @@ mod tests {
                     0.,
                 ),
                 (
-                    "kit-toc",
+                    "gallery-nav-navigation",
                     "section-links-2".into(),
                     t!("UI3-detail.network.routes"),
-                    48.,
+                    16.,
                 ),
             ] {
-                window.click("gallery-nav-kit", cx);
-                window.render_frame(cx);
+                if page.starts_with("kit-") {
+                    window.click("gallery-nav-kit", cx);
+                    window.render_frame(cx);
+                }
                 window.click(page, cx);
                 window.render_frame(cx);
                 assert!(

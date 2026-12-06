@@ -192,11 +192,20 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
             harness.controller.model.read(cx).detail_tab,
             etd_ui::model::DetailTab::Overview
         );
-        assert!(window.find("pro-network-indicator").visible());
+        assert!(window.find("pro-nav-indicator").visible());
         assert!(window.try_find("nav-access").is_none());
+        // One indicator serves the whole pane body, as in WinUI; without
+        // motion it lands on the new item at once.
+        cx.set_reduce_motion(true);
         window.click("nav-reclaim", cx);
         assert_eq!(window.find("nav-reclaim").selected(), Some(true));
-        assert!(window.try_find("pro-network-indicator").is_none());
+        window.render_frame(cx);
+        let reclaim = window.find("nav-reclaim").bounds();
+        let indicator = window.find("pro-nav-indicator").bounds();
+        assert!(
+            indicator.top() >= reclaim.top() && indicator.bottom() <= reclaim.bottom(),
+            "{indicator:?} {reclaim:?}"
+        );
         window.click("nav-host-logs", cx);
         assert_eq!(window.find("nav-host-logs").selected(), Some(true));
         window.click("pro-nav-toggle", cx);
@@ -241,7 +250,7 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
         let row = w.find("btn-select-instance-a").bounds();
         assert_eq!(row.origin.x, pane.origin.x + px(4.));
         assert_eq!(row.right(), pane.right() - px(4.));
-        for id in ["nav-host-logs", "pro-settings"] {
+        for id in ["nav-host-logs", "pro-settings", "btn-new-network"] {
             let item = w.find(id).bounds();
             assert_eq!(
                 (item.origin.x, item.right()),
@@ -249,9 +258,17 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
                 "{id}"
             );
         }
+        // Headers span the pane in a 40 px row, the items' stride, so the
+        // indicator can move across them.
         for id in ["nav-instances", "nav-system"] {
-            assert_eq!(w.find(id).bounds().origin.x, row.origin.x, "{id}");
+            let header = w.find(id).bounds();
+            assert_eq!(header.origin.x, pane.origin.x, "{id}");
+            assert_eq!(header.size.height, px(40.), "{id}");
         }
+        assert_eq!(
+            row.top() - w.find("nav-instances").bounds().bottom(),
+            px(2.)
+        );
         // The pane toggle sits in a 40 px slot inside the same 4 px margin, in
         // both widths.
         let toggle = w.find("pro-nav-toggle").bounds();
@@ -263,10 +280,6 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
         assert_eq!(toggle.center().x, row.origin.x + px(20.));
         w.click("pro-nav-toggle", cx);
         w.render_frame(cx);
-        // A command, not a selectable row: it keeps its own width.
-        let new_network = w.find("btn-new-network").bounds();
-        assert_eq!(new_network.origin.x, row.origin.x);
-        assert!(new_network.right() < row.right());
     })
     .unwrap();
 }
@@ -299,7 +312,7 @@ fn inserting_a_network_above_the_selection_keeps_the_indicator_on_its_row(cx: &m
     cx.update_window(harness.window, |_, w, _| {
         let row = w.find("btn-select-instance-selected");
         assert_eq!(row.selected(), Some(true));
-        let indicator = w.find("pro-network-indicator").bounds();
+        let indicator = w.find("pro-nav-indicator").bounds();
         assert!(indicator.origin.y >= row.bounds().origin.y);
         assert!(indicator.bottom() <= row.bounds().bottom());
     })
