@@ -294,7 +294,7 @@ fn gallery_shell(
     cx: &mut Context<Gallery>,
 ) -> AnyElement {
     use crate::kit::navigation::{
-        NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, nav_view_item,
+        NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, nav_settings_item, nav_view_item,
     };
     use crate::kit::navigation_view::{OPEN_PANE_LENGTH, PaneDisplayMode, navigation_view};
     let entries = gallery_pages();
@@ -321,26 +321,31 @@ fn gallery_shell(
                 let (page, id, label, icon) = entries[ix];
                 let entity = entity.clone();
                 let state = state.clone();
-                nav_view_item(
-                    id,
-                    Some(icon),
-                    label,
-                    0,
-                    ix == selected,
-                    None,
-                    frame.compact,
-                    move |_: &mut Window, cx: &mut App| {
-                        state.update(cx, |s, _| s.close_overlay());
-                        entity
-                            .update(cx, |this, cx| {
-                                this.nav_from = gallery_page_index(this.page);
-                                this.page = page;
-                                cx.notify();
-                            })
-                            .ok();
-                    },
-                    cx,
-                )
+                let on_click = move |_: &mut Window, cx: &mut App| {
+                    state.update(cx, |s, _| s.close_overlay());
+                    entity
+                        .update(cx, |this, cx| {
+                            this.nav_from = gallery_page_index(this.page);
+                            this.page = page;
+                            cx.notify();
+                        })
+                        .ok();
+                };
+                if ix == settings {
+                    nav_settings_item(id, icon, label, ix == selected, frame.compact, on_click, cx)
+                } else {
+                    nav_view_item(
+                        id,
+                        Some(icon),
+                        label,
+                        0,
+                        ix == selected,
+                        None,
+                        frame.compact,
+                        on_click,
+                        cx,
+                    )
+                }
             };
             let mut list = div().flex().flex_col();
             for ix in 0..settings {
@@ -2905,11 +2910,14 @@ mod tests {
                 cx.advance_clock(Duration::from_millis(400));
                 cx.run_until_parked();
                 // NavigationView selection indicator: same-level slide,
-                // different-level in-place shrink/grow, and body → footer clip.
+                // different-level in-place shrink/grow, nested → footer, and
+                // same-level body → footer (Home → Settings) list clipping.
                 for (target, label) in [
                     ("nav-item-4", "same"),
                     ("nav-item-3", "diff"),
                     ("nav-item-5", "footer"),
+                    ("nav-item-0", "footer-to-home"),
+                    ("nav-item-5", "home-footer"),
                 ] {
                     cx.update_window(handle, |_, window, cx| {
                         window.click(target, cx);
