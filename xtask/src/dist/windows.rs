@@ -406,10 +406,11 @@ mod tests {
             assert!(!text.contains(&format!("[{dialog}]")), "{dialog}");
         }
         assert!(text.contains(r#"<UIRef Id="WixUI_Common" />"#));
+        // One line at a time: a Windows checkout may end lines with CRLF.
         assert!(text.contains(
-            r#"<SetDirectory Id="INSTALLFOLDER" Action="SetInstallFolder" Sequence="both"
-                  Value="[ProgramFiles64Folder]EasyTier Desktop\" />"#
+            r#"<SetDirectory Id="INSTALLFOLDER" Action="SetInstallFolder" Sequence="both""#
         ));
+        assert!(text.contains(r#"Value="[ProgramFiles64Folder]EasyTier Desktop\" />"#));
         assert_eq!(text.matches("<SetDirectory ").count(), 1);
         assert!(!text.contains("Secure=\"yes\""));
         // The checkbox exists only for an unelevated client, and Finish
