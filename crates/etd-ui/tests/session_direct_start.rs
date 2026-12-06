@@ -297,12 +297,17 @@ fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
                     CauseClass::Error,
                     "{how}: {report:?}"
                 );
+                assert_eq!(
+                    report.causes[0].reason.as_deref(),
+                    Some("host_running"),
+                    "{how}: {report:?}"
+                );
             }
             other => panic!("{how}: expected a reported failure, got {other:?}"),
         }
         let text = error.user_text();
-        assert!(
-            text.starts_with("The clean-up stopped with an error: ") && !text.contains("exit code"),
+        assert_eq!(
+            text, "An Easytier++ background service is still running. Stop it before cleaning up.",
             "{how}: {text}"
         );
         assert!(!error.details().is_empty(), "{how}");

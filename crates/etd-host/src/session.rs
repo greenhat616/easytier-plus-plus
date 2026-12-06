@@ -118,6 +118,38 @@ fn enter(layout: &HostLayout) -> Result<MaintenanceLock> {
     Ok(command)
 }
 
+/// A live privileged host owns the shared lock; distinguish its refusal
+/// from I/O failures and give the caller an action-appropriate message.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SessionHostBusy {
+    Start,
+    Reclaim,
+}
+
+impl fmt::Display for SessionHostBusy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Start => "another Easytier++ privileged host is already running; stop it before starting a new session",
+            Self::Reclaim => "an Easytier++ privileged host is still running; stop it before cleaning up",
+        })
+    }
+}
+
+impl std::error::Error for SessionHostBusy {}
+
+fn lock_session(
+    layout: &HostLayout,
+    busy: SessionHostBusy,
+) -> Result<etd_sysfx_os::service::HostLock> {
+    NativeHostFilesystem.lock(layout).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            std::io::Error::new(error.kind(), busy).into()
+        } else {
+            error.into()
+        }
+    })
+}
+
 /// Whether an open record of another user's session root blocks this
 /// session (doc#13 #ownership). `cores`: that root's kernel store;
 /// `stores`: the kernel stores of every verified session root.
@@ -366,14 +398,14 @@ async fn prepare_cores(layout: &HostLayout) -> Result<()> {
 }
 
 /// The run's lock order (doc#13 #ownership): maintenance lock; inside it the
-/// service checks, the protected tree, the host lock (the service's), then
+/// service checks, the host lock (the service's), the protected tree, then
 /// machine-wide reconciliation and the kernel store; then the maintenance
-/// lock goes and the host serves holding the host lock. Reconciling under
-/// the host lock as well means no other privileged host is writing the
-/// ledgers it reads, and a running one is reported as such, not as
-/// leftovers.
+/// lock goes and the host serves holding the host lock. Inspecting the
+/// tree and ledgers under the host lock means no other privileged host is
+/// writing them, and a running one is reported as such, not as leftovers.
 pub(super) async fn acquire(layout: &HostLayout) -> Result<LayoutLock> {
     let command = enter(layout)?;
+    let lock = lock_session(layout, SessionHostBusy::Start)?;
     NativeHostFilesystem
         .prepare_session(layout)
         .map_err(refusal)?;
@@ -390,7 +422,7 @@ pub(super) async fn acquire(layout: &HostLayout) -> Result<LayoutLock> {
     );
     std::env::set_current_dir(layout.state.parent().context("missing session root")?)?;
     let guard = LayoutLock::new(
-        NativeHostFilesystem.lock(layout)?,
+        lock,
         endpoint(HostMode::ElevatedSession, layout)?,
         HostForm::ElevatedSession,
     );
@@ -404,6 +436,7 @@ pub(super) async fn acquire(layout: &HostLayout) -> Result<LayoutLock> {
 /// `reclaim --mode elevated-session`: the current user's own root.
 pub(super) async fn reclaim_own(layout: &HostLayout, purge: bool) -> Result<()> {
     let _command = enter(layout)?;
+    let _guard = lock_session(layout, SessionHostBusy::Reclaim)?;
     if !layout.state.try_exists()? {
         println!("No elevated session state for this user; nothing to reclaim");
         return Ok(());
@@ -411,7 +444,6 @@ pub(super) async fn reclaim_own(layout: &HostLayout, purge: bool) -> Result<()> 
     NativeHostFilesystem
         .validate_session(layout)
         .map_err(refusal)?;
-    let _guard = NativeHostFilesystem.lock(layout)?;
     let deps = dependencies(HostMode::ElevatedSession, layout).await?;
     let result = reclaim_locked(&deps.host, purge).await;
     let closed = deps.close().await;
@@ -425,7 +457,7 @@ pub(super) async fn reclaim_own(layout: &HostLayout, purge: bool) -> Result<()> 
 /// locks are taken.
 pub(super) async fn reclaim_all_users(locks: &HostLayout, purge: bool) -> Result<()> {
     let _command = enter(locks)?;
-    let _guard = NativeHostFilesystem.lock(locks)?;
+    let _guard = lock_session(locks, SessionHostBusy::Reclaim)?;
     drain(purge).await
 }
 

@@ -966,7 +966,7 @@ fn render_cleanup_result(
         Err(error) => (
             "banner-cleanup-failed",
             InfoSeverity::Error,
-            t!("session.cleanup_failed"),
+            crate::i18n::cleanup::failure_title(error),
             crate::i18n::cleanup::failure(error),
         ),
     };

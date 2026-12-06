@@ -723,6 +723,39 @@ fn completed_cleanup_distinguishes_shared_drivers_from_unproven_items() {
 }
 
 #[test]
+fn busy_cleanup_names_the_running_host_not_a_generic_error() {
+    use etd_app::{
+        cleanup_report::{Cause, CauseClass, CleanupReport},
+        launcher_session::CleanupError,
+    };
+    let text = "an Easytier++ privileged host is still running; stop it before cleaning up";
+    let error = CleanupError::Failed {
+        code: 1,
+        report: Some(CleanupReport {
+            causes: vec![Cause {
+                class: CauseClass::Error,
+                text: text.into(),
+                component: None,
+                reason: Some("host_running".into()),
+                windows_build: None,
+                subject: None,
+            }],
+            omitted: 0,
+            own_ledger_only: true,
+            left_in_place: Default::default(),
+            firewall_fallback: None,
+        }),
+    };
+    assert_eq!(
+        cleanup::failure_title(&error),
+        label("session.cleanup_host_running_title")
+    );
+    let diagnostic = cleanup::failure(&error);
+    assert_eq!(diagnostic.summary, label("session.cleanup_host_running"));
+    assert!(diagnostic.details.unwrap().contains(text));
+}
+
+#[test]
 fn powershell_cleanup_distinguishes_failure_modes_and_retains_report_details() {
     use etd_app::{
         cleanup_report::{Cause, CauseClass, CleanupReport},

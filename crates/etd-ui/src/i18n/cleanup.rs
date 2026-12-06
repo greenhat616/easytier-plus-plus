@@ -145,6 +145,23 @@ pub(crate) fn done(done: &CleanupDone) -> Diagnostic {
     )
 }
 
+/// A single, complete busy result is not an unexplained cleanup failure.
+pub(crate) fn failure_title(error: &CleanupError) -> &'static str {
+    if let CleanupError::Failed {
+        report: Some(report),
+        ..
+    } = error
+        && report.omitted == 0
+        && let [cause] = report.causes.as_slice()
+        && cause.class == CauseClass::Error
+        && cause.reason.as_deref() == Some("host_running")
+    {
+        t!("session.cleanup_host_running_title")
+    } else {
+        t!("session.cleanup_failed")
+    }
+}
+
 pub(crate) fn failure(error: &CleanupError) -> Diagnostic {
     let message = match error {
         CleanupError::Declined => t!("session.cleanup_declined"),
@@ -207,7 +224,11 @@ fn report_failure(code: u32, report: &CleanupReport) -> Diagnostic {
             }
             CauseClass::Error => {
                 errors = true;
-                findings.push(t!("session.report_error").to_owned());
+                findings.push(if cause.reason.as_deref() == Some("host_running") {
+                    t!("session.cleanup_host_running").to_owned()
+                } else {
+                    t!("session.report_error").to_owned()
+                });
                 t!("session.error")
             }
             CauseClass::SweepUnverified => {

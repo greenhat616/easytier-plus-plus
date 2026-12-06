@@ -508,7 +508,8 @@ async fn elevated_session_host_end_to_end() {
     assert!(own.profile.as_ref().unwrap().is_dir());
 
     // While it runs: install and the user's reclaim fail at once on the
-    // shared host lock, and nothing is registered.
+    // shared host lock, and nothing is registered or created in its tree.
+    let before = tree(&root);
     let started = Instant::now();
     let install = output(&["install"]);
     assert!(!install.status.success(), "{}", text(&install));
@@ -518,8 +519,31 @@ async fn elevated_session_host_end_to_end() {
     );
     let query = sc(&["query", "easytier-desk-host"]);
     assert!(!query.status.success(), "install registered nothing");
-    let reclaim = output(&["reclaim", "--mode", "elevated-session"]);
-    assert!(!reclaim.status.success(), "{}", text(&reclaim));
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+    let reclaim = output(&[
+        "reclaim",
+        "--mode",
+        "elevated-session",
+        "--result-nonce",
+        NONCE,
+    ]);
+    assert_eq!(reclaim.status.code(), Some(1), "{}", text(&reclaim));
+    assert!(
+        String::from_utf8_lossy(&reclaim.stderr)
+            .contains("still running; stop it before cleaning up"),
+        "{}",
+        text(&reclaim)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&etd_sysfx_os::service::read_cleanup_result().unwrap()).unwrap();
+    assert_eq!(report["nonce"], NONCE);
+    assert_eq!(report["exit_code"], 1);
+    assert_eq!(report["causes"][0]["reason"], "host_running");
+    assert_eq!(
+        tree(&root),
+        before,
+        "a busy refusal leaves the session tree untouched"
+    );
 
     // 5. This test client is not the etd-ui.exe beside the host: it holds
     // no lease, so the host ends by itself after the 30 s grace although
@@ -534,6 +558,28 @@ async fn elevated_session_host_end_to_end() {
     // The lock and ledger are free again: the user's own reclaim succeeds.
     let reclaim = output(&["reclaim", "--mode", "elevated-session"]);
     assert!(reclaim.status.success(), "{}", text(&reclaim));
+
+    // Two starts can contend for the shared lock; exactly one owns the
+    // session, and the other reports Busy rather than a tree refusal.
+    let mut first = tokio::task::spawn_blocking(|| output(&["run", "--mode", "elevated-session"]));
+    let mut second = tokio::task::spawn_blocking(|| output(&["run", "--mode", "elevated-session"]));
+    let (rejected, active) = tokio::select! {
+        result = &mut first => (result.unwrap(), second),
+        result = &mut second => (result.unwrap(), first),
+    };
+    assert_eq!(rejected.status.code(), Some(1), "{}", text(&rejected));
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("already running; stop it before starting a new session"),
+        "{}",
+        text(&rejected)
+    );
+    let mut session = client(&endpoint).await;
+    wait_for_serving(&mut session).await;
+    assert!(release_stop(&mut session).await.host_exiting);
+    let stopped = active.await.unwrap();
+    assert!(stopped.status.success(), "{}", text(&stopped));
+    drop(session);
 
     // 6. A real kernel (the bundled release, copied into <SID>\cores on
     // the first start) runs and stops under the session host, fenced, with
