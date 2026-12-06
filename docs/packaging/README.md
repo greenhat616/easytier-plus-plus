@@ -462,10 +462,13 @@ Chinese (2052); a `/qb` install launches nothing; and the wizard, driven through
 Automation (`msi_wizard.ps1`), goes through install, upgrade, repair and removal in
 English and an install in Chinese, saving a screenshot of every page (artifact
 `msi-wizard-screenshots`). It then upgrades across languages: the Chinese 0.1.1 over an
-English 0.1.0, and the real 0.1.21 release (fetched from its release-package run and
-checked against its SHA-256; the artifact expires on 2027-03-06) to a 0.2.0 test package
-in English and through the Chinese wizard. msiexec runs elevated on the runner, so the test checks that
-the finish page has no launch check box and that nothing starts. The unelevated launch,
+English 0.1.0, and the real 0.1.21 release to a 0.2.0 test package in English and through
+the Chinese wizard. The 0.1.21 MSI is downloaded from release-package run 47635289055
+(artifact `release-windows`) and checked against its SHA-256 in `privileged.yml`. **That
+artifact expires on 2027-03-06**; after that the step fails, and the MSI has to be
+re-hosted (same file, same digest) and the download step pointed at the new location.
+msiexec runs elevated on the runner, so the test checks that the finish page has no
+launch check box and that nothing starts. The unelevated launch,
 and Windows Installer choosing the Chinese transform by itself, need a non-administrator
 desktop or a Chinese UI language that the runner does not have.
 
