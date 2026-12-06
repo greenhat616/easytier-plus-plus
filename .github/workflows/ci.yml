@@ -24,7 +24,7 @@ jobs:
   # Platform-independent, and quick enough to fail first: `cargo metadata`
   # covers every target from one host.
   boundaries:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -38,7 +38,7 @@ jobs:
   # buf.yaml's module and rules without its ignore_only, which exists only
   # for the freeze-v1 baseline: keep the two in step.
   contract:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-2025, macos-latest, ubuntu-26.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -128,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-2025, macos-latest, ubuntu-26.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -220,7 +220,7 @@ jobs:
             if [ -e "$directory" ]; then sudo chown -R "$(id -u):$(id -g)" "$directory"; fi
           done
   dependencies:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
