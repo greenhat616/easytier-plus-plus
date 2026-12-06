@@ -630,8 +630,8 @@ impl Drop for WindowsWindow {
             .spawn(async move {
                 this.dialog_owner.when_idle().await;
                 let handle = this.hwnd;
+                // `WM_DESTROY` revokes the drop target.
                 unsafe {
-                    RevokeDragDrop(handle).log_err();
                     DestroyWindow(handle).log_err();
                 }
             })

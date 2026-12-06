@@ -46,3 +46,18 @@ about 1 wake-up per second.
 - `src/platform.rs`: `detach_gpu` calls `release_device()`.
 
 Upstream: not yet reported (PR draft in topic#143).
+
+### `gpui-fast-windows`: free a window closed from the title bar
+
+A window registers an OLE drop target that holds an `Rc` to the window state, and
+`WindowsWindow::drop` revoked it just before `DestroyWindow`. When the window closes
+from the title bar (`WM_CLOSE` with `should_close` returning `true`), Windows has
+already destroyed it by then, `RevokeDragDrop` fails, and the window state with its
+renderer and GPU objects is never freed. In topic#143 that kept the DirectX device
+alive after going headless: 65 MB of video memory and about 100 wake-ups a second in
+a tray-only process; with the fix it drops to 0 MB and about 3.
+
+- `src/events.rs`: `WM_DESTROY` revokes the drop target while the window still exists.
+- `src/window.rs`: `WindowsWindow::drop` no longer revokes it.
+
+Upstream: not yet reported (PR draft in topic#143).
