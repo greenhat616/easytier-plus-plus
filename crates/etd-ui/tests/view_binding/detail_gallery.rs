@@ -6,7 +6,10 @@ use etd_contract::{
     v1::{ExitInfo, InstanceExited, ManagementAccess, Node, PeerTraffic, Route, TrafficStats},
 };
 use etd_ui::UiController;
-use gpui_kit::{AnyWindowHandle, AppContext as _, HeadlessAppContext, test::TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, HeadlessAppContext, ScrollDelta, point, px,
+    test::TestWindowExt as _,
+};
 use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -335,6 +338,76 @@ pub(super) fn capture(
             .unwrap()
             .save(output.join(format!("pro-detail-nodes-expanded-{locale}-{theme}.png")))
             .unwrap();
+        if locale == "en" {
+            // Scrolled overview, nodes and saved-profile captures so the
+            // auto-hiding scroll bar is visible on the pane's right edge.
+            app.update_window(main, |_, w, cx| {
+                w.scroll(
+                    "detail-scroll-1",
+                    ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                    cx,
+                );
+                w.render_frame(cx);
+            })
+            .unwrap();
+            app.capture_screenshot(main)
+                .unwrap()
+                .save(output.join(format!("pro-detail-nodes-scroll-{theme}.png")))
+                .unwrap();
+            app.update_window(main, |_, w, cx| {
+                w.click("tab-overview", cx);
+                w.render_frame(cx);
+                w.scroll(
+                    "detail-scroll-0",
+                    ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                    cx,
+                );
+                w.render_frame(cx);
+            })
+            .unwrap();
+            app.capture_screenshot(main)
+                .unwrap()
+                .save(output.join(format!("pro-detail-overview-scroll-{theme}.png")))
+                .unwrap();
+            let mut profile_store = store();
+            profile_store.profiles.push(etd_app::Profile {
+                instance_id: InstanceId("saved-profile".into()),
+                spec: etd_contract::v1::NetworkSpec {
+                    display_name: "Lab Profile".into(),
+                    network_name: "lab-mesh".into(),
+                    hostname: "lab-host".into(),
+                    listeners: (11010..11040)
+                        .map(|p| format!("tcp://0.0.0.0:{p}"))
+                        .collect(),
+                    peers: (1..=20)
+                        .map(|i| format!("tcp://peer-{i}.example.invalid:11010"))
+                        .collect(),
+                    ..Default::default()
+                },
+                updated_at: Default::default(),
+            });
+            app.update(|cx| controller.apply_store(profile_store, cx));
+            app.update_window(main, |_, w, cx| {
+                w.render_frame(cx);
+                w.click("btn-select-instance-saved-profile", cx);
+                w.render_frame(cx);
+                w.click("tab-configuration", cx);
+                w.render_frame(cx);
+                w.scroll(
+                    "detail-scroll-5",
+                    ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                    cx,
+                );
+                w.render_frame(cx);
+            })
+            .unwrap();
+            app.capture_screenshot(main)
+                .unwrap()
+                .save(output.join(format!("pro-detail-profile-scroll-{theme}.png")))
+                .unwrap();
+            let restored = store();
+            app.update(|cx| controller.apply_store(restored, cx));
+        }
         for (page, item) in [
             ("host-logs", "nav-host-logs"),
             ("new-network", "btn-new-network"),
