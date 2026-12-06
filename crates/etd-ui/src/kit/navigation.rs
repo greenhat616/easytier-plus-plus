@@ -423,12 +423,24 @@ pub enum PaneSlot {
     Footer(f32),
 }
 
-/// The pane's one selection indicator, moving from row `from` to row `to`.
+/// The pane's selection indicator transition from row `from` to row `to`.
+///
+/// Matches WinUI's `NavigationView::AnimateSelectionChanged`
+/// (`NavigationView.cpp:2239-2483`): when `from_level == to_level` both the
+/// outgoing and incoming pills play `PlayIndicatorAnimations` (600 ms
+/// stretch-and-shrink, outgoing fading 1→0 over 200–600 ms); when
+/// `from_level != to_level` they play `PlayIndicatorNonSameLevelAnimations`
+/// (in-place Scale.Y 1→0 and 0→1 from the edge facing the other item). Each
+/// pill is clipped to its own list (body viewport or footer).
 #[derive(Clone, Copy, Debug)]
 pub struct PaneSelection {
     pub id: &'static str,
     pub from: PaneSlot,
     pub to: PaneSlot,
+    /// Nesting depth of `from` (0 for top-level, 1 for first child level, …).
+    pub from_level: usize,
+    /// Nesting depth of `to`.
+    pub to_level: usize,
 }
 
 /// What a pane builder returns: the scrolling items, the footer and the
@@ -442,12 +454,9 @@ pub struct PaneParts {
 /// Fill the available height, keeping the footer reachable when groups
 /// overflow; the groups scroll in a Fluent [`scroll_viewer_area`].
 ///
-/// The selection indicator is drawn once, in a layer over both the items
-/// and the footer, as NavigationView keeps one active indicator and moves
-/// it between any two items, footer items included (NavigationView.cpp
-/// AnimateSelectionChanged: both indicators are placed in PaneContentGrid
-/// coordinates with TransformToVisual). A body row's place follows the
-/// scroll offset; the footer starts below the scrolling area's viewport.
+/// The outgoing and incoming selection indicators are each clipped to their
+/// own list (the body scroll viewport or the footer), matching WinUI's
+/// `MenuItemsScrollViewer` / `FooterItemsScrollViewer` (`NavigationView.xaml:362-387`).
 pub fn navigation_pane(
     id: &'static str,
     parts: PaneParts,
@@ -462,8 +471,8 @@ pub fn navigation_pane(
     // below any body row so the two never collide.
     const FOOTER: f32 = -1.0e6;
     let place = |slot: PaneSlot| match slot {
-        PaneSlot::Body(top) => (top, scrolled),
-        PaneSlot::Footer(top) => (FOOTER + top, f32::from(viewport) - FOOTER),
+        PaneSlot::Body(top) => (top, scrolled, false),
+        PaneSlot::Footer(top) => (FOOTER + top, f32::from(viewport) - FOOTER, true),
     };
     div()
         .id((ElementId::from(id), "pane"))
@@ -482,20 +491,18 @@ pub fn navigation_pane(
         ))
         .child(div().flex_shrink_0().child(parts.footer))
         .children(parts.selection.map(|selection| {
-            // Settled on a body row, the pill stays inside the items'
-            // viewport, as an item's own indicator is clipped by
-            // MenuItemsScrollViewer; only the slide crosses into the footer.
-            let clip = match selection.to {
-                PaneSlot::Body(_) if viewport > px(0.) => Some((0., f32::from(viewport))),
-                _ => None,
-            };
-            let ((from, from_shift), (to, to_shift)) = (place(selection.from), place(selection.to));
+            let (from, from_shift, from_footer) = place(selection.from);
+            let (to, to_shift, to_footer) = place(selection.to);
             NavIndicator {
                 id: selection.id,
                 from,
                 to,
+                from_level: selection.from_level,
+                to_level: selection.to_level,
+                from_footer,
+                to_footer,
                 shift: (from_shift, to_shift),
-                clip,
+                viewport: (viewport > px(0.)).then_some(f32::from(viewport)),
                 color: theme::accent_fill(ControlState::Rest, cx),
             }
         }))
@@ -536,11 +543,151 @@ pub fn nav_selection_indicator_at(id: &'static str, from: f32, to: f32, cx: &App
         id,
         from,
         to,
+        from_level: 0,
+        to_level: 0,
+        from_footer: false,
+        to_footer: false,
         shift: (0., 0.),
-        clip: None,
+        viewport: None,
         color: theme::accent_fill(ControlState::Rest, cx),
     }
     .into_any_element()
+}
+
+const INDICATOR_SIZE: f32 = 16.;
+const INDICATOR_DURATION: std::time::Duration = std::time::Duration::from_millis(600);
+const INDICATOR_BASE_INSET: f32 = 4.;
+const INDICATOR_LEVEL_INDENT: f32 = 31.;
+
+/// Computed geometry and opacity of one selection indicator pill at progress `t`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PillFrame {
+    top: f32,
+    height: f32,
+    opacity: f32,
+    inset_s: f32,
+}
+
+fn clip_span(top: f32, height: f32, clip: Option<(f32, f32)>) -> (f32, f32) {
+    match clip {
+        Some((low, high)) => {
+            let bottom = (top + height).clamp(low, high);
+            let top = top.clamp(low, high);
+            (top, (bottom - top).max(0.))
+        }
+        None => (top, height),
+    }
+}
+
+/// WinUI `PlayIndicatorAnimations` (`NavigationView.cpp:2410-2483`) for
+/// same-level transitions and `PlayIndicatorNonSameLevelAnimations`
+/// (`NavigationView.cpp:2363-2386`) for different-level transitions.
+/// Returns `(outgoing, incoming)` frames at normalized progress `t` in `[0, 1]`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pure frame calculation for both indicator pills"
+)]
+fn indicator_frames(
+    from_y: f32,
+    to_y: f32,
+    from_level: usize,
+    to_level: usize,
+    from_clip: Option<(f32, f32)>,
+    to_clip: Option<(f32, f32)>,
+    t: f32,
+) -> (PillFrame, PillFrame) {
+    use gpui_kit::base::animation::cubic_bezier;
+    let t = t.clamp(0., 1.);
+    let down = from_y < to_y;
+    let from_inset = INDICATOR_BASE_INSET + INDICATOR_LEVEL_INDENT * from_level as f32;
+    let to_inset = INDICATOR_BASE_INSET + INDICATOR_LEVEL_INDENT * to_level as f32;
+
+    if from_level == to_level {
+        let distance = (to_y - from_y).abs();
+        let (raw_top, raw_height) = if t < 1. / 3. {
+            let grow = cubic_bezier(0.9, 0.1, 1., 0.2)(t * 3.) * distance;
+            if down {
+                (from_y, INDICATOR_SIZE + grow)
+            } else {
+                (from_y - grow, INDICATOR_SIZE + grow)
+            }
+        } else {
+            let left = (1. - cubic_bezier(0.1, 0.9, 0.2, 1.)((t - 1. / 3.) * 1.5)) * distance;
+            if down {
+                (to_y - left, INDICATOR_SIZE + left)
+            } else {
+                (to_y, INDICATOR_SIZE + left)
+            }
+        };
+        // Outgoing pill fades 1 → 0 between 200 ms (1/3) and 600 ms (1.0)
+        // (`NavigationView.cpp:2427-2438`).
+        let out_opacity = if t <= 1. / 3. {
+            1.
+        } else {
+            ((1. - t) / (2. / 3.)).clamp(0., 1.)
+        };
+        let (out_top, out_h) = clip_span(raw_top, raw_height, from_clip);
+        let (in_top, in_h) = clip_span(raw_top, raw_height, to_clip);
+        (
+            PillFrame {
+                top: out_top,
+                height: out_h,
+                opacity: out_opacity,
+                inset_s: from_inset,
+            },
+            PillFrame {
+                top: in_top,
+                height: in_h,
+                opacity: 1.,
+                inset_s: to_inset,
+            },
+        )
+    } else {
+        // Different-level path (`PlayIndicatorNonSameLevelAnimations`,
+        // `NavigationView.cpp:2363-2386`): Scale.Y 1→0 in place on the old pill
+        // and 0→1 in place on the new one, anchored at the edge facing the
+        // other item.
+        let e = cubic_bezier(0.1, 0.9, 0.2, 1.)(t);
+        let out_raw_h = INDICATOR_SIZE * (1. - e);
+        let out_raw_top = if down {
+            from_y + INDICATOR_SIZE * e
+        } else {
+            from_y
+        };
+        let in_raw_h = INDICATOR_SIZE * e;
+        let in_raw_top = if down {
+            to_y
+        } else {
+            to_y + INDICATOR_SIZE * (1. - e)
+        };
+        let (out_top, out_h) = clip_span(out_raw_top, out_raw_h, from_clip);
+        let (in_top, in_h) = clip_span(in_raw_top, in_raw_h, to_clip);
+        (
+            PillFrame {
+                top: out_top,
+                height: out_h,
+                opacity: 1.,
+                inset_s: from_inset,
+            },
+            PillFrame {
+                top: in_top,
+                height: in_h,
+                opacity: 1.,
+                inset_s: to_inset,
+            },
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct IndicatorState {
+    from: f32,
+    to: f32,
+    from_level: usize,
+    to_level: usize,
+    from_footer: bool,
+    to_footer: bool,
+    started: Option<std::time::Instant>,
 }
 
 #[derive(IntoElement)]
@@ -549,93 +696,145 @@ struct NavIndicator {
     /// The rows' keys: where they start, before `shift`.
     from: f32,
     to: f32,
+    from_level: usize,
+    to_level: usize,
+    from_footer: bool,
+    to_footer: bool,
     /// Added to `from` and `to` to place them, in px down the parent.
     shift: (f32, f32),
-    /// The span, in the parent's px, a settled pill is cut to.
-    clip: Option<(f32, f32)>,
+    /// The body viewport height, used to clip body pills to `[0, viewport]`
+    /// and footer pills to `[viewport, ∞)`.
+    viewport: Option<f32>,
     color: Hsla,
 }
 
 impl gpui_kit::RenderOnce for NavIndicator {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        use gpui_kit::{Animation, AnimationExt as _, base::animation::cubic_bezier};
-        const SIZE: f32 = 16.;
         let Self {
             id,
             from,
             to,
+            from_level,
+            to_level,
+            from_footer,
+            to_footer,
             shift,
-            clip,
+            viewport,
             color,
         } = self;
         let asked_from = from;
-        let settled = move |top: f32, height: f32| match clip {
-            Some((low, high)) => {
-                let bottom = (top + height).min(high);
-                let top = top.max(low);
-                (top, (bottom - top).max(0.))
-            }
-            None => (top, height),
-        };
+        let now = cx.background_executor().now();
         // The pane can remount with the shell still reporting the previous
         // selection. Only start a transition observed by this mounted marker.
-        let slide = window.use_keyed_state((ElementId::from(id), "selection"), cx, |_, _| (to, to));
-        let (from, to) = slide.update(cx, |slide, cx| {
-            if cx.reduce_motion() || from == to {
-                *slide = (to, to);
-            } else if slide.1 != to {
-                *slide = (from, to);
+        let state = window.use_keyed_state((ElementId::from(id), "selection"), cx, |_, _| {
+            IndicatorState {
+                from: to,
+                to,
+                from_level: to_level,
+                to_level,
+                from_footer: to_footer,
+                to_footer,
+                started: None,
             }
-            *slide
         });
+        let cur = state.update(cx, |s, cx| {
+            if cx.reduce_motion() || from == to {
+                *s = IndicatorState {
+                    from: to,
+                    to,
+                    from_level: to_level,
+                    to_level,
+                    from_footer: to_footer,
+                    to_footer,
+                    started: None,
+                };
+            } else if s.to != to || s.to_level != to_level || s.to_footer != to_footer {
+                *s = IndicatorState {
+                    from,
+                    to,
+                    from_level,
+                    to_level,
+                    from_footer,
+                    to_footer,
+                    started: Some(now),
+                };
+            }
+            if let Some(since) = s.started
+                && now.saturating_duration_since(since) >= INDICATOR_DURATION
+            {
+                s.from = s.to;
+                s.from_level = s.to_level;
+                s.from_footer = s.to_footer;
+                s.started = None;
+            }
+            *s
+        });
+        let clip_for = |is_footer: bool| {
+            viewport.map(|vp| {
+                if is_footer {
+                    (vp, f32::INFINITY)
+                } else {
+                    (0., vp)
+                }
+            })
+        };
+        let to_clip = clip_for(cur.to_footer);
+        let from_clip = clip_for(cur.from_footer);
         // The kept start is the asked one or, settled, the target itself.
-        let from_shift = if from == asked_from { shift.0 } else { shift.1 };
+        let from_shift = if cur.from == asked_from {
+            shift.0
+        } else {
+            shift.1
+        };
         // The pill sits 10 px into the item, below its 2 px top margin.
-        let (from_y, to_y) = (from + from_shift + 12., to + shift.1 + 12.);
-        let pill = |top: f32, height: f32| {
+        let (from_y, to_y) = (cur.from + from_shift + 12., cur.to + shift.1 + 12.);
+        let paint = |el_id: ElementId, frame: PillFrame| {
             div()
-                .id(id)
+                .id(el_id)
                 .test_support()
                 .absolute()
-                .inset_s(px(4.), cx)
-                .top(px(top))
+                .inset_s(px(frame.inset_s), cx)
+                .top(px(frame.top))
                 .w(px(3.))
-                .h(px(height))
+                .h(px(frame.height))
                 .rounded(px(2.))
                 .bg(color)
+                .opacity(frame.opacity)
         };
-        if from == to {
-            let (top, height) = settled(to_y, SIZE);
-            return pill(top, height).into_any_element();
-        }
-        let distance = (to_y - from_y).abs();
-        let down = from_y < to_y;
-        pill(to_y, SIZE)
-            .with_animation(
-                SharedString::from(format!("{id}-{from}-{to}")),
-                Animation::new(std::time::Duration::from_millis(600)),
-                move |el, t| {
-                    let (top, height) = if t >= 1. {
-                        settled(to_y, SIZE)
-                    } else if t < 1. / 3. {
-                        let grow = cubic_bezier(0.9, 0.1, 1., 0.2)(t * 3.) * distance;
-                        if down {
-                            (from_y, SIZE + grow)
-                        } else {
-                            (from_y - grow, SIZE + grow)
-                        }
-                    } else {
-                        let left =
-                            (1. - cubic_bezier(0.1, 0.9, 0.2, 1.)((t - 1. / 3.) * 1.5)) * distance;
-                        if down {
-                            (to_y - left, SIZE + left)
-                        } else {
-                            (to_y, SIZE + left)
-                        }
-                    };
-                    el.top(px(top)).h(px(height))
+        let Some(since) = cur.started else {
+            let (top, height) = clip_span(to_y, INDICATOR_SIZE, to_clip);
+            let inset_s = INDICATOR_BASE_INSET + INDICATOR_LEVEL_INDENT * cur.to_level as f32;
+            return paint(
+                ElementId::from(id),
+                PillFrame {
+                    top,
+                    height,
+                    opacity: 1.,
+                    inset_s,
                 },
             )
+            .into_any_element();
+        };
+        window.request_animation_frame();
+        let t =
+            now.saturating_duration_since(since).as_secs_f32() / INDICATOR_DURATION.as_secs_f32();
+        let (out_frame, in_frame) = indicator_frames(
+            from_y,
+            to_y,
+            cur.from_level,
+            cur.to_level,
+            from_clip,
+            to_clip,
+            t,
+        );
+        div()
+            .absolute()
+            .inset_0()
+            .child(paint(
+                SharedString::from(format!("{id}-outgoing")).into(),
+                out_frame,
+            ))
+            .child(paint(ElementId::from(id), in_frame))
             .into_any_element()
     }
 }
@@ -1068,6 +1267,168 @@ mod tests {
         assert_eq!(render(true, 3, 1, false), Some(reduced));
         assert_eq!(render(false, 3, 1, false), None);
         assert_eq!(render(true, 3, 1, false), Some(reduced));
+    }
+
+    #[test]
+    fn indicator_same_level_and_different_level_match_winui_paths() {
+        // Same level: stretches over 0..200 ms, shrinks 200..600 ms; outgoing
+        // fades 1 → 0 between 200 ms and 600 ms.
+        let (out_0, in_0) = super::indicator_frames(12., 172., 0, 0, None, None, 0.);
+        assert_eq!(out_0.top, 12.);
+        assert_eq!(out_0.height, 16.);
+        assert_eq!(out_0.opacity, 1.);
+        assert_eq!(in_0.opacity, 1.);
+
+        let (out_200, in_200) = super::indicator_frames(12., 172., 0, 0, None, None, 1. / 3.);
+        assert!((out_200.height - 176.).abs() < 1.);
+        assert_eq!(out_200.opacity, 1.);
+        assert_eq!(in_200.top, out_200.top);
+        assert_eq!(in_200.height, out_200.height);
+
+        let (out_400, in_400) = super::indicator_frames(12., 172., 0, 0, None, None, 2. / 3.);
+        assert!((out_400.opacity - 0.5).abs() < 0.01);
+        assert_eq!(in_400.opacity, 1.);
+        assert!(in_400.height < out_200.height && in_400.height > 16.);
+
+        let (out_600, in_600) = super::indicator_frames(12., 172., 0, 0, None, None, 1.);
+        assert_eq!(out_600.opacity, 0.);
+        assert_eq!(in_600.top, 172.);
+        assert_eq!(in_600.height, 16.);
+
+        // Different level (nested → top-level): in-place Scale.Y shrink/grow,
+        // each anchored at the edge facing the other item, with distinct X inset.
+        let (out_diff, in_diff) = super::indicator_frames(132., 12., 1, 0, None, None, 0.25);
+        assert_eq!(out_diff.inset_s, 35.);
+        assert_eq!(in_diff.inset_s, 4.);
+        // Moving up: outgoing shrinks upward toward its top edge; incoming grows
+        // upward from its bottom edge.
+        assert_eq!(out_diff.top, 132.);
+        assert!(out_diff.height < 16. && out_diff.height > 0.);
+        assert!((in_diff.top + in_diff.height - 28.).abs() < 0.01);
+        assert!(in_diff.height < 16. && in_diff.height > 0.);
+
+        // Body → Footer clipping: outgoing pill stays inside [0, 300],
+        // incoming pill stays inside [300, ∞).
+        let (out_clip, in_clip) = super::indicator_frames(
+            12.,
+            312.,
+            0,
+            0,
+            Some((0., 300.)),
+            Some((300., f32::INFINITY)),
+            1. / 3.,
+        );
+        assert!(out_clip.top + out_clip.height <= 300.);
+        assert!(in_clip.top >= 300.);
+    }
+
+    /// On a fake clock, moving between nested and top-level items uses the
+    /// in-place path and moving between Body and Footer clips each pill to
+    /// its own list.
+    #[gpui_kit::test]
+    fn pane_indicator_clips_lists_and_splits_different_levels(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _,
+            Window, WindowBounds, WindowOptions, div, px, size, test::TestWindowExt as _,
+        };
+        use std::time::Duration;
+        struct TwoListPane {
+            from: super::PaneSlot,
+            to: super::PaneSlot,
+            from_level: usize,
+            to_level: usize,
+        }
+        impl Render for TwoListPane {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let parts = super::PaneParts {
+                    body: vec![div().h(px(300.)).w_full().into_any_element()],
+                    footer: div().h(px(40.)).w_full().into_any_element(),
+                    selection: Some(super::PaneSelection {
+                        id: "p3-ind",
+                        from: self.from,
+                        to: self.to,
+                        from_level: self.from_level,
+                        to_level: self.to_level,
+                    }),
+                };
+                div()
+                    .size_full()
+                    .child(super::navigation_pane("p3-pane", parts, window, cx))
+            }
+        }
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(false);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(260.), px(400.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| TwoListPane {
+                        from: super::PaneSlot::Body(0.),
+                        to: super::PaneSlot::Body(0.),
+                        from_level: 0,
+                        to_level: 0,
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        // Body → Footer: outgoing stays in body viewport, incoming stays in footer.
+        view.update(cx, |p, cx| {
+            p.from = super::PaneSlot::Body(0.);
+            p.to = super::PaneSlot::Footer(0.);
+            cx.notify();
+        });
+        cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let viewport = w.find("p3-pane").bounds();
+            let outgoing = w.find("p3-ind-outgoing").bounds();
+            let incoming = w.find("p3-ind").bounds();
+            assert!(outgoing.bottom() <= viewport.bottom() + px(0.5));
+            assert!(incoming.top() >= viewport.bottom() - px(0.5));
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(450));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("p3-ind-outgoing").is_none());
+            assert_eq!(w.find("p3-ind").bounds().size.height, px(16.));
+        })
+        .unwrap();
+        // Different level (Footer level 0 → Body nested level 1): in-place grow
+        // at indented X (35 px) and in-place shrink at level 0 X (4 px).
+        view.update(cx, |p, cx| {
+            p.from = super::PaneSlot::Footer(0.);
+            p.to = super::PaneSlot::Body(80.);
+            p.from_level = 0;
+            p.to_level = 1;
+            cx.notify();
+        });
+        cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let outgoing = w.find("p3-ind-outgoing").bounds();
+            let incoming = w.find("p3-ind").bounds();
+            assert_eq!(outgoing.left(), px(4.));
+            assert_eq!(incoming.left(), px(35.));
+            assert!(outgoing.size.height < px(16.) && outgoing.size.height > px(0.));
+            assert!(incoming.size.height < px(16.) && incoming.size.height > px(0.));
+        })
+        .unwrap();
     }
 
     /// A disabled command item is reported disabled, takes no click and is
