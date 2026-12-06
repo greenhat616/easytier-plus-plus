@@ -54,10 +54,21 @@ container that has no runtime.
 dotnet tool install --global wix --version 7.0.1
 wix eula accept wix7
 wix extension add -g WixToolset.Util.wixext/7.0.1
+wix extension add -g WixToolset.UI.wixext/7.0.1
 cargo build --release -p etd-ui -p etd-host -p etd-ctl
 cargo xtask fetch-cores --target host
 cargo xtask dist        # target\dist\x86_64-pc-windows-msvc\easytier-desktop-<version>-x86_64.msi
 ```
+
+One MSI carries both languages. `dist` builds `Product.wxs` as `-culture en-US` (the
+package itself) and as `-culture zh-CN`, then `packaging/windows/embed-language.ps1`
+(Windows PowerShell and the `WindowsInstaller.Installer` COM object) gives the Chinese
+database the English one's ProductCode, stores the difference as a transform named `2052`
+in the MSI's `_Storages` and adds 2052 to the summary Template (`x64;1033,2052`). Windows
+Installer applies that transform on its own when the user's UI language is Chinese; this
+behaviour is long established but not documented by Microsoft. `TRANSFORMS=:2052` applies
+it explicitly. The installer's own text is in `packaging/windows/en-US.wxl` and
+`zh-CN.wxl`; the wizard's comes from WixToolset.UI.wixext.
 
 WiX 6 and later binaries come under the Open Source Maintenance Fee EULA. This project
 uses them as a non-commercial open source project and accepts the EULA explicitly:
@@ -68,10 +79,29 @@ rebuilds these packages must sponsor the WiX project; see
 
 ### Installing
 
+Opening the MSI shows a wizard: welcome, ready to install, progress, finish. There is no
+licence page and no folder page. Opening it again on an installed product offers repair
+or removal. The install folder is always `C:\Program Files\EasyTier Desktop`: the
+elevated custom actions run the `etd-host.exe` in it, so a folder a standard user can
+write would let them run code as LocalSystem. The package sets the folder again after
+costing (`SetInstallFolder`), in both sequences, so `INSTALLFOLDER=...` on the command
+line or in a transform's Property or Directory rows does not move it. A transform can
+also delete that action, but transforms are chosen by whoever runs the elevated install,
+who could change the custom actions just as well.
+
+The finish page has a **Launch Easytier++** check box, checked by default, after a first
+install or an upgrade. The wizard's dialogs run in the msiexec process the user started,
+and only the execute sequence is elevated: opened from Explorer, Easytier++ starts as the
+signed-in user without administrator rights. Started from an elevated prompt, msiexec
+itself is elevated (`MsiRunningElevated`) and nothing would drop those rights, so the
+check box is not shown and nothing is launched. Silent (`/qn`) and basic (`/qb`) installs
+show no finish page and never launch.
+
 ```powershell
 msiexec /i easytier-desktop-<version>-x86_64.msi /qn /l*v install.log
 msiexec /i easytier-desktop-<version>-x86_64.msi /qn ETD_ALLOW_USER=S-1-5-21-...-1001
 msiexec /x easytier-desktop-<version>-x86_64.msi /qn
+msiexec /i easytier-desktop-<version>-x86_64.msi TRANSFORMS=:2052   # Chinese, whatever the UI language
 ```
 
 `ETD_ALLOW_USER` (optional) enrolls one more account SID as a service administrator,
@@ -379,7 +409,7 @@ cache:
 | `release` | ubuntu-latest | only on a `v*` tag, and the only job with `contents: write`: a **draft** GitHub release with the packages, the sums and an unsigned-package notice, which a maintainer reviews and publishes |
 
 Every action is pinned by commit SHA and the Fedora image by digest; nfpm, the WiX
-7.0.1 and WixToolset.Util.wixext 7.0.1 packages (installed through a NuGet
+7.0.1, WixToolset.Util.wixext 7.0.1 and WixToolset.UI.wixext 7.0.1 packages (installed through a NuGet
 configuration whose only source is the checked folder, and the extracted extension
 compared with the package) and the smoke tests' Python dependencies
 (`.github/scripts/tier3-requirements.txt`, `pip --require-hashes`) are SHA-256 checked.
@@ -419,6 +449,17 @@ Installer); and an uninstall compared with the machine before install. Those tes
 packages carry the CI upgrade fault (`ci-test-fixtures`) and a debug `etd-ui`; without
 `--allow-test-fixtures`, `dist` refuses both, and the workflow checks that it refuses
 that `etd-host` (PK5 also checks the release artifacts).
+
+The same suite then runs `tests/tier3/wizard.py`: `INSTALLFOLDER` set to a folder users
+can write, on the command line or through a transform, still installs to `Program
+Files\EasyTier Desktop`; the default install is English (1033) and `TRANSFORMS=:2052`
+Chinese (2052); a `/qb` install launches nothing; and the wizard, driven through UI
+Automation (`msi_wizard.ps1`), goes through install, upgrade, repair and removal in
+English and an install in Chinese, saving a screenshot of every page (artifact
+`msi-wizard-screenshots`). msiexec runs elevated on the runner, so the test checks that
+the finish page has no launch check box and that nothing starts. The unelevated launch,
+and Windows Installer choosing the Chinese transform by itself, need a non-administrator
+desktop or a Chinese UI language that the runner does not have.
 
 The `deb` suite (`tests/tier3/deb.py`) builds three test packages the same way and runs
 them on a fresh Ubuntu runner: a package over a CLI-installed service is refused by its

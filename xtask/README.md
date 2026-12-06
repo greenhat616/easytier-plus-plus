@@ -112,8 +112,12 @@ cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out o
    `packaging/windows/Product.wxs.tmpl` into `<out>/<triple>/Product.wxs` (MSI version,
    payload paths, one component per kernel file, `packaging/assets/icons/app.ico` as the
    Add/Remove Programs icon) and, unless `--dry-run`, runs
-   `wix build -acceptEula wix7 -arch x64 -ext WixToolset.Util.wixext` (WiX 7.0.1 required,
-   `CREATE_NO_WINDOW`) into `easytier-desktop-<version>-<arch>.msi`. On Linux
+   `wix build -acceptEula wix7 -arch x64 -ext WixToolset.Util.wixext -ext
+   WixToolset.UI.wixext` (WiX 7.0.1 required, `CREATE_NO_WINDOW`) once per culture
+   (`-culture en-US`, `-culture zh-CN`, with `packaging/windows/<culture>.wxl`), then
+   `packaging/windows/embed-language.ps1` (Windows PowerShell) embeds the zh-CN build into
+   the en-US one as language transform 2052, giving
+   `easytier-desktop-<version>-<arch>.msi`. On Linux
    (`dist/linux.rs`) it renders the maintainer scripts and
    `packaging/linux/nfpm.yaml.tmpl` into `<out>/<triple>/` and, unless `--dry-run`, runs
    nfpm 2.49.0 once per format into a `.deb`, an `.rpm` and a `.pkg.tar.zst`. Other

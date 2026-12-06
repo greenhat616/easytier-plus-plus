@@ -95,13 +95,15 @@ jobs:
           "core-sha=$((Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $env:ETD_BUILD_VERSION = $env:VERSION
           cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
-          # WiX and its Util extension from packages whose SHA-256 is checked,
-          # through a NuGet configuration whose only source is that folder.
+          # WiX and its Util and UI extensions from packages whose SHA-256 is
+          # checked, through a NuGet configuration whose only source is that
+          # folder.
           $feed = Join-Path $env:RUNNER_TEMP 'wix-feed'
           New-Item -ItemType Directory -Force $feed | Out-Null
           $packages = @{
             'wix'                    = '25209a1f73b20106621f11abe5e1a4e87c1d9f5c596795d246de7bb64446df17'
             'wixtoolset.util.wixext' = 'e654f578e0a7d433819fe4cc343f9e37cb14f600fa061a6480857ba51334a075'
+            'wixtoolset.ui.wixext'   = '4bcb634063d9db9f085f80dae9766083b0f6251aa951c8084ea6b7c3e0399293'
           }
           foreach ($id in $packages.Keys) {
             $file = Join-Path $feed "$id.7.0.1.nupkg"
@@ -116,27 +118,29 @@ jobs:
           $env:PATH = "$(Join-Path $env:USERPROFILE '.dotnet/tools');$env:PATH"
           # Non-commercial open source use of the WiX 7 binaries (msg#1468).
           wix eula accept wix7
-          Push-Location $feed
-          wix extension add -g WixToolset.Util.wixext/7.0.1
-          Pop-Location
-          # The cached extension must be, byte for byte, the verified package's
-          # wixext7 folder (all that `wix extension add` extracts).
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $cache = Join-Path $env:USERPROFILE '.wix/extensions/WixToolset.Util.wixext/7.0.1'
-          $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $feed 'wixtoolset.util.wixext.7.0.1.nupkg'))
-          try {
-            $entries = @($zip.Entries | Where-Object { $_.FullName -like 'wixext7/*' -and $_.Name })
-            if ($entries.Count -eq 0) { throw 'the verified package has no wixext7 folder' }
-            foreach ($entry in $entries) {
-              $stream = $entry.Open()
-              try { $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
-              $file = Join-Path $cache $entry.FullName
-              if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) { throw "$file differs from the verified package" }
-            }
-            $cached = @(Get-ChildItem -LiteralPath $cache -Recurse -File)
-            if ($cached.Count -ne $entries.Count) { throw "the extension cache holds $($cached.Count) files, the package $($entries.Count)" }
-          } finally { $zip.Dispose() }
-          Write-Output "WiX 7.0.1 and WixToolset.Util.wixext 7.0.1 installed from SHA-256-checked packages"
+          foreach ($extension in 'WixToolset.Util.wixext', 'WixToolset.UI.wixext') {
+            Push-Location $feed
+            wix extension add -g "$extension/7.0.1"
+            Pop-Location
+            # The cached extension must be, byte for byte, the verified
+            # package's wixext7 folder (all that `wix extension add` extracts).
+            $cache = Join-Path $env:USERPROFILE ".wix/extensions/$extension/7.0.1"
+            $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $feed "$($extension.ToLowerInvariant()).7.0.1.nupkg"))
+            try {
+              $entries = @($zip.Entries | Where-Object { $_.FullName -like 'wixext7/*' -and $_.Name })
+              if ($entries.Count -eq 0) { throw "the verified $extension package has no wixext7 folder" }
+              foreach ($entry in $entries) {
+                $stream = $entry.Open()
+                try { $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
+                $file = Join-Path $cache $entry.FullName
+                if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) { throw "$file differs from the verified package" }
+              }
+              $cached = @(Get-ChildItem -LiteralPath $cache -Recurse -File)
+              if ($cached.Count -ne $entries.Count) { throw "the $extension cache holds $($cached.Count) files, the package $($entries.Count)" }
+            } finally { $zip.Dispose() }
+          }
+          Write-Output "WiX 7.0.1, WixToolset.Util.wixext and WixToolset.UI.wixext 7.0.1 installed from SHA-256-checked packages"
           $out = Join-Path $env:RUNNER_TEMP 'release'
           cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:VERSION --out $out --sign-hook none
           # Re-stamp the test-only upgrade build so its binaries also match

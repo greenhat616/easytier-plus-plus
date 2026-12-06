@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Installer text, English (the package's base language). zh-CN.wxl holds
+     the same strings; xtask's tests check both use the product's terms. -->
+<WixLocalization Culture="en-US" Codepage="1252" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="ProductLanguage" Value="1033" />
+  <String Id="UIFont" Value="Tahoma" />
+  <String Id="NewerInstalled" Value="A newer version of Easytier++ is already installed." />
+  <String Id="ServiceAlreadyInstalled" Value="The Easytier++ background service is already installed on this computer. Uninstall it first (command: etd-host uninstall), or install a package that upgrades the installed product. If you just uninstalled it, restart Windows first." />
+  <String Id="AllowUserInvalid" Value="ETD_ALLOW_USER must be one account SID (S-1-5-21-...) without quotes or spaces." />
+  <String Id="LaunchApp" Value="Launch Easytier++" />
+</WixLocalization>

@@ -127,7 +127,7 @@ jobs:
           @'
 
           [[profile.privileged.overrides]]
-          filter = 'test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_uninstall_restores_machine) | test(=service_stop_with_a_running_network_is_bounded) | test(=msi_installs_upgrades_rolls_back_and_uninstalls) | test(/^session_/)'
+          filter = 'test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_uninstall_restores_machine) | test(=service_stop_with_a_running_network_is_bounded) | test(=msi_installs_upgrades_rolls_back_and_uninstalls) | test(=msi_wizard_keeps_the_folder_and_speaks_both_languages) | test(/^session_/)'
           slow-timeout = { period = "120s", terminate-after = 15 }
           '@ | Add-Content -LiteralPath .config/nextest.toml
       - name: Allow for the Debian package lifecycle
@@ -183,6 +183,7 @@ jobs:
           # Non-commercial open source use of the WiX 7 binaries (msg#1468).
           wix eula accept wix7
           wix extension add -g WixToolset.Util.wixext/7.0.1
+          wix extension add -g WixToolset.UI.wixext/7.0.1
           # The fixture build carries the marker: dist must refuse it unless allowed.
           $PSNativeCommandUseErrorActionPreference = $false
           $refused = cargo xtask dist --dry-run --bin-dir target/debug --cores target/debug/cores/2.7.1 --out (Join-Path $env:RUNNER_TEMP 'msi-refused') 2>&1 | Out-String
@@ -302,6 +303,16 @@ jobs:
       - name: Windows MSI install, upgrade, rollback and uninstall (administrator)
         if: matrix.suite == 'msi'
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_installs_upgrades_rolls_back_and_uninstalls)' --success-output immediate
+      - name: Windows MSI wizard, fixed folder and languages (administrator)
+        if: matrix.suite == 'msi'
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_wizard_keeps_the_folder_and_speaks_both_languages)' --success-output immediate
+      - name: Keep the wizard screenshots
+        if: always() && matrix.suite == 'msi'
+        uses: actions/upload-artifact@v4
+        with:
+          name: msi-wizard-screenshots
+          path: ${{ runner.temp }}/msi-wizard
+          if-no-files-found: ignore
       - name: Keep the MSI logs
         if: failure() && matrix.suite == 'msi'
         uses: actions/upload-artifact@v4
