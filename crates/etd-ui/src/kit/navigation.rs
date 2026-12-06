@@ -83,7 +83,6 @@ pub fn nav_view_item(
 /// `AnimatedSettingsVisualSource.cpp:480-555`): 0° → −20° in 150 ms on hover
 /// or press, −20° → 360° in 650 ms on click release, jump to 0° on hover exit,
 /// and static 0° under reduced motion.
-#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn nav_settings_item(
     id: impl Into<ElementId>,
@@ -92,7 +91,6 @@ pub fn nav_settings_item(
     selected: bool,
     compact: bool,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
-    _cx: &App,
 ) -> AnyElement {
     AnimatedNavItem {
         id: id.into(),
@@ -168,7 +166,9 @@ impl SettingsGearState {
 
     fn on_release(&mut self, now: std::time::Instant) {
         self.pressed = false;
-        self.anim = Some(GearAnim::Spin { since: now });
+        if !self.is_spinning(now) {
+            self.anim = Some(GearAnim::Spin { since: now });
+        }
     }
 
     fn on_cancel_press(&mut self, now: std::time::Instant) {
@@ -1712,6 +1712,14 @@ mod tests {
         assert!(a0 && (at_0 - -20.).abs() < 0.01, "at_0={at_0}");
         let (at_100, a1) = gear.angle_deg(t3 + Duration::from_millis(100), false);
         assert!(a1 && at_100 > 100., "fast ease-out start: {at_100}");
+        // Re-pressing and releasing mid-spin keeps the spin running with no
+        // jump back to −20°.
+        let t_mid = t3 + Duration::from_millis(200);
+        let (before_repress, _) = gear.angle_deg(t_mid, false);
+        gear.on_press(t_mid);
+        gear.on_release(t_mid + Duration::from_millis(20));
+        let (after_release, still) = gear.angle_deg(t_mid + Duration::from_millis(20), false);
+        assert!(still && after_release >= before_repress);
         assert_eq!(
             gear.angle_deg(t3 + Duration::from_millis(650), false),
             (360., false)

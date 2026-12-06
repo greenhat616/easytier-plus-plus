@@ -1362,7 +1362,6 @@ pub(super) fn navigation_page(
                     selected == ix,
                     frame.compact,
                     on_click,
-                    cx,
                 )
             } else {
                 nav_view_item(

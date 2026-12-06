@@ -295,7 +295,7 @@ fn system_item(
         );
     }
     if page == SystemPage::Settings {
-        return nav_settings_item(id, icon, label, selected, compact, on_click, cx);
+        return nav_settings_item(id, icon, label, selected, compact, on_click);
     }
     nav_command_item(id, icon, label, selected, true, compact, on_click, cx)
 }

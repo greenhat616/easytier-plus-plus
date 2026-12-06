@@ -332,7 +332,7 @@ fn gallery_shell(
                         .ok();
                 };
                 if ix == settings {
-                    nav_settings_item(id, icon, label, ix == selected, frame.compact, on_click, cx)
+                    nav_settings_item(id, icon, label, ix == selected, frame.compact, on_click)
                 } else {
                     nav_view_item(
                         id,
