@@ -16,7 +16,11 @@ embedded. On one disposable runner:
    screenshot of every page: install, upgrade, repair and remove in English,
    and a Chinese install. msiexec runs elevated here (MsiRunningElevated),
    so the finish page has no launch check box and nothing is launched;
-4. a basic-UI install (/qb) launches nothing either.
+4. a basic-UI install (/qb) launches nothing either;
+5. upgrades across languages (msg#5469): the Chinese package upgrades an
+   English-installed older one, and the real 0.1.21 release (ETD_MSI_0121,
+   checked against its SHA-256 in privileged.yml) upgrades to ETD_MSI_D
+   (0.2.0) in English and, through the Chinese wizard, in Chinese.
 """
 
 import os
@@ -219,6 +223,47 @@ def basic_ui(service, a):
     print("/qb install: nothing launched", flush=True)
 
 
+def upgraded(service, msi, name, version, language):
+    """The upgrade found the installed product and replaced it."""
+    [(_, found)] = products()
+    assert found == version, products()
+    installed_in_place(service, msi, name)
+    assert logged_property(name, "WIX_UPGRADE_DETECTED", "S"), f"{name}: no related product found"
+    assert installed_language(name) == language, installed_language(name)
+
+
+def upgrades_across_languages(service, a, b, old, d):
+    """5. An installed product is upgraded whatever language either package
+    ran in."""
+    result = msiexec("/i", a, "upgrade-from-en")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    result = msiexec("/i", b, "upgrade-to-zh", "TRANSFORMS=:2052")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    upgraded(service, b, "upgrade-to-zh", "0.1.1", "2052")
+    uninstall_all("upgrade-to-zh")
+    nothing_left(service, "after the Chinese upgrade")
+    print("0.1.0 installed in English, upgraded by the Chinese 0.1.1", flush=True)
+
+    for language, transforms in (("1033", None), ("2052", "TRANSFORMS=:2052")):
+        result = msiexec("/i", old, f"release-0.1.21-{language}")
+        assert result.returncode == 0, f"msiexec exited {result.returncode}"
+        [(_, found)] = products()
+        assert found == "0.1.21", products()
+        serving(service, f"0.1.21 for {language}")
+        name = f"upgrade-0.1.21-{language}"
+        if transforms:
+            # The human's path: the Chinese wizard over 0.1.21.
+            output = wizard(name, "/i", d, ["下一步", "安装", "完成"], [transforms])
+            no_launch(output, name)
+        else:
+            result = msiexec("/i", d, name)
+            assert result.returncode == 0, f"msiexec exited {result.returncode}"
+        upgraded(service, d, name, "0.2.0", language)
+        uninstall_all(name)
+        nothing_left(service, f"after the 0.1.21 upgrade in {language}")
+        print(f"the 0.1.21 release upgraded to 0.2.0 in language {language}", flush=True)
+
+
 def msi_wizard():
     service = Service()
     a, b = (Path(os.environ[name]) for name in ("ETD_MSI_A", "ETD_MSI_B"))
@@ -228,6 +273,8 @@ def msi_wizard():
     languages(service, a)
     basic_ui(service, a)
     wizards(service, a, b)
+    old, d = (Path(os.environ[name]) for name in ("ETD_MSI_0121", "ETD_MSI_D"))
+    upgrades_across_languages(service, a, b, old, d)
 
 
 if __name__ == "__main__":

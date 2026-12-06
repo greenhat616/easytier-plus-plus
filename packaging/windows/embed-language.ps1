@@ -85,6 +85,47 @@ $language = Invoke-Sql $workDb "SELECT ``Value`` FROM ``Property`` WHERE ``Prope
 if ($language -ne "$Language") { throw "$Localized is language $language, not $Language" }
 Invoke-Sql $workDb "UPDATE ``Property`` SET ``Value``=? WHERE ``Property``='ProductCode'" (New-Record @($code)) | Out-Null
 Invoke-Com $workDb 'Commit' 'InvokeMethod' $null | Out-Null
+
+# The transform may change text only. A culture build that differs in
+# anything else (as the Upgrade rows' language once did, msg#5469) would
+# make the installer behave differently in Chinese: refuse it.
+function Get-Rows($database, [string] $table, [int[]] $columns) {
+    $view = Invoke-Com $database 'OpenView' 'InvokeMethod' @("SELECT * FROM ``$table``")
+    Invoke-Com $view 'Execute' 'InvokeMethod' $null | Out-Null
+    $rows = @()
+    while ($row = Invoke-Com $view 'Fetch' 'InvokeMethod' $null) {
+        $count = [int] (Invoke-Com $row 'FieldCount' 'GetProperty' $null)
+        $fields = for ($k = 1; $k -le $count; $k++) {
+            if ($columns -and $columns -notcontains $k) { continue }
+            # A stream column cannot be read as a string; its row still counts.
+            try { Invoke-Com $row 'StringData' 'GetProperty' @([int] $k) } catch { '<stream>' }
+        }
+        $rows += ($fields -join "`t")
+    }
+    Invoke-Com $view 'Close' 'InvokeMethod' $null | Out-Null
+    ($rows | Sort-Object) -join "`n"
+}
+# Dialog text, fonts and messages.
+$textTables = 'ActionText', 'Control', 'Dialog', 'Error', 'RadioButton', 'TextStyle', 'UIText'
+# Tables whose rows stay but whose text column may differ: the columns
+# compared, and the rows exempt.
+$keyed = @{
+    'LaunchCondition' = @{ Columns = @(1); Exempt = @() }                       # Condition, not Description
+    'Property'        = @{ Columns = @(1, 2); Exempt = @('ProductLanguage') }
+    'CustomAction'    = @{ Columns = @(1, 2, 3, 4); Exempt = @('SetLaunchCheckboxText') }
+}
+$tables = Get-Rows $baseDb '_Tables' @(1)
+$changed = @()
+foreach ($table in $tables -split "`n") {
+    if ($textTables -contains $table) { continue }
+    $columns = if ($keyed[$table]) { $keyed[$table].Columns } else { @() }
+    $exempt = if ($keyed[$table]) { $keyed[$table].Exempt } else { @() }
+    $keep = { param($rows) (@($rows -split "`n" | Where-Object { $_ -and $exempt -notcontains ($_ -split "`t")[0] })) -join "`n" }
+    if ((& $keep (Get-Rows $baseDb $table $columns)) -ne (& $keep (Get-Rows $workDb $table $columns))) { $changed += $table }
+}
+if ((Get-Rows $workDb '_Tables' @(1)) -ne $tables) { $changed += '_Tables' }
+if ($changed) { throw "the $Language build differs from the base beyond its text: $($changed -join ', ')" }
+
 if (-not (Invoke-Com $workDb 'GenerateTransform' 'InvokeMethod' @($baseDb, $transform))) {
     throw "$Localized does not differ from $Base"
 }

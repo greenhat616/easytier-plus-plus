@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
     KeyDownEvent, ListState, ParentElement as _, Pixels, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
-    Window, base::ObservedElement, component::scroll::Scrollbar, div, list, px, uniform_list,
+    Window, base::ObservedElement, div, list, px, uniform_list,
 };
 use std::rc::Rc;
 
@@ -394,7 +394,7 @@ pub fn virtual_list_handle(
 /// the rows in view, so every row is `item_height` tall; `item` builds row
 /// `index` (a [`virtual_list_item`]). The list is as tall as its rows up to
 /// `max_height`, then scrolls inside a ScrollViewer with the Fluent bar
-/// ([`crate::kit::layout::fluent_bar`]). The frame is `id` with the List
+/// (`crate::kit::scroll_bar`). The frame is `id` with the List
 /// role, the scrolling list `{id}-area` and the bar `{id}-bar`; `handle`
 /// comes from [`virtual_list_handle`] or the owner.
 #[allow(
@@ -410,7 +410,7 @@ pub fn virtual_list_view(
     max_height: f32,
     handle: &UniformListScrollHandle,
     item: impl Fn(usize, &mut App) -> AnyElement + 'static,
-    cx: &App,
+    _cx: &App,
 ) -> AnyElement {
     let id: SharedString = id.into();
     let height = (count as f32 * item_height).min(max_height);
@@ -434,16 +434,7 @@ pub fn virtual_list_view(
         .child(crate::kit::layout::wheel_rule(
             crate::kit::layout::WheelAxis::Vertical,
         ))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .child(crate::kit::layout::fluent_bar(
-                    Scrollbar::vertical(handle),
-                    &id,
-                    cx,
-                )),
-        )
+        .child(crate::kit::scroll_bar::vertical_uniform(&id, handle))
         .into_any_element()
 }
 

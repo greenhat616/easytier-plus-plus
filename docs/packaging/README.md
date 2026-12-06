@@ -67,8 +67,13 @@ database the English one's ProductCode, stores the difference as a transform nam
 in the MSI's `_Storages` and adds 2052 to the summary Template (`x64;1033,2052`). Windows
 Installer applies that transform on its own when the user's UI language is Chinese; this
 behaviour is long established but not documented by Microsoft. `TRANSFORMS=:2052` applies
-it explicitly. The installer's own text is in `packaging/windows/en-US.wxl` and
-`zh-CN.wxl`; the wizard's comes from WixToolset.UI.wixext.
+it explicitly. The script refuses to embed a transform that changes anything but text
+(dialogs, messages, the launch check box's label and ProductLanguage), so the Chinese
+install behaves like the English one. The upgrade search ignores language
+(`MajorUpgrade IgnoreLanguage="yes"`): Windows registers the product as 1033 whichever
+language it was installed in, and a Chinese package that looked only for 2052 products
+refused to upgrade 0.1.21. The installer's own text is in `packaging/windows/en-US.wxl`
+and `zh-CN.wxl`; the wizard's comes from WixToolset.UI.wixext.
 
 WiX 6 and later binaries come under the Open Source Maintenance Fee EULA. This project
 uses them as a non-commercial open source project and accepts the EULA explicitly:
@@ -456,8 +461,14 @@ Files\EasyTier Desktop`; the default install is English (1033) and `TRANSFORMS=:
 Chinese (2052); a `/qb` install launches nothing; and the wizard, driven through UI
 Automation (`msi_wizard.ps1`), goes through install, upgrade, repair and removal in
 English and an install in Chinese, saving a screenshot of every page (artifact
-`msi-wizard-screenshots`). msiexec runs elevated on the runner, so the test checks that
-the finish page has no launch check box and that nothing starts. The unelevated launch,
+`msi-wizard-screenshots`). It then upgrades across languages: the Chinese 0.1.1 over an
+English 0.1.0, and the real 0.1.21 release to a 0.2.0 test package in English and through
+the Chinese wizard. The 0.1.21 MSI is downloaded from release-package run 47635289055
+(artifact `release-windows`) and checked against its SHA-256 in `privileged.yml`. **That
+artifact expires on 2027-03-06**; after that the step fails, and the MSI has to be
+re-hosted (same file, same digest) and the download step pointed at the new location.
+msiexec runs elevated on the runner, so the test checks that the finish page has no
+launch check box and that nothing starts. The unelevated launch,
 and Windows Installer choosing the Chinese transform by itself, need a non-administrator
 desktop or a Chinese UI language that the runner does not have.
 

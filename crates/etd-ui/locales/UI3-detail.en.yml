@@ -73,6 +73,7 @@ UI3-detail.network.secret_configured: "Stored by the background service (not sav
 UI3-detail.network.select_hint: "Select a network on the left to view its status and activity."
 UI3-detail.network.select_instance: "Select a network to view details"
 UI3-detail.network.self: " (self)"
+UI3-detail.network.self_tag: "self"
 UI3-detail.network.start: "Start"
 UI3-detail.network.start_deferred: "Start deferred while another network holds a shared resource."
 UI3-detail.network.state: "State"

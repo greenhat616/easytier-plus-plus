@@ -11,7 +11,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
     base::{LogicalStyledExt as _, ObservedElement},
-    component::{ActiveTheme as _, Icon, Sizable as _, Size, scroll::Scrollbar},
+    component::{ActiveTheme as _, Icon, Sizable as _, Size},
     div, px,
 };
 
@@ -23,12 +23,6 @@ use crate::theme;
 /// thumb (ScrollBarThumbFill, ScrollBarPanningThumbBackground).
 pub(crate) fn scroll_thumb(cx: &App) -> Hsla {
     theme::winui_brush(cx, 0x00000072, 0xFFFFFF8B)
-}
-
-/// The fallback of `AcrylicInAppFillColorDefault` (#F9F9F9 / #2C2C2C,
-/// Acrylic.xaml): the scroll bar track while it is expanded.
-fn acrylic_in_app_fallback(cx: &App) -> Hsla {
-    theme::winui_brush(cx, 0xF9F9F9FF, 0x2C2C2CFF)
 }
 
 /// WinUI Expander (Expander.xaml, Expander_themeresources.xaml). The header
@@ -280,7 +274,7 @@ pub fn scroll_viewer_area(
     size: ScrollSize,
     handle: &ScrollHandle,
     area: Div,
-    cx: &App,
+    _cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
     let id: SharedString = id.into();
     let outer = div().id(id.clone());
@@ -312,12 +306,7 @@ pub fn scroll_viewer_area(
             ),
         )
         .child(wheel_rule(WheelAxis::Vertical))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .child(fluent_bar(Scrollbar::vertical(handle), &id, cx)),
-        )
+        .child(crate::kit::scroll_bar::vertical(&id, handle))
 }
 
 /// Which way a ScrollViewer scrolls, for [`wheel_rule`].
@@ -391,31 +380,6 @@ pub(crate) fn wheel_rule(axis: WheelAxis) -> impl IntoElement {
     .inset_0()
 }
 
-/// The Fluent scroll bar styling shared by every ScrollViewer here, either
-/// axis (ScrollBar_themeresources.xaml: the 2 px rest thumb, the 12 px
-/// track and 6 px thumb on hover, 3 px corners, 30 px minimum length).
-pub(crate) fn fluent_bar(bar: Scrollbar, id: &SharedString, cx: &App) -> Scrollbar {
-    let thumb = scroll_thumb(cx);
-    let track = acrylic_in_app_fallback(cx);
-    let transparent = gpui_kit::transparent_black();
-    bar.id(SharedString::from(format!("{id}-bar")))
-        .viewport_from_layout()
-        .styles(|s| {
-            s.track(|t| t.bg(transparent).width(px(12.)))
-                .track_hover(|t| t.bg(track).width(px(12.)))
-                .track_active(|t| t.bg(track).width(px(12.)))
-                .thumb(|t| {
-                    t.bg(thumb)
-                        .width(px(2.))
-                        .inset(px(2.))
-                        .radius(px(3.))
-                        .min_length(px(30.))
-                })
-                .thumb_hover(|t| t.bg(thumb).width(px(6.)).inset(px(3.)))
-                .thumb_active(|t| t.bg(thumb).width(px(6.)).inset(px(3.)))
-        })
-}
-
 /// A horizontal WinUI ScrollViewer (`HorizontalScrollBarVisibility="Auto"`,
 /// `VerticalScrollMode="Disabled"`) for content wider than its column, such
 /// as a table. The bar is the [`scroll_viewer_area`] bar turned on its side
@@ -429,7 +393,7 @@ pub fn scroll_viewer_horizontal(
     id: impl Into<SharedString>,
     handle: &ScrollHandle,
     area: Div,
-    cx: &App,
+    _cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
     let id: SharedString = id.into();
     div()
@@ -445,12 +409,7 @@ pub fn scroll_viewer_horizontal(
                 .track_scroll(handle),
         ))
         .child(wheel_rule(WheelAxis::Horizontal(handle.clone())))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .child(fluent_bar(Scrollbar::horizontal(handle), &id, cx)),
-        )
+        .child(crate::kit::scroll_bar::horizontal(&id, handle))
 }
 
 /// A card container as WinUI Gallery draws its sample and content cards:
