@@ -40,9 +40,13 @@
            Language="!(loc.ProductLanguage)">
     <!-- Same-version rebuilds upgrade too, instead of installing a second
          product over the same service (ICE61 flags this by design; wix
-         build does not run ICE validation). -->
+         build does not run ICE validation). IgnoreLanguage: the Upgrade
+         rows carry no language, so the zh-CN transform leaves them alone and
+         an installed product is found whatever language either package ran
+         in (without it, a Chinese install looked only for 2052 products and
+         refused to upgrade the English-registered one, msg#5469). -->
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="!(loc.NewerInstalled)" />
+                  IgnoreLanguage="yes" DowngradeErrorMessage="!(loc.NewerInstalled)" />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPNOMODIFY" Value="1" />

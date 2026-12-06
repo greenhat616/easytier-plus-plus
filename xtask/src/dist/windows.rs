@@ -389,6 +389,9 @@ mod tests {
         assert_eq!(text.matches("NOT ETD_SERVICE_PRESENT AND NOT").count(), 2);
         assert!(text.contains("WIX_UPGRADE_DETECTED AND ETD_SERVICE_PRESENT AND"));
         assert!(text.contains(r#"AllowSameVersionUpgrades="yes""#));
+        // The Upgrade rows carry no language, so the zh-CN transform cannot
+        // hide an English-installed product from the upgrade (msg#5469).
+        assert!(text.contains(r#"IgnoreLanguage="yes""#));
         assert!(
             !text.contains("Secure="),
             "ETD_ALLOW_USER is for administrators only"
