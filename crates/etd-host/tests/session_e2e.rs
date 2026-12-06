@@ -182,14 +182,12 @@ fn request<T>(body: T) -> tonic::Request<T> {
     request
 }
 
-/// Apply a TUN-less instance, wait until the real kernel is ready, stop it
-/// and wait until it stopped.
-async fn run_a_real_kernel(
+/// A published endpoint and handshake only prove IPC is up; startup can
+/// still be changing the protected tree until the host publishes Serving.
+async fn wait_for_serving(
     session: &mut HostServiceClient<tonic::transport::Channel>,
-    spec: NetworkSpec,
-    within: Duration,
-) {
-    let snapshot = tokio::time::timeout(Duration::from_secs(20), async {
+) -> etd_contract::v1::HostSnapshot {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let snapshot = session
                 .snapshot(request(SnapshotRequest {}))
@@ -199,11 +197,39 @@ async fn run_a_real_kernel(
             if snapshot.phase() == HostPhase::Serving {
                 break snapshot;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut events = session
+                .subscribe(request(SubscribeRequest {
+                    after: snapshot.cursor,
+                }))
+                .await
+                .unwrap()
+                .into_inner();
+            loop {
+                let event = events.message().await.unwrap().expect("event stream open");
+                match event.payload {
+                    Some(event::Payload::HostPhase(change))
+                        if change.phase() == HostPhase::Serving =>
+                    {
+                        break;
+                    }
+                    Some(event::Payload::ResyncRequired(_)) => break,
+                    _ => (),
+                }
+            }
         }
     })
     .await
-    .expect("the session host serves");
+    .expect("the session host serves")
+}
+
+/// Apply a TUN-less instance, wait until the real kernel is ready, stop it
+/// and wait until it stopped.
+async fn run_a_real_kernel(
+    session: &mut HostServiceClient<tonic::transport::Channel>,
+    spec: NetworkSpec,
+    within: Duration,
+) {
+    let snapshot = wait_for_serving(session).await;
     let mut events = session
         .subscribe(request(SubscribeRequest {
             after: snapshot.cursor.clone(),
@@ -445,7 +471,8 @@ async fn elevated_session_host_end_to_end() {
     // 4. A real run: protected tree, verified elevated server, handshake.
     let mut child = host(&["run", "--mode", "elevated-session"])
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        // Inherit nextest's captured stderr so a panic includes the host diagnostic.
+        .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
     let endpoint = Endpoint::NamedPipe(format!(r"\\.\pipe\easytier-desk-session-{}", sid()));
@@ -473,6 +500,7 @@ async fn elevated_session_host_end_to_end() {
             .iter()
             .any(|c| c == capability::ADMIN_ALLOW_LIST)
     );
+    wait_for_serving(&mut session).await;
     NativeHostFilesystem.validate_session(&own).unwrap();
     for dir in [&own.state, &own.run, &own.cores] {
         assert!(dir.is_dir(), "{}", dir.display());
@@ -514,7 +542,7 @@ async fn elevated_session_host_end_to_end() {
     // grace.
     let mut child = host(&["run", "--mode", "elevated-session"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
     let mut session = client(&endpoint).await;
@@ -568,7 +596,7 @@ async fn elevated_session_host_end_to_end() {
     assert!(reclaim.status.success(), "{}", text(&reclaim));
     let mut child = host(&["run", "--mode", "elevated-session"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
     let mut session = client(&endpoint).await;

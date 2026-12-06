@@ -152,7 +152,8 @@ fn require_dirs(layout: &HostLayout) -> io::Result<()> {
 /// the whole DACL protected from inheritance (as `create_protected` sets
 /// it), so no change to a parent can reach into the tree.
 pub(super) fn validate_protected(path: &Path) -> io::Result<()> {
-    validate_acl(path, false, true).map_err(|error| not_conforming(path, error))?;
+    validate_acl(path, false, true)
+        .map_err(|error| not_conforming(path, format_args!("validate access control: {error}")))?;
     protected_dacl(path)
 }
 
@@ -175,9 +176,10 @@ fn protected_dacl(path: &Path) -> io::Result<()> {
             &mut sd,
         )
         .ok()
-        .map_err(|error| not_conforming(path, error))?;
+        .map_err(|error| not_conforming(path, format_args!("read DACL: {error}")))?;
         let _allocation = Allocation(HLOCAL(sd.0));
-        GetSecurityDescriptorControl(sd, &mut control, &mut revision).map_err(other)?;
+        GetSecurityDescriptorControl(sd, &mut control, &mut revision)
+            .map_err(|error| tree_error(path, "read descriptor control", other(error)))?;
     }
     if control & SE_DACL_PROTECTED.0 == 0 {
         return Err(not_conforming(
@@ -188,17 +190,33 @@ fn protected_dacl(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Add context to an otherwise raw tree-walk error, without translating it
+/// into a different refusal or accepting an incomplete walk.
+fn tree_error(path: &Path, operation: &str, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("{operation} {}: {error}", path.display()),
+    )
+}
+
 /// Every entry below `path`: the protected access control, no reparse
 /// point (checked by `validate_acl`), no file with a second hard link.
 fn verify_session_tree(path: &Path) -> io::Result<()> {
-    validate_acl(path, false, false).map_err(|error| not_conforming(path, error))?;
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.is_file() && links(path)? != 1 {
+    validate_acl(path, false, false)
+        .map_err(|error| not_conforming(path, format_args!("validate access control: {error}")))?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error| tree_error(path, "read metadata", error))?;
+    if metadata.is_file()
+        && links(path).map_err(|error| tree_error(path, "query hard links", error))? != 1
+    {
         return Err(not_conforming(path, "file has more than one hard link"));
     }
     if metadata.is_dir() {
-        for entry in fs::read_dir(path)? {
-            verify_session_tree(&entry?.path())?;
+        let entries =
+            fs::read_dir(path).map_err(|error| tree_error(path, "enumerate directory", error))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| tree_error(path, "read directory entry", error))?;
+            verify_session_tree(&entry.path())?;
         }
     }
     Ok(())
@@ -734,6 +752,17 @@ mod tests {
             done: Mutex::new(false),
             finished: Condvar::new(),
         }
+    }
+
+    #[test]
+    fn session_tree_io_errors_keep_the_kind_and_name_the_operation_and_path() {
+        let path = Path::new("session-entry");
+        let error = tree_error(path, "read metadata", io::Error::from_raw_os_error(2));
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(NotConforming::of(&error).is_none());
+        let message = error.to_string();
+        assert!(message.contains("read metadata session-entry"), "{message}");
+        assert!(message.contains("os error 2"), "{message}");
     }
 
     /// Purging the session roots keeps them all while a driver references
