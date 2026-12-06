@@ -534,6 +534,14 @@ pub(crate) fn pid_absent(pid: u32) -> io::Result<bool> {
     }
 }
 
+/// Preserve the original HRESULT in an I/O error, including when this
+/// crate is built alone. The Windows bindings' std-only From conversion
+/// changed to unwrap Win32 HRESULTs in 0.101.
+#[cfg(windows)]
+fn pin_io_error(error: windows::core::Error) -> io::Error {
+    io::Error::from_raw_os_error(error.code().0)
+}
+
 #[cfg(windows)]
 pub(crate) struct Pin(windows::Win32::Foundation::HANDLE);
 
@@ -548,12 +556,12 @@ impl Pin {
         // SAFETY: requested rights are limited to query / termination of this object.
         unsafe { OpenProcess(rights, false, pid) }
             .map(Self)
-            .map_err(io::Error::from)
+            .map_err(pin_io_error)
     }
     pub(crate) fn stop(&self) -> io::Result<()> {
         // SAFETY: the caller verified this pinned process; the handle is owned.
         unsafe { windows::Win32::System::Threading::TerminateProcess(self.0, 1) }
-            .map_err(io::Error::from)
+            .map_err(pin_io_error)
     }
     /// Image path of the pinned process, from the native API.
     pub(crate) fn image(&self) -> io::Result<PathBuf> {
@@ -571,7 +579,7 @@ impl Pin {
                 &mut length,
             )
         }
-        .map_err(io::Error::from)?;
+        .map_err(pin_io_error)?;
         Ok(std::ffi::OsString::from_wide(&buffer[..length as usize]).into())
     }
     pub(crate) fn gone(&self) -> bool {
@@ -642,6 +650,14 @@ impl Pin {
 #[cfg(test)]
 mod minimal_snapshot_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn pin_io_error_preserves_hresult() {
+        let code = windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult();
+        let error = pin_io_error(code.into());
+        assert_eq!(error.raw_os_error(), Some(code.0));
+    }
 
     #[test]
     fn linux_kernel_threads_do_not_become_unobservable_core_candidates() {
