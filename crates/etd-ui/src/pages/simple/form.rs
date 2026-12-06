@@ -12,7 +12,7 @@ use etd_app::{
 use etd_contract::InstanceId;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
-    Styled as _, Window,
+    SharedString, Styled as _, Window,
     component::input::{InputEvent, InputState},
     div,
 };
@@ -20,9 +20,9 @@ use gpui_kit::{
 use crate::{
     i18n::t,
     kit::{
-        controls::settings_expander,
+        controls::{settings_expander, settings_expander_item},
         theme_transition::{Arrival, arrive},
-        ui::{password_field, settings_switch, text_field},
+        ui::{password_field, settings_card_switch, text_field},
     },
     shell::MainView,
 };
@@ -546,7 +546,6 @@ pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainVie
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_3()
                 .children(fields)
                 .into_any_element(),
         ],
@@ -554,38 +553,66 @@ pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainVie
     )
 }
 
+/// A switch as a SettingsExpander item: its name at the start, the switch
+/// at the end.
+fn option(
+    disabled: bool,
+    id: &'static str,
+    row: &'static str,
+    label: SharedString,
+    checked: bool,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    settings_expander_item(
+        row,
+        label.clone(),
+        None,
+        Some(settings_card_switch(
+            id, label, checked, disabled, on_change,
+        )),
+        cx,
+    )
+}
+
 #[inline(never)]
 fn options(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyElement {
     let options = [
-        settings_switch(
-            "simple-latency-first",
-            t!("UI2-lobby.latency_first"),
-            form.latency_first,
+        option(
             disabled,
+            "simple-latency-first",
+            "simple-latency-first-row",
+            t!("UI2-lobby.latency_first").into(),
+            form.latency_first,
             cx.listener(|view, value, _, cx| {
                 view.simple_form.latency_first = *value;
                 cx.notify();
             }),
+            cx,
         ),
-        settings_switch(
-            "simple-disable-p2p",
-            t!("UI2-lobby.relay_only"),
-            form.disable_p2p,
+        option(
             disabled,
+            "simple-disable-p2p",
+            "simple-disable-p2p-row",
+            t!("UI2-lobby.relay_only").into(),
+            form.disable_p2p,
             cx.listener(|view, value, _, cx| {
                 view.simple_form.disable_p2p = *value;
                 cx.notify();
             }),
+            cx,
         ),
-        settings_switch(
-            "simple-private-mode",
-            t!("UI3-editor.private_mode"),
-            form.private_mode,
+        option(
             disabled,
+            "simple-private-mode",
+            "simple-private-mode-row",
+            t!("UI3-editor.private_mode").into(),
+            form.private_mode,
             cx.listener(|view, value, _, cx| {
                 view.simple_form.private_mode = *value;
                 cx.notify();
             }),
+            cx,
         ),
     ];
     settings_expander(
