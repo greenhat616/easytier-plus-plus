@@ -25,3 +25,24 @@ curl -sL https://static.crates.io/crates/tray-icon/tray-icon-0.26.1.crate | sha2
 mkdir -p /tmp/pristine && curl -sL https://static.crates.io/crates/tray-icon/tray-icon-0.26.1.crate | tar -xz -C /tmp/pristine
 diff -r /tmp/pristine/tray-icon-0.26.1 vendor/tray-icon
 ```
+
+## Our diff
+
+### `gpui-fast-windows`: release the DirectX device when the platform goes headless
+
+`App::request_windowing(WindowingRequest::Headless)` stops vsync and drops the
+platform's `DirectXDevices`, but the dynamic texture backend
+(`src/fast/dynamic_textures.rs`) keeps a clone of the first renderer's
+`ID3D11Device` and immediate context in the process-wide `PLATFORM` static, so the
+device, its video memory and the driver's threads stay alive. Measured on Windows 11
+with an NVIDIA GPU in topic#143: with the release, a tray-only process drops from
+90 MB to 24 MB private memory, from 65 MB to 0 dedicated video memory and from 81 to
+about 1 wake-up per second.
+
+- `src/fast/dynamic_textures.rs`: the backend's device is an `Option`.
+  `release_device()` clears it and drops every texture's GPU objects (keeping their
+  sizes, as after a lost device); `init` adopts the next renderer's device when none
+  is held; creating or updating a texture without a device returns an error.
+- `src/platform.rs`: `detach_gpu` calls `release_device()`.
+
+Upstream: not yet reported (PR draft in topic#143).

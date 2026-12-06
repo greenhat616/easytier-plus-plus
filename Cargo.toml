@@ -17,6 +17,8 @@ members = [
     "crates/etd-testkit",
     "xtask",
 ]
+# Vendored registry crates (vendor/README.md) are patched in below, not members.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -113,3 +115,8 @@ easytier-core = { git = "https://github.com/EasyTier/EasyTier.git", rev = "c97f3
 # manifest; most are unused until their owning package lands. Revisit (X1)
 # once wave 1 has merged.
 unused_dependencies = "allow"
+
+# Fixes we need before upstream releases them; see vendor/README.md. Remove an
+# entry with its copy once the upstream release we depend on has the fix.
+[patch.crates-io]
+gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
