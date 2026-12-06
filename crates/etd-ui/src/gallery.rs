@@ -362,6 +362,8 @@ fn gallery_shell(
                     id: "gallery-nav-indicator",
                     from: slot(from),
                     to: slot(selected),
+                    from_level: 0,
+                    to_level: 0,
                 }),
             }
         };
@@ -2903,7 +2905,7 @@ mod tests {
                     cx.advance_clock(Duration::from_millis(400));
                     cx.run_until_parked();
                 }
-                // Back to the open Left pane for the static shots.
+                // Back to the open Left pane for indicator motion shots and static shots.
                 cx.update_window(handle, |_, window, cx| {
                     window.click("nav-view-toggle", cx);
                     window.render_frame(cx);
@@ -2911,6 +2913,30 @@ mod tests {
                 .unwrap();
                 cx.advance_clock(Duration::from_millis(400));
                 cx.run_until_parked();
+                // NavigationView selection indicator: same-level slide,
+                // different-level in-place shrink/grow, and body → footer clip.
+                for (target, label) in [
+                    ("nav-item-4", "same"),
+                    ("nav-item-3", "diff"),
+                    ("nav-item-5", "footer"),
+                ] {
+                    cx.update_window(handle, |_, window, cx| {
+                        window.click(target, cx);
+                        window.render_frame(cx);
+                    })
+                    .unwrap();
+                    cx.advance_clock(Duration::from_millis(200));
+                    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                    cx.capture_screenshot(handle)
+                        .unwrap()
+                        .save(
+                            output.join(format!("gallery-motion-nav-indicator-{label}-200ms.png")),
+                        )
+                        .unwrap();
+                    cx.advance_clock(Duration::from_millis(450));
+                    cx.run_until_parked();
+                }
                 cx.update(|cx| cx.set_reduce_motion(true));
             }
             // Navigation page.

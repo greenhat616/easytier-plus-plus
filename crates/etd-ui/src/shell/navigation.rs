@@ -396,6 +396,8 @@ pub(super) fn pane(
                 id: "pro-nav-indicator",
                 from: layout.slot(from, compact).unwrap_or(to),
                 to,
+                from_level: 0,
+                to_level: 0,
             })
         });
         let footer = div()
