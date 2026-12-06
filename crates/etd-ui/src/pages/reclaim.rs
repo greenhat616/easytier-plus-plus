@@ -383,7 +383,8 @@ impl Render for ReportView {
             .text_sm()
             .child(header);
         if !self.page.compact {
-            page = page.p_5();
+            let inset = crate::kit::layout::page_insets(window);
+            page = page.px(inset.side).pt(inset.top).pb(inset.bottom);
         }
         if let Some((generation, notice)) = m.reclaim_notice
             && generation == m.store.reclaim_generation

@@ -325,7 +325,7 @@ pub(super) fn render(
         .track_focus(&view.editor.review_focus)
         .flex()
         .flex_col()
-        .px_3()
+        .px(crate::kit::layout::page_insets(window).side)
         .gap_1();
     let mut actions = div().flex().flex_row().flex_wrap().gap_2();
     let draft_id = view.editor.new_draft_id.clone();

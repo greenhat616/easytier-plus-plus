@@ -1645,7 +1645,16 @@ pub fn render_editor(
     } else {
         t!("UI3-editor.new_network_configuration")
     };
-    let header = render_editor_header(title, view.editor.host_backed, local, can_apply, cx);
+    // The editor's bars and form share the page inset.
+    let inset = crate::kit::layout::page_insets(window);
+    let header = render_editor_header(
+        title,
+        view.editor.host_backed,
+        local,
+        can_apply,
+        inset.side,
+        cx,
+    );
     let groups = groups();
     let mut names = vec![t!("UI3-editor.basic")];
     names.extend(groups.iter().map(|(_, title, _)| *title));
@@ -1752,13 +1761,15 @@ pub fn render_editor(
             .flex()
             .flex_col()
             .gap_3()
-            .p_3()
+            .px(inset.side)
+            .pt_3()
+            .pb(inset.bottom)
             .children(sections),
         cx,
     )
     .min_w_0();
-    let composer =
-        (view.editor.show_peer_composer && can_edit(view, cx)).then(|| peers::composer(view, cx));
+    let composer = (view.editor.show_peer_composer && can_edit(view, cx))
+        .then(|| peers::composer(view, inset.side, cx));
     let form = if let Some(rail) = left_toc {
         div()
             .flex()
@@ -1783,7 +1794,7 @@ pub fn render_editor(
         .child(header)
         .children(runtime::render(view, window, cx))
         // TOML import and export act on a saved network, never on a new draft.
-        .children(is_edit.then(|| transfer::toolbar(view, cx)))
+        .children(is_edit.then(|| transfer::toolbar(view, inset.side, cx)))
         .children(
             view.editor
                 .validation_error
@@ -1891,6 +1902,7 @@ fn render_editor_header(
     is_edit: bool,
     local: bool,
     can_apply: bool,
+    side: gpui_kit::Pixels,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let border = cx.theme().border;
@@ -1947,7 +1959,7 @@ fn render_editor_header(
         .gap_2()
         .items_center()
         .justify_between()
-        .px_5()
+        .px(side)
         .py_3()
         .border_b_1()
         .border_color(border)

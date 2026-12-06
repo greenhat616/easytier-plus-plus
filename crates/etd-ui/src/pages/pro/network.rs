@@ -79,9 +79,8 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
                 cx,
             )
         } else {
-            div()
+            crate::kit::layout::page_column(window)
                 .id("detail-missing")
-                .p_6()
                 .text_sm()
                 .child(t!("UI3-detail.network.instance_gone"))
                 .into_any_element()
@@ -97,10 +96,7 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
     let actions = render_actions(&entry, row, mutable, reclaim, view.network_more_open, cx);
     let header = render_header(&entry, row, actions, show_nodes, status_detail, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
-    let pane = div()
-        .p_4()
-        .flex()
-        .flex_col()
+    let pane = crate::kit::layout::page_column(window)
         .gap_4()
         .child(header)
         .children(super::timeline::catalog_retry(view, cx))
@@ -326,34 +322,34 @@ fn render_header(
         .flex()
         .flex_col()
         .gap_1()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(detail_title(id, &row.name)))
-                .child(status_badge(
-                    SharedString::from(state_id),
-                    status,
-                    label,
-                    cx,
-                ))
-                .children(row.simple.then(|| {
-                    status_badge(
-                        SharedString::from(format!("simple-badge-{}", id.0)),
-                        Status::Neutral,
-                        t!("UI3-shell.simple_badge"),
-                        cx,
-                    )
-                })),
-        )
+        .child(detail_title(id, &row.name))
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(identifiers.join(" · ")),
         );
+    // The badges sit in the header row beside the commands, centred on the
+    // title block as the commands are, not on the title's first line.
+    let badges = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(status_badge(
+            SharedString::from(state_id),
+            status,
+            label,
+            cx,
+        ))
+        .children(row.simple.then(|| {
+            status_badge(
+                SharedString::from(format!("simple-badge-{}", id.0)),
+                Status::Neutral,
+                t!("UI3-shell.simple_badge"),
+                cx,
+            )
+        }));
     div()
         .flex()
         .flex_col()
@@ -366,6 +362,7 @@ fn render_header(
                 .items_center()
                 .gap_3()
                 .child(title)
+                .child(badges)
                 .child(actions)
                 .children(show_nodes.then(|| {
                     let id = entry.id.clone();
@@ -624,11 +621,8 @@ fn render_profile(
         .find(|s| !s.is_empty())
         .unwrap_or(&id.0)
         .clone();
-    let view = div()
-        .flex()
-        .flex_col()
+    let view = crate::kit::layout::page_column(window)
         .gap_3()
-        .p_4()
         .child(detail_title(&id, &name))
         .child(
             div()

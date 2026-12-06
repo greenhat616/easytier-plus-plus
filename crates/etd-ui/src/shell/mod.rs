@@ -336,10 +336,7 @@ fn section_body(
         Section::Reclaim => reclaim::render_reclaim_view(view, cx),
         Section::Editor => render_editor(view, window, cx),
         Section::Settings => {
-            let page = div()
-                .p_5()
-                .flex()
-                .flex_col()
+            let page = crate::kit::layout::page_column(window)
                 .gap_3()
                 .child(
                     div()
@@ -352,28 +349,55 @@ fn section_body(
             scroll_viewer_area("pro-settings-page", ScrollSize::Full, &handle, page, cx)
                 .into_any_element()
         }
-        Section::HostLogs => {
-            system_page(t!("UI3-shell.host_logs"), pro::host_logs::render(view, cx))
+        Section::HostLogs => system_page(
+            t!("UI3-shell.host_logs"),
+            crate::kit::layout::page_body(window)
+                .child(pro::host_logs::render(view, cx))
+                .into_any_element(),
+            window,
+        ),
+        Section::Cores => {
+            let page = pro::cores::render(view, window, cx);
+            system_page(t!("UI3-shell.cores"), page, window)
         }
-        Section::Cores => system_page(t!("UI3-shell.cores"), pro::cores::render(view, window, cx)),
-        Section::Access => system_page(t!("UI3-shell.access"), pro::access::render(view, cx)),
+        Section::Access => system_page(
+            t!("UI3-shell.access"),
+            pro::access::render(view, cx),
+            window,
+        ),
     }
 }
 
-fn system_page(title: &'static str, inner: AnyElement) -> AnyElement {
+/// A system page: its title at the page inset ([`crate::kit::layout::page_insets`]),
+/// over `inner`, which insets its own content with the same margins.
+fn system_page(title: &'static str, inner: AnyElement, window: &Window) -> AnyElement {
+    let inset = crate::kit::layout::page_insets(window);
     div()
         .id("pro-system-page")
         .test_support()
         .flex()
         .flex_col()
         .size_full()
-        .child(div().px_5().py_3().text_lg().font_semibold().child(title))
+        .child(
+            div()
+                .px(inset.side)
+                .pt(inset.top)
+                .pb_3()
+                .text_lg()
+                .font_semibold()
+                .child(title),
+        )
         .child(inner)
         .into_any_element()
 }
 
 impl MainView {
-    fn professional_content(&mut self, section: Section, cx: &mut Context<Self>) -> AnyElement {
+    fn professional_content(
+        &mut self,
+        section: Section,
+        side: gpui_kit::Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let m = self.controller.model.read(cx);
         let selected = (section == Section::Instances)
             .then(|| m.selected_instance.clone())
@@ -422,7 +446,7 @@ impl MainView {
             .bg(crate::theme::content_layer_fill(cx))
             .border_t_1()
             .border_color(crate::theme::card_stroke(cx))
-            .child(banners::render_banners(self, cx))
+            .child(banners::render_banners(self, side, cx))
             .child(div().flex_1().min_h_0().min_w_0().child(frame));
         if LayoutDirection::global(cx).is_rtl() {
             page.rounded_tr(px(8.)).border_r_1().into_any_element()
@@ -507,7 +531,8 @@ impl Render for MainView {
             .bg(background)
             .text_color(foreground)
             .overflow_hidden();
-        let content = self.professional_content(section, cx);
+        let side = crate::kit::layout::page_insets(window).side;
+        let content = self.professional_content(section, side, cx);
         let column = div()
             .size_full()
             .flex()

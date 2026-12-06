@@ -8,8 +8,8 @@
 
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    ParentElement as _, Pixels, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
     base::{LogicalStyledExt as _, ObservedElement},
     component::{ActiveTheme as _, Icon, Sizable as _, Size, scroll::Scrollbar},
     div, px,
@@ -305,16 +305,90 @@ pub fn scroll_viewer_area(
         .w_full()
         .child(
             // Only the frame is observed: one level less on deep pages.
-            area.id(SharedString::from(format!("{id}-area")))
-                .overflow_y_scroll()
-                .track_scroll(handle),
+            one_axis(
+                area.id(SharedString::from(format!("{id}-area")))
+                    .overflow_y_scroll()
+                    .track_scroll(handle),
+            ),
         )
+        .child(wheel_rule(WheelAxis::Vertical))
         .child(
             div()
                 .absolute()
                 .inset_0()
                 .child(fluent_bar(Scrollbar::vertical(handle), &id, cx)),
         )
+}
+
+/// Which way a ScrollViewer scrolls, for [`wheel_rule`].
+pub(crate) enum WheelAxis {
+    Vertical,
+    /// Horizontal, through this handle.
+    Horizontal(ScrollHandle),
+}
+
+/// Makes a scrolling element take only the wheel axis it scrolls: a plain
+/// wheel moves a vertical viewer, a horizontal wheel or tilt a horizontal
+/// one, and one wheel event never moves both axes.
+pub(crate) fn one_axis<E: Styled>(mut element: E) -> E {
+    element.style().restrict_scroll_to_axis = Some(true);
+    element
+}
+
+/// The Ctrl+wheel half of the wheel rule, laid over a ScrollViewer's frame
+/// (an `absolute` layer, after the scrolling element; its parent must be
+/// `relative`). Every ScrollViewer here follows one rule: a plain wheel
+/// scrolls vertically, a horizontal wheel or tilt horizontally, and
+/// Ctrl+wheel horizontally ([`one_axis`] does the rest).
+///
+/// A horizontal viewer takes Ctrl+wheel before anything under it (the
+/// capture phase, outermost first) and scrolls sideways by the wheel's
+/// distance. A vertical viewer never scrolls on Ctrl+wheel: it stops the
+/// event before its own scroll listener, which was registered earlier and
+/// so runs later in the bubble phase. Both take the wheel only where the
+/// viewer is hit, as GPUI's own scroll listeners do, so a dialog, menu or
+/// flyout over the viewer keeps its events. A horizontal viewer with
+/// nothing to scroll sideways lets Ctrl+wheel through.
+pub(crate) fn wheel_rule(axis: WheelAxis) -> impl IntoElement {
+    use gpui_kit::{DispatchPhase, HitboxBehavior, ScrollEvent, canvas, point};
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| match axis {
+            WheelAxis::Horizontal(handle) => {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    let max = handle.max_offset().x;
+                    if phase != DispatchPhase::Capture
+                        || !event.modifiers.control
+                        || max <= px(0.)
+                        || !hitbox.should_handle_scroll(window)
+                    {
+                        return;
+                    }
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    let by = if delta.x != px(0.) { delta.x } else { delta.y };
+                    let offset = handle.offset();
+                    let x = (offset.x + by).clamp(-max, px(0.));
+                    if x != offset.x {
+                        handle.set_offset(point(x, offset.y));
+                        window.refresh();
+                    }
+                    cx.stop_propagation();
+                })
+            }
+            WheelAxis::Vertical => {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.modifiers.control
+                        && hitbox.should_handle_scroll(window)
+                    {
+                        cx.stop_propagation();
+                    }
+                })
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// The Fluent scroll bar styling shared by every ScrollViewer here, either
@@ -364,12 +438,13 @@ pub fn scroll_viewer_horizontal(
         .relative()
         .w_full()
         .min_w_0()
-        .child(
+        .child(one_axis(
             area.id(SharedString::from(format!("{id}-area")))
                 .w_full()
                 .overflow_x_scroll()
                 .track_scroll(handle),
-        )
+        ))
+        .child(wheel_rule(WheelAxis::Horizontal(handle.clone())))
         .child(
             div()
                 .absolute()
@@ -396,6 +471,55 @@ pub fn card(id: impl Into<ElementId>, cx: &App) -> ObservedElement<Stateful<Div>
         .bg(theme::card_fill(cx))
 }
 
+/// A page's margins, from WinUI Gallery's pages (Pages/ItemPage.xaml): in a
+/// window at least 640 px wide (Breakpoint640Plus) the header sits
+/// 36,24,36,0 in and the content 36,0,36,36; narrower, 16,12,16,0 and
+/// 16,0,16,16. Every page takes its margins from here, not from numbers of
+/// its own.
+#[derive(Clone, Copy, Debug)]
+pub struct PageInsets {
+    /// Left and right of the header and content.
+    pub side: Pixels,
+    /// Above the header.
+    pub top: Pixels,
+    /// Below the content.
+    pub bottom: Pixels,
+}
+
+pub fn page_insets(window: &Window) -> PageInsets {
+    if window.viewport_size().width >= px(640.) {
+        PageInsets {
+            side: px(36.),
+            top: px(24.),
+            bottom: px(36.),
+        }
+    } else {
+        PageInsets {
+            side: px(16.),
+            top: px(12.),
+            bottom: px(16.),
+        }
+    }
+}
+
+/// A whole page, header and content, inset by [`page_insets`].
+pub fn page_column(window: &Window) -> Div {
+    let inset = page_insets(window);
+    div()
+        .flex()
+        .flex_col()
+        .px(inset.side)
+        .pt(inset.top)
+        .pb(inset.bottom)
+}
+
+/// A page's content under a header laid out on its own: the sides and
+/// bottom of [`page_insets`].
+pub fn page_body(window: &Window) -> Div {
+    let inset = page_insets(window);
+    div().flex().flex_col().px(inset.side).pb(inset.bottom)
+}
+
 /// The header of a page in a window without a NavigationView: an optional
 /// back button (NavigationBackButton: an icon-only subtle button with the
 /// arrow glyph, named "Back"), the title in SubtitleTextBlockStyle (20/28
@@ -408,8 +532,11 @@ pub fn page_header(
     back: Option<(SharedString, Handler)>,
     title: impl Into<SharedString>,
     commands: Option<AnyElement>,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
+    // The title lines up with the page content's inset.
+    let side = page_insets(window).side - px(4.);
     let title: SharedString = title.into();
     let back = back.map(|(id, on_back)| {
         crate::kit::ui::action_button(
@@ -434,7 +561,7 @@ pub fn page_header(
         .flex()
         .items_center()
         .gap(px(4.))
-        .px(px(12.))
+        .px(side)
         .border_b_1()
         .border_color(theme::card_stroke(cx))
         .children(back)
@@ -451,4 +578,212 @@ pub fn page_header(
         )
         .children(commands.map(|c| div().flex_shrink_0().child(c)))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        AppContext as _, Context, InputEvent as _, Modifiers, Point, Render, ScrollDelta,
+        ScrollEvent, TestAppContext, WindowOptions, point, test::TestWindowExt as _,
+    };
+
+    /// A vertical viewer inside a horizontal one, as a table's rows sit in
+    /// its column scroller, and a vertical viewer on its own.
+    struct Wheel {
+        outer: ScrollHandle,
+        inner: ScrollHandle,
+        alone: ScrollHandle,
+        /// A layer over the outer viewer, as a dialog or menu would be.
+        covered: bool,
+    }
+
+    impl Render for Wheel {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let tall = |n: usize| {
+                div()
+                    .w(px(800.))
+                    .flex()
+                    .flex_col()
+                    .children((0..n).map(|_| div().flex_shrink_0().h(px(40.)).w_full()))
+            };
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    scroll_viewer_horizontal(
+                        "outer",
+                        &self.outer,
+                        div().child(
+                            scroll_viewer_area(
+                                "inner",
+                                ScrollSize::Height(200.),
+                                &self.inner,
+                                tall(20),
+                                cx,
+                            )
+                            .w(px(800.)),
+                        ),
+                        cx,
+                    )
+                    .w(px(300.)),
+                )
+                .child(
+                    scroll_viewer_area(
+                        "alone",
+                        ScrollSize::Height(200.),
+                        &self.alone,
+                        tall(20),
+                        cx,
+                    )
+                    .w(px(300.)),
+                )
+                .children(self.covered.then(|| {
+                    div()
+                        .id("cover")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(300.))
+                        .h(px(200.))
+                        .occlude()
+                }))
+        }
+    }
+
+    fn wheel(w: &mut Window, id: &'static str, delta: Point<f32>, control: bool, cx: &mut App) {
+        w.render_frame(cx);
+        // Near the top left of what shows: the inner viewer is wider than
+        // the outer one and moves with it.
+        let origin = w.find(id).bounds().origin;
+        let position = point(origin.x.max(px(0.)), origin.y.max(px(0.))) + point(px(20.), px(20.));
+        w.dispatch_event(
+            gpui_kit::MouseMoveEvent {
+                position,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            ScrollEvent {
+                position,
+                // A mouse wheel reports lines, not precise pixels.
+                delta: ScrollDelta::Lines(delta),
+                modifiers: Modifiers {
+                    control,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+    }
+
+    /// A plain wheel scrolls only vertically, a horizontal wheel only
+    /// horizontally and Ctrl+wheel only horizontally; a vertical viewer
+    /// alone does not move on Ctrl+wheel.
+    #[gpui_kit::test]
+    fn one_wheel_event_scrolls_one_axis(cx: &mut TestAppContext) {
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Wheel {
+                    outer: ScrollHandle::new(),
+                    inner: ScrollHandle::new(),
+                    alone: ScrollHandle::new(),
+                    covered: false,
+                })
+            })
+            .unwrap()
+        });
+        // Which of the three viewers have moved from the start.
+        let moved = |cx: &mut TestAppContext| {
+            view.read_with(cx, |v, _| {
+                (
+                    v.outer.offset().x != px(0.),
+                    v.inner.offset().y != px(0.),
+                    v.alone.offset().y != px(0.),
+                )
+            })
+        };
+        // What, where, the wheel's lines, Ctrl, and which viewers moved.
+        type Step = (
+            &'static str,
+            &'static str,
+            Point<f32>,
+            bool,
+            (bool, bool, bool),
+        );
+        let steps: [Step; 5] = [
+            (
+                "plain wheel",
+                "inner",
+                point(0., -2.),
+                false,
+                (false, true, false),
+            ),
+            (
+                "horizontal wheel",
+                "inner",
+                point(-2., 0.),
+                false,
+                (true, true, false),
+            ),
+            (
+                "Ctrl+wheel, vertical only",
+                "alone",
+                point(0., -2.),
+                true,
+                (true, true, false),
+            ),
+            (
+                "tilt, vertical only",
+                "alone",
+                point(-2., 0.),
+                false,
+                (true, true, false),
+            ),
+            (
+                "plain wheel alone",
+                "alone",
+                point(0., -2.),
+                false,
+                (true, true, true),
+            ),
+        ];
+        for (what, id, delta, control, expected) in steps {
+            cx.update_window(handle, |_, w, cx| wheel(w, id, delta, control, cx))
+                .unwrap();
+            assert_eq!(moved(cx), expected, "{what}");
+        }
+        // Ctrl+wheel moves the horizontal viewer, never the vertical one.
+        let before = view.read_with(cx, |v, _| (v.outer.offset().x, v.inner.offset().y));
+        cx.update_window(handle, |_, w, cx| {
+            wheel(w, "inner", point(0., -2.), true, cx)
+        })
+        .unwrap();
+        let after = view.read_with(cx, |v, _| (v.outer.offset().x, v.inner.offset().y));
+        assert!(
+            after.0 < before.0,
+            "Ctrl+wheel scrolls sideways: {before:?} {after:?}"
+        );
+        assert_eq!(after.1, before.1, "Ctrl+wheel does not scroll vertically");
+        // Over a layer covering the viewer, Ctrl+wheel belongs to the layer.
+        view.update(cx, |v, cx| {
+            v.covered = true;
+            cx.notify();
+        });
+        cx.update_window(handle, |_, w, cx| {
+            wheel(w, "cover", point(0., -2.), true, cx)
+        })
+        .unwrap();
+        let covered = view.read_with(cx, |v, _| (v.outer.offset().x, v.inner.offset().y));
+        assert_eq!(covered, after, "a covered viewer keeps still");
+    }
 }

@@ -953,7 +953,7 @@ pub(super) fn parallax_page(window: &mut Window, cx: &mut Context<Gallery>) -> V
         .overflow_hidden()
         .rounded(px(8.))
         .child(background)
-        .child(
+        .child(crate::kit::layout::one_axis(
             div()
                 .id("parallax-list")
                 .test_support()
@@ -965,7 +965,10 @@ pub(super) fn parallax_page(window: &mut Window, cx: &mut Context<Gallery>) -> V
                     view.update(cx, |_, cx| cx.notify()).ok();
                 })
                 .child(items),
-        )
+        ))
+        .child(crate::kit::layout::wheel_rule(
+            crate::kit::layout::WheelAxis::Vertical,
+        ))
         .into_any_element();
     vec![section(
         t!("motion.parallaxview_vertical_shift_500"),

@@ -280,7 +280,12 @@ pub fn render_header(
 }
 
 #[inline(never)]
-pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+/// `side` is the page inset the bars line up with.
+pub fn render_banners(
+    view: &MainView,
+    side: gpui_kit::Pixels,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let mut items = Vec::new();
     let mut add = |id: &'static str, content| items.push(arrive(id, Arrival::Content, content));
     if let Some(bar) = render_preferences_banner(cx) {
@@ -471,7 +476,8 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         .gap_2()
         .children(items);
     let stack = if has_items {
-        stack.px(gpui_kit::px(24.)).pt_3().pb_2()
+        // At the page inset, so the bars line up with the page below.
+        stack.px(side).pt_3().pb_2()
     } else {
         stack
     };

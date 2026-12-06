@@ -40,6 +40,7 @@ pub fn selectable_list(
             .id(id)
             .test_support()
             .role(Role::ListBox)
+            .relative()
             .track_focus(focus)
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if count == 0 {
@@ -105,6 +106,9 @@ pub fn selectable_list(
                 .w_full()
                 .h(height),
             )
+            .child(crate::kit::layout::wheel_rule(
+                crate::kit::layout::WheelAxis::Vertical,
+            ))
             .into_any_element()
     })
 }
@@ -418,7 +422,7 @@ pub fn virtual_list_view(
         .relative()
         .w_full()
         .h(px(height))
-        .child(
+        .child(crate::kit::layout::one_axis(
             uniform_list(
                 SharedString::from(format!("{id}-area")),
                 count,
@@ -426,7 +430,10 @@ pub fn virtual_list_view(
             )
             .track_scroll(handle)
             .size_full(),
-        )
+        ))
+        .child(crate::kit::layout::wheel_rule(
+            crate::kit::layout::WheelAxis::Vertical,
+        ))
         .child(
             div()
                 .absolute()

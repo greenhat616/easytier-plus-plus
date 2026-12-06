@@ -16,14 +16,11 @@ use gpui_kit::{
 };
 use std::{cmp::Reverse, collections::HashMap};
 
-/// The page content keeps the title's 20 px inset, as the other system
-/// pages do.
+/// The page content; the shell insets it like the other system pages.
 pub(crate) fn render(view: &MainView, _: &mut Context<MainView>) -> AnyElement {
     div()
         .id("host-logs-page")
         .test_support()
-        .px_5()
-        .pb_5()
         .child(LogPage::new(view.controller.model.clone(), LogTarget::Host))
         .into_any_element()
 }

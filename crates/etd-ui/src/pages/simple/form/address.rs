@@ -210,7 +210,6 @@ pub(crate) fn address_controls(
         .flex()
         .flex_col()
         .gap_3()
-        .p_3()
         .child(fluent_radio_group(
             "simple-ip-mode",
             t!("UI2-lobby.virtual_ip"),

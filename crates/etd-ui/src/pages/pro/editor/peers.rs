@@ -234,14 +234,19 @@ fn endpoints(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> Opt
 // Mount the composite control outside the nested row list/expander: a
 // GPUI Select plus NumberInput is too deep there on the Windows UI stack.
 #[inline(never)]
-pub(super) fn composer(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(super) fn composer(
+    view: &MainView,
+    side: gpui_kit::Pixels,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     div()
         .track_focus(&view.editor.composer_focus)
         .capture_any_mouse_down(cx.listener(|v, _, _, cx| v.resume_editor_input(cx)))
         .flex()
         .flex_col()
         .gap_2()
-        .p_3()
+        .px(side)
+        .py_3()
         .child(t!("UI3-editor.open_peer_composer"))
         .child(view.editor.peer_composer.clone())
         .child(

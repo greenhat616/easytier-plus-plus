@@ -323,6 +323,7 @@ impl Render for LogView {
         })
         .track_scroll(&self.scroll)
         .size_full();
+        let list = crate::kit::layout::one_axis(list);
         let owner = cx.weak_entity();
         let mut tools = div()
             .flex()
@@ -418,7 +419,11 @@ impl Render for LogView {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(stroke)
+                    .relative()
                     .child(list)
+                    .child(crate::kit::layout::wheel_rule(
+                        crate::kit::layout::WheelAxis::Vertical,
+                    ))
                     .into_any_element()
             }))
     }

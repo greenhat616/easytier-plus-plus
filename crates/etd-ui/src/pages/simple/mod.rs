@@ -197,12 +197,9 @@ fn render_page(
         PICK => picker(view, cx),
         _ => lobby::render(view, window, cx),
     };
-    let content = div()
+    let content = crate::kit::layout::page_column(window)
         .id("simple-content")
         .test_support()
-        .flex()
-        .flex_col()
-        .p_4()
         .gap_3()
         .child(content);
     let mut outer = div().size_full().flex().flex_col().min_h_0().min_w_0();
@@ -217,6 +214,7 @@ fn render_page(
                 back("public-nodes-back", servers::close, cx),
                 t!("UI2-nodes.title"),
                 None,
+                window,
                 cx,
             )
         } else if matches!(page, DIAGNOSE | DIAGNOSE_CLEANUP) {
@@ -233,6 +231,7 @@ fn render_page(
                     t!("UI2-settings.cleanup")
                 },
                 None,
+                window,
                 cx,
             )
         } else if let Some(settings_page) = settings_route(page) {
@@ -251,6 +250,7 @@ fn render_page(
                 ),
                 settings::title(settings_page),
                 None,
+                window,
                 cx,
             )
         } else {
@@ -288,6 +288,7 @@ fn render_page(
                     false,
                     cx,
                 )),
+                window,
                 cx,
             )
         };

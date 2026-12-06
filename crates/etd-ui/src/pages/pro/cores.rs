@@ -268,7 +268,7 @@ pub(crate) fn render(
 ) -> AnyElement {
     let dialog = review(view, view.core_confirmation.as_ref(), cx);
     let store = &view.controller.model.read(cx).store;
-    let mut page = div().flex().flex_col().px_5().pb_4().gap_2().child(dialog);
+    let mut page = crate::kit::layout::page_body(window).gap_2().child(dialog);
     let refresh = action_button(
         "cores-refresh",
         t!("host.refresh"),

@@ -213,6 +213,17 @@ fn full_node_columns_respond_to_width_visibility_and_mode(cx: &mut TestAppContex
             name.label()
         );
         assert!(address.bounds().top() >= name.bounds().bottom());
+        // The table grows by the open card: its last line shows inside the
+        // body without scrolling it.
+        w.render_frame(cx);
+        let fields = (0usize..)
+            .take_while(|ix| w.try_find(("node-row-71-details", *ix)).is_some())
+            .count();
+        assert!(fields > 2, "{fields} fields");
+        let last = w.find(("node-row-71-details", fields - 1)).bounds();
+        let body = w.find("nodes-table").bounds();
+        assert!(last.bottom() <= body.bottom(), "{last:?} {body:?}");
+        assert!(w.find("node-row-71").bounds().top() >= body.top());
     })
     .unwrap();
     cx.update_window(harness.window, |_, w, cx| {

@@ -136,7 +136,9 @@ impl Render for MembersWindow {
                 } else {
                     "simple-members-scroll"
                 },
-                div().p_3().child(content).into_any_element(),
+                crate::kit::layout::page_column(window)
+                    .child(content)
+                    .into_any_element(),
                 window,
                 cx,
             ))

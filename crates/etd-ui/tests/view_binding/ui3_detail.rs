@@ -332,3 +332,33 @@ fn selecting_a_network_flies_its_name_and_tabs_slide_in_reading_order(cx: &mut T
     })
     .unwrap();
 }
+
+/// The header's state badge is centred on the title block, as the commands
+/// beside it are, not on the title's first line.
+#[gpui_kit::test]
+fn header_badges_centre_with_the_commands(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES]);
+    let entry = make_entry(
+        "run",
+        "Office Mesh",
+        InstanceState::ReadyFull,
+        ManagementAccess::Available,
+        true,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("btn-select-instance-run", cx);
+        w.render_frame(cx);
+        let badge = w.find("state-badge-run").bounds().center().y;
+        let command = w.find("btn-stop-run").bounds().center().y;
+        assert!(
+            (badge - command).abs() <= gpui_kit::px(1.),
+            "{badge:?} {command:?}"
+        );
+    })
+    .unwrap();
+}

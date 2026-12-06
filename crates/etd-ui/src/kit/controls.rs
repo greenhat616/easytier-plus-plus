@@ -180,9 +180,9 @@ pub fn settings_card(
     keyboard_focus(key, move |focus| card.track_focus(focus).into_any_element())
 }
 
-/// One row inside an open SettingsExpander (SettingsExpander.xaml item
-/// style): MinHeight 52, padding 58,8,44,8, a 1 px top divider in
-/// `CardStrokeColorDefault`, no corner radius.
+/// One setting inside an open [`settings_expander`]: the header and
+/// description at the start, the control at the end. The expander gives
+/// it the item's height, insets and divider.
 #[inline(never)]
 pub fn settings_expander_item(
     id: impl Into<ElementId>,
@@ -197,12 +197,6 @@ pub fn settings_expander_item(
         .test_support()
         .aria_label(header.clone())
         .w_full()
-        .min_h(px(52.))
-        .ps(px(58.), cx)
-        .pe(px(44.), cx)
-        .py(px(8.))
-        .border_t_1()
-        .border_color(theme::card_stroke(cx))
         .flex()
         .flex_row()
         .items_center()
@@ -225,6 +219,13 @@ pub fn settings_expander_item(
 /// tertiary). Controls in the header keep their own presses. Open, the
 /// header keeps only its top corners and the items sit on
 /// `ExpanderContentBackground` = `CardBackgroundFillColorSecondary`.
+///
+/// Every item, a [`settings_expander_item`] or any other content, sits in
+/// the SettingsExpander item frame (SettingsExpanderItemStyle): MinHeight
+/// 52, a 1 px `CardStrokeColorDefault` top divider and padding 58,8,44,8
+/// (SettingsExpanderItemPadding). Without a header icon the start inset is
+/// the header's 16 px, so item text lines up with the header text. Pages
+/// pass content without insets of their own.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn settings_expander(
@@ -335,7 +336,20 @@ pub fn settings_expander(
                 .bg(theme::card_fill_secondary(cx))
                 .flex()
                 .flex_col()
-                .children(items)
+                .children(items.into_iter().map(|item| {
+                    div()
+                        .w_full()
+                        .min_h(px(52.))
+                        .ps(px(if icon_path.is_some() { 58. } else { 16. }), cx)
+                        .pe(px(44.), cx)
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(stroke)
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .child(item)
+                }))
                 .into_any_element(),
         ))
         .into_any_element()
