@@ -37,12 +37,13 @@ const SORT_GLYPH: Pixels = px(12.);
 const SORT_GAP: Pixels = px(4.);
 
 /// Include both cell insets and leave room for layout rounding. Cells are
-/// in the windows' 14 px Body text (`i18n::root`).
+/// in the windows' Body text ([`crate::i18n::BODY_TEXT`]).
 pub(crate) fn padded_text_width(text: &SharedString, window: &Window) -> Pixels {
     let run = window.text_style().to_run(text.len());
-    let line = window
-        .text_system()
-        .shape_line(text.clone(), px(14.), &[run], None);
+    let line =
+        window
+            .text_system()
+            .shape_line(text.clone(), px(crate::i18n::BODY_TEXT), &[run], None);
     line.width.ceil() + CELL_PADDING * 2. + px(1.)
 }
 
