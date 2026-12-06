@@ -326,34 +326,34 @@ fn render_header(
         .flex()
         .flex_col()
         .gap_1()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(detail_title(id, &row.name)))
-                .child(status_badge(
-                    SharedString::from(state_id),
-                    status,
-                    label,
-                    cx,
-                ))
-                .children(row.simple.then(|| {
-                    status_badge(
-                        SharedString::from(format!("simple-badge-{}", id.0)),
-                        Status::Neutral,
-                        t!("UI3-shell.simple_badge"),
-                        cx,
-                    )
-                })),
-        )
+        .child(detail_title(id, &row.name))
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(identifiers.join(" · ")),
         );
+    // The badges sit in the header row beside the commands, centred on the
+    // title block as the commands are, not on the title's first line.
+    let badges = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(status_badge(
+            SharedString::from(state_id),
+            status,
+            label,
+            cx,
+        ))
+        .children(row.simple.then(|| {
+            status_badge(
+                SharedString::from(format!("simple-badge-{}", id.0)),
+                Status::Neutral,
+                t!("UI3-shell.simple_badge"),
+                cx,
+            )
+        }));
     div()
         .flex()
         .flex_col()
@@ -366,6 +366,7 @@ fn render_header(
                 .items_center()
                 .gap_3()
                 .child(title)
+                .child(badges)
                 .child(actions)
                 .children(show_nodes.then(|| {
                     let id = entry.id.clone();
