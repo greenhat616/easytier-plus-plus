@@ -2445,6 +2445,18 @@ mod tests {
             assert_eq!(stack.size.height, px(40.));
             // ScrollViewer: the area is 200 tall and its content overflows.
             assert_eq!(window.find("layout-scroll").bounds().size.height, px(200.));
+            window.scroll(
+                "gallery-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-240.))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.find("layout-scroll-bar").visible());
+            assert!(window.find("layout-scroll-horizontal-bar").visible());
+            window.hover("layout-scroll-bar", cx);
+            window.render_frame(cx);
+            window.hover("layout-scroll-horizontal-bar", cx);
+            window.render_frame(cx);
             // Card: 320 wide, as the sample sets it.
             assert_eq!(window.find("layout-card").bounds().size.width, px(320.));
         })
@@ -2746,6 +2758,12 @@ mod tests {
                 .unwrap();
             cx.update_window(handle, |_, window, cx| {
                 cx.set_reduce_motion(true);
+                window.scroll(
+                    "gallery-scroll",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-240.))),
+                    cx,
+                );
+                window.render_frame(cx);
                 window.hover("layout-scroll-horizontal-bar", cx);
                 window.render_frame(cx);
             })
