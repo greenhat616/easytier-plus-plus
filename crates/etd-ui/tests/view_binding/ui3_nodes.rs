@@ -145,7 +145,7 @@ fn full_node_columns_respond_to_width_visibility_and_mode(cx: &mut TestAppContex
             assert!(w.find("node-row-70").label().unwrap().contains("self"));
             let style = w.text_style();
             for (id, insets) in [
-                ("node-row-70-name", 36.),
+                ("node-row-70-name", 24.),
                 ("node-row-71-traffic", 16.),
                 ("node-row-71-latency", 16.),
             ] {
@@ -213,17 +213,20 @@ fn full_node_columns_respond_to_width_visibility_and_mode(cx: &mut TestAppContex
             name.label()
         );
         assert!(address.bounds().top() >= name.bounds().bottom());
-        // The table grows by the open card: its last line shows inside the
-        // body without scrolling it.
+        // Selecting a row fills the separate details pane below the table;
+        // reselecting clears it.
         w.render_frame(cx);
         let fields = (0usize..)
             .take_while(|ix| w.try_find(("node-row-71-details", *ix)).is_some())
             .count();
         assert!(fields > 2, "{fields} fields");
-        let last = w.find(("node-row-71-details", fields - 1)).bounds();
+        let pane = w.find("node-row-71-details").bounds();
         let body = w.find("nodes-table").bounds();
-        assert!(last.bottom() <= body.bottom(), "{last:?} {body:?}");
+        assert!(pane.top() >= body.bottom(), "{pane:?} {body:?}");
         assert!(w.find("node-row-71").bounds().top() >= body.top());
+        w.click("node-row-71-name", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("node-row-71-details").is_none());
     })
     .unwrap();
     cx.update_window(harness.window, |_, w, cx| {
@@ -269,6 +272,8 @@ fn node_numeric_sort_and_open_row_survive_a_new_poll(cx: &mut TestAppContext) {
         w.render_frame(cx);
         assert!(w.try_find("node-row-71-details").is_some());
         w.click("node-row-71-name", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("node-row-71-details").is_none());
         assert!(w.find("node-row-71").bounds().top() < w.find("node-row-72").bounds().top());
     })
     .unwrap();

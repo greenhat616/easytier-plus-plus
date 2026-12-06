@@ -173,6 +173,7 @@ fn peer_table(scope: &str, stats: &TrafficStats) -> AnyElement {
             rows: styles,
             movement: Move::reposition(0),
         },
+        reveal_scroll: None,
     }
     .into_any_element()
 }

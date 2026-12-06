@@ -11,7 +11,8 @@ use crate::{
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
     ListState, ParentElement as _, Pixels, Render, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, list, px,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, div, list,
+    point, px,
 };
 use std::{
     cell::Cell,
@@ -73,28 +74,77 @@ pub struct Row {
     pub details: Vec<(SharedString, SharedString)>,
 }
 
-/// An expanded row's fields as the open part of a SettingsExpander
-/// (Community Toolkit SettingsExpander.xaml): on
-/// `CardBackgroundFillColorSecondary` under a 1 px `CardStrokeColorDefault`
-/// border with 4 px corners, one field per item, each at least 40 tall with
-/// 16 px insets and a divider above all but the first. The label is Body in
-/// `TextFillColorSecondary`; the value is Body and wraps.
-fn detail_fields(
+/// Details pane for the currently selected TableView row, matching
+/// `TableView-spec.md` ("Selecting rows"). Renders on `CardBackgroundFillColorDefault`
+/// with a 1 px `CardStrokeColorDefault` border, 8 px corners, a header bar with
+/// the row title and a dismiss button, and one key/value field per line.
+fn details_pane(
     id: SharedString,
+    title: SharedString,
+    tag: Option<&SharedString>,
     fields: &[(SharedString, SharedString)],
+    reveal: Option<(ScrollHandle, Rc<Cell<bool>>)>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let stroke = theme::card_stroke(cx);
-    let mut card = div()
-        .id(id.clone())
-        .test_support()
-        .role(Role::List)
-        .mx(px(12.))
-        .mb(px(12.))
-        .rounded(px(4.))
-        .border_1()
+    let stroke = theme::divider_stroke(cx);
+    let header = div()
+        .min_h(px(40.))
+        .px(px(16.))
+        .py(px(8.))
+        .border_b_1()
         .border_color(stroke)
-        .bg(theme::card_fill_secondary(cx))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .children(tag.map(|tag| {
+                    div()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(theme::subtle_fill_secondary(cx))
+                        .border_1()
+                        .border_color(stroke)
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(theme::text_secondary(cx))
+                        .child(tag.clone())
+                })),
+        )
+        .child(crate::kit::ui::action_button(
+            SharedString::from(format!("{id}-close")),
+            crate::i18n::t!("control.close"),
+            crate::kit::ui::BtnStyle::new(
+                gpui_kit::component::button::ButtonVariant::Ghost,
+                gpui_kit::component::Size::Small,
+            )
+            .icon("fluent/dismiss.svg")
+            .icon_only(),
+            move |_, window, cx| on_close(window, cx),
+        ));
+    let mut fields_list = div()
+        .id(SharedString::from(format!("{id}-fields")))
+        .role(Role::List)
+        .w_full()
         .flex()
         .flex_col();
     for (ix, (label, value)) in fields.iter().enumerate() {
@@ -102,9 +152,9 @@ fn detail_fields(
             .id(gpui_kit::ElementId::NamedInteger(id.clone(), ix as u64))
             .test_support()
             .role(Role::ListItem)
-            .min_h(px(40.))
+            .min_h(px(36.))
             .px(px(16.))
-            .py(px(10.))
+            .py(px(8.))
             .flex()
             .flex_row()
             .items_start()
@@ -133,9 +183,54 @@ fn detail_fields(
                 )
                 .child(div().flex_1().min_w_0().child(value.clone()))
         };
-        card = card.child(item);
+        fields_list = fields_list.child(item);
     }
-    card.into_any_element()
+    let reveal_el = reveal.map(|(scroll, pending)| {
+        canvas(
+            |_, _, _| {},
+            move |pane_bounds, _, window, _| {
+                if !pending.replace(false) {
+                    return;
+                }
+                let view_bounds = scroll.bounds();
+                if view_bounds.size.height <= px(0.) {
+                    return;
+                }
+                // Bring the details pane's header and leading fields into view
+                // when it opens below the fold, without scrolling the table off
+                // the top of the viewport.
+                let target_bottom = pane_bounds.bottom().min(pane_bounds.top() + px(160.));
+                let max_shift = (pane_bounds.top() - view_bounds.top()).max(px(0.));
+                let shift = (target_bottom - view_bounds.bottom() + px(16.)).min(max_shift);
+                if shift > px(0.) {
+                    let current = scroll.offset();
+                    let max_y = f32::from(scroll.max_offset().y).max(0.);
+                    let next_y = (f32::from(current.y) - f32::from(shift)).clamp(-max_y, 0.);
+                    if (next_y - f32::from(current.y)).abs() > 0.5 {
+                        scroll.set_offset(point(current.x, px(next_y)));
+                        window.refresh();
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    });
+    div()
+        .id(id)
+        .test_support()
+        .relative()
+        .w_full()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme::card_stroke(cx))
+        .bg(theme::card_fill(cx))
+        .flex()
+        .flex_col()
+        .children(reveal_el)
+        .child(header)
+        .child(fields_list)
+        .into_any_element()
 }
 
 /// Optional metadata for a live table with responsive columns and changing peers.
@@ -166,15 +261,14 @@ pub struct DataTable {
     order: Vec<usize>,
     sort: Option<(usize, bool)>,
     selected: Option<usize>,
-    expanded: Option<usize>,
     hovered: Option<usize>,
     list: ListState,
     /// The horizontal ScrollViewer around the header and body.
     columns_scroll: ScrollHandle,
+    /// Optional ancestor page scroller used to reveal the details pane on selection.
+    reveal_scroll: Option<ScrollHandle>,
+    reveal_pending: Rc<Cell<bool>>,
     height: Pixels,
-    /// The open row's details as last laid out: the body grows by this
-    /// much, so the details open to their full height with no scrolling.
-    details_height: Rc<Cell<Pixels>>,
 }
 
 impl DataTable {
@@ -185,17 +279,22 @@ impl DataTable {
             order: (0..rows.len()).collect(),
             sort: None,
             selected: None,
-            expanded: None,
             hovered: None,
             list: ListState::new(rows.len(), ListAlignment::Top, px(40.)),
             columns_scroll: ScrollHandle::new(),
+            reveal_scroll: None,
+            reveal_pending: Rc::new(Cell::new(false)),
             rows,
             row_ids: vec![],
             added_at: HashMap::new(),
             presentation: None,
             height,
-            details_height: Rc::default(),
         }
+    }
+
+    pub fn with_reveal_scroll(mut self, handle: ScrollHandle) -> Self {
+        self.reveal_scroll = Some(handle);
+        self
     }
 
     // Track insertion in the data set, independently of row virtualization.
@@ -268,21 +367,26 @@ impl DataTable {
         }
     }
 
-    fn toggle(&mut self, row: usize) {
-        if !self.rows[row].details.is_empty() {
-            self.expanded = (self.expanded != Some(row)).then_some(row);
-            self.list.remeasure();
-            // The body grows by the details once they are laid out; bring
-            // the opened row into view, as WinUI's BringIntoView does.
-            if let Some(pos) = self.order.iter().position(|ix| Some(*ix) == self.expanded) {
-                self.list.scroll_to_reveal_item(pos);
-            }
+    fn select_or_clear(&mut self, row: usize) {
+        if self.selected == Some(row) {
+            self.selected = None;
+            self.reveal_pending.set(false);
+        } else {
+            self.selected = Some(row);
+            self.reveal_pending.set(true);
         }
-        self.selected = Some(row);
     }
 
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.order.is_empty() {
+            return;
+        }
+        if ev.keystroke.key.as_str() == "escape" {
+            if self.selected.take().is_some() {
+                self.reveal_pending.set(false);
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         }
         let last = self.order.len() - 1;
@@ -290,19 +394,19 @@ impl DataTable {
             .selected
             .and_then(|sel| self.order.iter().position(|&ix| ix == sel));
         let next = match (current, ev.keystroke.key.as_str()) {
-            (None, "down" | "home") => 0,
+            (None, "down" | "home" | "enter" | "space") => 0,
             (None, "up" | "end") => last,
             (Some(pos), "up") => pos.saturating_sub(1),
             (Some(pos), "down") => (pos + 1).min(last),
             (Some(_), "home") => 0,
             (Some(_), "end") => last,
-            (Some(pos), "enter" | "space") => {
-                self.toggle(self.order[pos]);
-                pos
-            }
+            // Enter and Space select/open only; clearing is left to Escape or
+            // the pane close button.
+            (Some(pos), "enter" | "space") => pos,
             _ => return,
         };
         self.selected = Some(self.order[next]);
+        self.reveal_pending.set(true);
         self.list.scroll_to_reveal_item(next);
         cx.stop_propagation();
         cx.notify();
@@ -317,14 +421,13 @@ impl DataTable {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let data = &self.rows[row];
-        let expanded = self.expanded == Some(row);
         let selected = self.selected == Some(row);
         let style = self.presentation.as_ref().and_then(|p| p.rows.get(row));
         let key = self.row_ids.get(row).cloned();
         let tag = style.and_then(|r| r.tag.as_ref());
         let mut cells = div().flex().flex_row().items_center().min_h(ROW_MIN_HEIGHT);
         for (ix, width) in widths.iter().copied().enumerate() {
-            let mut cell = div()
+            let cell = div()
                 .w(width)
                 .min_h(ROW_MIN_HEIGHT)
                 .flex_shrink_0()
@@ -334,17 +437,6 @@ impl DataTable {
                 .flex_row()
                 .gap_2()
                 .items_center();
-            if ix == 0 && !data.details.is_empty() {
-                cell = cell.child(super::navigation::glyph(
-                    if expanded {
-                        "fluent/chevron-down.svg"
-                    } else {
-                        "fluent/chevron-right.svg"
-                    },
-                    12.,
-                    theme::text_secondary(cx),
-                ));
-            }
             let cell_id = self
                 .presentation
                 .as_ref()
@@ -459,7 +551,7 @@ impl DataTable {
                     return;
                 };
                 handle.focus(window, cx);
-                this.toggle(row);
+                this.select_or_clear(row);
                 cx.notify();
             }))
             .child(row_bar);
@@ -481,19 +573,7 @@ impl DataTable {
                     .join(" · "),
             );
         }
-        if !data.details.is_empty() {
-            item = item.aria_expanded(expanded);
-        }
         if let (Some(key), Some(presentation), Some(style)) = (key, &self.presentation, style) {
-            if !data.details.is_empty() {
-                let details_id = SharedString::from(format!("{key}-details"));
-                let body = self.measured(
-                    expanded,
-                    detail_fields(details_id.clone(), &data.details, cx),
-                    cx,
-                );
-                item = item.child(super::motion::expander_content(details_id, expanded, body));
-            }
             let item = item.into_any_element();
             if cx.reduce_motion() {
                 return item;
@@ -513,39 +593,7 @@ impl DataTable {
             };
             return theme_transition::reposition_row(key, presentation.movement, item, added_at);
         }
-        if expanded && !data.details.is_empty() {
-            let id = SharedString::from(format!("{}-{row}-details", self.id));
-            item = item.child(self.measured(true, detail_fields(id, &data.details, cx), cx));
-        }
         item.into_any_element()
-    }
-}
-
-impl DataTable {
-    /// Lays the open row's `details` out with their height recorded, so
-    /// the next frame's body has room for all of them.
-    fn measured(&self, open: bool, details: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        if !open {
-            return details;
-        }
-        let recorded = self.details_height.clone();
-        let view = cx.weak_entity();
-        div()
-            .relative()
-            .child(details)
-            .child(
-                gpui_kit::canvas(
-                    move |bounds, _, cx| {
-                        if recorded.replace(bounds.size.height) != bounds.size.height {
-                            view.update(cx, |_, cx| cx.notify()).ok();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .into_any_element()
     }
 }
 
@@ -661,6 +709,7 @@ pub(crate) struct LiveTable {
     pub rows: Vec<(SharedString, Row)>,
     pub height: Pixels,
     pub presentation: Presentation,
+    pub reveal_scroll: Option<ScrollHandle>,
 }
 
 impl RenderOnce for LiveTable {
@@ -669,10 +718,13 @@ impl RenderOnce for LiveTable {
         let table = window.use_keyed_state(format!("{}-{}", self.id, self.scope), cx, |_, _| {
             DataTable::new(self.id, vec![], vec![], self.height)
         });
+        let reveal_scroll = self.reveal_scroll;
         let (ids, rows): (Vec<_>, Vec<_>) = self.rows.into_iter().unzip();
         let old = table.read(cx);
         let reduced = cx.reduce_motion();
-        if (reduced && !old.added_at.is_empty())
+        let scroll_changed = old.reveal_scroll.is_some() != reveal_scroll.is_some();
+        if scroll_changed
+            || (reduced && !old.added_at.is_empty())
             || old.rows != rows
             || old.row_ids != ids
             || old.columns != self.columns
@@ -680,16 +732,15 @@ impl RenderOnce for LiveTable {
             || old.height != self.height
         {
             table.update(cx, |t, cx| {
+                t.reveal_scroll = reveal_scroll;
                 let remap = |current: Option<usize>| {
                     current
                         .and_then(|i| t.row_ids.get(i))
                         .and_then(|id| ids.iter().position(|next| next == id))
                 };
                 let selected = remap(t.selected);
-                let expanded = remap(t.expanded);
                 let hovered = remap(t.hovered);
                 t.selected = selected;
-                t.expanded = expanded;
                 t.hovered = hovered;
                 if let (Some(old), Some(next)) = (&t.presentation, &presentation) {
                     t.sort = t.sort.and_then(|(index, descending)| {
@@ -794,12 +845,7 @@ impl Render for DataTable {
         }
         let view = cx.entity();
         let state = self.list.clone();
-        let details = if self.expanded.is_some() {
-            self.details_height.get()
-        } else {
-            px(0.)
-        };
-        let height = self.height + details;
+        let height = self.height;
         let key_down = cx.listener(Self::key_down);
         let body = keyboard_focus(id, move |focus| {
             let handle = focus.clone();
@@ -821,7 +867,7 @@ impl Render for DataTable {
                 )
                 .into_any_element()
         });
-        scroll_viewer_horizontal(
+        let table = scroll_viewer_horizontal(
             format!("{id}-scroll"),
             &self.columns_scroll,
             div().child(header.min_w(total_width)).child(body),
@@ -831,7 +877,52 @@ impl Render for DataTable {
         .rounded(px(4.))
         .border_1()
         .border_color(theme::divider_stroke(cx))
-        .overflow_hidden()
+        .overflow_hidden();
+        let details = self.selected.and_then(|row| {
+            let data = self.rows.get(row)?;
+            if data.details.is_empty() {
+                return None;
+            }
+            let details_id = self
+                .row_ids
+                .get(row)
+                .map(|key| SharedString::from(format!("{key}-details")))
+                .unwrap_or_else(|| SharedString::from(format!("{id}-{row}-details")));
+            let title = data.cells.first().cloned().unwrap_or_default();
+            let tag = self
+                .presentation
+                .as_ref()
+                .and_then(|p| p.rows.get(row))
+                .and_then(|s| s.tag.as_ref());
+            let close_view = cx.entity().downgrade();
+            let reveal = self
+                .reveal_scroll
+                .clone()
+                .map(|scroll| (scroll, self.reveal_pending.clone()));
+            Some(details_pane(
+                details_id,
+                title,
+                tag,
+                &data.details,
+                reveal,
+                move |_, cx| {
+                    let _ = close_view.update(cx, |this, cx| {
+                        this.selected = None;
+                        this.reveal_pending.set(false);
+                        cx.notify();
+                    });
+                },
+                cx,
+            ))
+        });
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(table)
+            .children(details)
     }
 }
 
@@ -912,6 +1003,164 @@ mod tests {
             assert_eq!(w.find("tv2-column-0").bounds(), hdr_before);
         })
         .unwrap();
+    }
+
+    /// Selecting a row fills the separate details pane; reselecting the row or
+    /// pressing Escape clears both the selection and the details pane.
+    #[gpui_kit::test]
+    fn details_pane_follows_selection_and_clears_on_reselect_or_escape(cx: &mut TestAppContext) {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| {
+                    DataTable::new(
+                        "dt",
+                        vec![
+                            Column {
+                                label: "Name".into(),
+                                width: px(160.),
+                            },
+                            Column {
+                                label: "IP".into(),
+                                width: px(160.),
+                            },
+                        ],
+                        vec![
+                            Row {
+                                cells: vec!["alpha".into(), "10.0.0.1".into()],
+                                details: vec![("IP".into(), "10.0.0.1".into())],
+                            },
+                            Row {
+                                cells: vec!["beta".into(), "10.0.0.2".into()],
+                                details: vec![("IP".into(), "10.0.0.2".into())],
+                            },
+                        ],
+                        px(100.),
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("dt-selection").is_none());
+            assert!(w.try_find("dt-0-details").is_none());
+            w.click(("dt", 0usize), cx);
+            w.render_frame(cx);
+            assert!(w.find("dt-0-details").visible());
+            assert!(w.find("dt-0-details").bounds().top() >= w.find("dt").bounds().bottom());
+            // Selecting another row switches the pane.
+            w.click(("dt", 1usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find("dt-0-details").is_none());
+            assert!(w.find("dt-1-details").visible());
+            // Reselecting clears both selection and pane.
+            w.click(("dt", 1usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find("dt-selection").is_none());
+            assert!(w.try_find("dt-1-details").is_none());
+            // Enter and Space on a selected row keep the selection and pane open.
+            w.click(("dt", 0usize), cx);
+            w.render_frame(cx);
+            assert!(w.find("dt-0-details").visible());
+            w.press("enter", cx);
+            w.render_frame(cx);
+            assert!(w.find("dt-0-details").visible());
+            w.press("space", cx);
+            w.render_frame(cx);
+            assert!(w.find("dt-0-details").visible());
+            // Escape clears both selection and pane.
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("dt-selection").is_none());
+            assert!(w.try_find("dt-0-details").is_none());
+            // Close button clears both too.
+            w.click(("dt", 1usize), cx);
+            w.render_frame(cx);
+            assert!(w.find("dt-1-details").visible());
+            w.click("dt-1-details-close", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("dt-selection").is_none());
+            assert!(w.try_find("dt-1-details").is_none());
+        })
+        .unwrap();
+    }
+
+    /// Selecting a row when the details pane opens below a short scroll
+    /// viewport scrolls the ancestor scroller so the pane comes into view.
+    #[gpui_kit::test]
+    fn selecting_row_scrolls_details_pane_into_view(cx: &mut TestAppContext) {
+        use crate::kit::layout::{ScrollSize, scroll_viewer_area};
+        use gpui_kit::{Bounds, WindowBounds, size};
+
+        struct ScrollHost {
+            scroll: ScrollHandle,
+            table: gpui_kit::Entity<DataTable>,
+        }
+        impl Render for ScrollHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                scroll_viewer_area(
+                    "host-scroll",
+                    ScrollSize::Full,
+                    &self.scroll,
+                    div().p_2().child(self.table.clone()),
+                    cx,
+                )
+            }
+        }
+
+        let (handle, host) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(480.), px(220.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    let scroll = ScrollHandle::new();
+                    let table = cx.new(|_| {
+                        DataTable::new(
+                            "rev",
+                            vec![Column {
+                                label: "Name".into(),
+                                width: px(200.),
+                            }],
+                            vec![Row {
+                                cells: vec!["alpha".into()],
+                                details: vec![
+                                    ("IPv4".into(), "10.0.0.1".into()),
+                                    ("IPv6".into(), "2001:db8::1".into()),
+                                    ("Tunnel".into(), "udp".into()),
+                                ],
+                            }],
+                            px(160.),
+                        )
+                        .with_reveal_scroll(scroll.clone())
+                    });
+                    cx.new(|_| ScrollHost { scroll, table })
+                },
+            )
+            .unwrap()
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(("rev", 0usize), cx);
+            w.render_frame(cx);
+            w.render_frame(cx);
+            assert!(w.find("rev-0-details").visible());
+        })
+        .unwrap();
+        let offset_y = host.read_with(cx, |h, _| h.scroll.offset().y);
+        assert!(
+            offset_y < px(0.),
+            "expected ancestor scroller to scroll details pane into view, offset_y={offset_y:?}"
+        );
     }
 
     #[test]

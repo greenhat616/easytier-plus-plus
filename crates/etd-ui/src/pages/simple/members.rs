@@ -92,15 +92,17 @@ fn title(model: &UiModel, columns: Columns) -> String {
 
 impl Render for MembersWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.controller.model.read(cx);
         let pro = self.columns == Columns::Full;
+        let reveal_scroll =
+            pro.then(|| crate::kit::layout::scroll_handle("pro-members-scroll", window, cx));
+        let model = self.controller.model.read(cx);
         let current_title = title(model, self.columns);
         if self.title != current_title {
             window.set_window_title(&current_title);
             self.title = current_title;
         }
         let content = if pro {
-            crate::pages::pro::nodes::panel(model, cx)
+            crate::pages::pro::nodes::panel(model, reveal_scroll, cx)
         } else {
             list(&self.controller.model, cx)
         };
@@ -238,6 +240,7 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                     room,
                     nodes,
                     show_join_hint,
+                    reveal_scroll: None,
                 })
                 .into_any_element();
         }
@@ -296,12 +299,17 @@ pub(crate) fn management_reason(access: Option<ManagementAccess>) -> &'static st
     }
 }
 
-pub(crate) fn full_rows(room: &str, nodes: &[Node]) -> AnyElement {
+pub(crate) fn full_rows(
+    room: &str,
+    nodes: &[Node],
+    reveal_scroll: Option<gpui_kit::ScrollHandle>,
+) -> AnyElement {
     MemberRows {
         room: room.to_owned().into(),
         columns: Columns::Full,
         nodes: nodes.to_vec(),
         show_join_hint: false,
+        reveal_scroll,
     }
     .into_any_element()
 }
@@ -312,6 +320,7 @@ struct MemberRows {
     room: SharedString,
     nodes: Vec<Node>,
     show_join_hint: bool,
+    reveal_scroll: Option<gpui_kit::ScrollHandle>,
 }
 
 #[derive(Clone)]
@@ -414,7 +423,7 @@ impl gpui_kit::RenderOnce for MemberRows {
                 }
                 (state.rows.clone(), state.movement)
             };
-            return table.render(&snapshots, movement, window, cx);
+            return table.render(&snapshots, movement, self.reveal_scroll, window, cx);
         }
         let motion = motion.read(cx);
         let heading = t!("UI3-detail.members.online", count = count);
@@ -568,6 +577,7 @@ mod tests {
                 columns: Columns::Simple,
                 nodes,
                 show_join_hint: false,
+                reveal_scroll: None,
             }
         }
     }
