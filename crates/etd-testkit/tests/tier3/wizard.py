@@ -59,17 +59,10 @@ def logged_property(name, prop, side):
     return values[-1] if values else None
 
 
-def product_language(code):
-    import ctypes
-    from ctypes import wintypes
-    info = ctypes.WinDLL("msi").MsiGetProductInfoW
-    info.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPWSTR,
-                     ctypes.POINTER(wintypes.DWORD)]
-    info.restype = wintypes.UINT
-    size = wintypes.DWORD(64)
-    buffer = ctypes.create_unicode_buffer(size.value)
-    assert info(code, "Language", buffer, ctypes.byref(size)) == 0
-    return buffer.value
+def installed_language(name):
+    """The ProductLanguage the install ran with. (Windows Installer registers
+    the product under the package's base language, 1033, either way.)"""
+    return logged_property(name, "ProductLanguage", "S")
 
 
 def ui_processes():
@@ -125,15 +118,16 @@ def languages(service, a):
     """2. English by default; the embedded transform is Chinese."""
     result = msiexec("/i", a, "language-default")
     assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    code = installed_in_place(service, a, "default language")
-    assert product_language(code) == "1033", product_language(code)
+    installed_in_place(service, a, "default language")
+    assert installed_language("language-default") == "1033"
+    assert "Looking for storage transform" not in log_text("language-default")
     uninstall_all("language-default")
 
     result = msiexec("/i", a, "language-2052", "TRANSFORMS=:2052")
     assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    code = installed_in_place(service, a, "Chinese transform")
-    assert product_language(code) == "2052", product_language(code)
-    assert logged_property("language-2052", "ProductLanguage", "S") == "2052"
+    installed_in_place(service, a, "Chinese transform")
+    assert installed_language("language-2052") == "2052"
+    assert "Looking for storage transform: 2052" in log_text("language-2052")
     uninstall_all("language-2052")
     nothing_left(service, "after the language cases")
     ui = subprocess.run([POWERSHELL, "-NoProfile", "-Command", "(Get-UICulture).Name"],
@@ -192,8 +186,8 @@ def wizards(service, a, b):
     no_launch(output, "wizard-zh")
     pages = "\n".join(line for line in output.splitlines() if line.startswith("page "))
     assert "安装向导" in pages, pages
-    code = installed_in_place(service, a, "Chinese wizard install")
-    assert product_language(code) == "2052"
+    installed_in_place(service, a, "Chinese wizard install")
+    assert installed_language("wizard-zh") == "2052"
     uninstall_all("wizard-zh")
     nothing_left(service, "after the Chinese wizard")
     print("Chinese wizard: pages in Chinese, installed as language 2052", flush=True)
