@@ -5,17 +5,21 @@ use std::{
     process::Command,
 };
 
-const GROUP: &str = "easytier-desk";
+const GROUP: &str = "easytierpp";
 const GROUP_RECORD: &str = "installed-group";
 
 #[cfg(target_os = "linux")]
-const UNIT: &str = "/etc/systemd/system/easytier-desk-host.service";
+const UNIT: &str = "/etc/systemd/system/edpp-host.service";
 #[cfg(target_os = "linux")]
-const UNIT_CONTENT: &str = "[Unit]\nDescription=EasyTier Desktop Host\nAfter=network.target\n[Service]\nType=simple\nExecStart=/usr/local/lib/easytier-desk/etd-host run --mode service\nRestart=on-failure\nRuntimeDirectory=easytier-desk\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes\nKillMode=control-group\nDelegate=yes\n[Install]\nWantedBy=multi-user.target\n";
+const LEGACY_UNIT: &str = "/etc/systemd/system/easytier-desk-host.service";
+#[cfg(target_os = "linux")]
+const UNIT_CONTENT: &str = "[Unit]\nDescription=Easytier++ Host\nAfter=network.target\n[Service]\nType=simple\nExecStart=/usr/local/lib/easytierpp/edpp-host run --mode service\nRestart=on-failure\nRuntimeDirectory=easytierpp\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes\nKillMode=control-group\nDelegate=yes\n[Install]\nWantedBy=multi-user.target\n";
 #[cfg(target_os = "macos")]
-const UNIT: &str = "/Library/LaunchDaemons/easytier-desk-host.plist";
+const UNIT: &str = "/Library/LaunchDaemons/edpp-host.plist";
 #[cfg(target_os = "macos")]
-const UNIT_CONTENT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>easytier-desk-host</string><key>ProgramArguments</key><array><string>/Library/Application Support/easytier-desk/etd-host</string><string>run</string><string>--mode</string><string>service</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n";
+const LEGACY_UNIT: &str = "/Library/LaunchDaemons/easytier-desk-host.plist";
+#[cfg(target_os = "macos")]
+const UNIT_CONTENT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>edpp-host</string><key>ProgramArguments</key><array><string>/Library/Application Support/easytierpp/edpp-host</string><string>run</string><string>--mode</string><string>service</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n";
 
 /// Registrations earlier builds installed. A build that changes
 /// `UNIT_CONTENT` moves the previous content here, so its upgrade can stop
@@ -308,6 +312,12 @@ pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
     }
     let install = layout.executable.parent().ok_or_else(denied)?;
     let socket = layout.socket_dir.as_ref().ok_or_else(denied)?;
+    if Path::new(LEGACY_UNIT).try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a legacy EasyTier Desktop service (easytier-desk-host) is still installed; remove it first",
+        ));
+    }
     // Check collisions before any creation. On macOS /var/lib may not exist.
     if layout.state.try_exists()?
         || install.try_exists()?
@@ -425,10 +435,7 @@ pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         invoke("/usr/bin/systemctl", &["daemon-reload"])?;
-        invoke(
-            "/usr/bin/systemctl",
-            &["enable", "easytier-desk-host.service"],
-        )
+        invoke("/usr/bin/systemctl", &["enable", "edpp-host.service"])
     }
     #[cfg(target_os = "macos")]
     crate::macos::install_anchor(&layout.state)
@@ -442,7 +449,7 @@ fn service_loaded() -> io::Result<bool> {
                 "show",
                 "--property=LoadState",
                 "--value",
-                "easytier-desk-host.service",
+                "edpp-host.service",
             ])
             .env_clear()
             .output()?;
@@ -454,7 +461,7 @@ fn service_loaded() -> io::Result<bool> {
     #[cfg(target_os = "macos")]
     {
         let output = Command::new("/bin/launchctl")
-            .args(["print", "system/easytier-desk-host"])
+            .args(["print", "system/edpp-host"])
             .env_clear()
             .output()?;
         if output.status.success() {
@@ -477,13 +484,10 @@ pub(super) fn start(layout: &HostLayout) -> io::Result<()> {
         // A host that kept failing (a new image rolled back by upgrade)
         // can leave the unit start-limited; clear that before starting.
         // Best effort: systemctl refuses it for a unit not loaded now.
-        let _ = invoke(
-            "/usr/bin/systemctl",
-            &["reset-failed", "easytier-desk-host.service"],
-        );
+        let _ = invoke("/usr/bin/systemctl", &["reset-failed", "edpp-host.service"]);
         invoke(
             "/usr/bin/systemctl",
-            &["enable", "--now", "easytier-desk-host.service"],
+            &["enable", "--now", "edpp-host.service"],
         )
     }
     #[cfg(target_os = "macos")]
@@ -512,7 +516,7 @@ pub(super) fn stop_and_disable(_: &HostLayout) -> io::Result<()> {
     {
         invoke(
             "/usr/bin/systemctl",
-            &["disable", "--now", "easytier-desk-host.service"],
+            &["disable", "--now", "edpp-host.service"],
         )
     }
     #[cfg(target_os = "macos")]

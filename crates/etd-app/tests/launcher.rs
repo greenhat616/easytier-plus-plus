@@ -95,7 +95,7 @@ impl Connector for FakeConnector {
                         session: None,
                         elevated: false,
                     },
-                    exe: PathBuf::from("etd-host"),
+                    exe: PathBuf::from("edpp-host"),
                 };
                 Ok((Box::new(client), identity))
             }
@@ -143,7 +143,7 @@ fn pipe(name: &str) -> Endpoint {
 
 fn user_config() -> UserHostConfig {
     UserHostConfig {
-        program: "etd-host".into(),
+        program: "edpp-host".into(),
         args: USER_HOST_ARGS.iter().map(Into::into).collect(),
         endpoint: pipe("user"),
         expectation: ServerExpectation {
@@ -158,7 +158,7 @@ fn service_config(installed: bool) -> ServiceHostConfig {
     let program = if installed {
         std::env::current_exe().unwrap()
     } else {
-        PathBuf::from("definitely/not/installed/etd-host")
+        PathBuf::from("definitely/not/installed/edpp-host")
     };
     let mut config = ServiceHostConfig::standard(program);
     config.endpoint = pipe("service");
@@ -388,7 +388,7 @@ fn the_standard_user_host_matches_the_host_command_line() {
     assert_eq!(config.expectation.exe_dir, program.parent().unwrap());
     match (&config.endpoint, etd_ipc::platform::current_user().unwrap()) {
         (Endpoint::NamedPipe(name), OsUserId::WindowsSid(sid)) => {
-            assert_eq!(*name, format!(r"\\.\pipe\easytier-desk-user-{sid}"));
+            assert_eq!(*name, format!(r"\\.\pipe\edpp-user-{sid}"));
         }
         (Endpoint::UnixSocket(path), OsUserId::UnixUid(_)) => {
             assert!(path.ends_with("host.sock"), "{path:?}");

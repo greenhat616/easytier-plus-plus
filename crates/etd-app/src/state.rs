@@ -178,25 +178,25 @@ impl LaunchFailure {
                 "Administrator permission was not given. Press Connect to be asked again."
             }
             LaunchFailureKind::ServiceInstalled => {
-                "The EasyTier system service is installed on this computer. Connect through the service instead."
+                "The Easytier++ system service is installed on this computer. Connect through the service instead."
             }
             LaunchFailureKind::SessionDirectory => {
-                "Your EasyTier session folder under %ProgramData%\\EasyTierDesk.session has the wrong owner or permissions. Ask an administrator to delete your folder there, then connect again."
+                "Your Easytier++ session folder under %ProgramData%\\EasytierPP.session has the wrong owner or permissions. Ask an administrator to delete your folder there, then connect again."
             }
             LaunchFailureKind::OtherUsersLeftovers => {
-                "Another user's EasyTier session left network changes behind. Clean them up (asks for administrator permission), then connect again."
+                "Another user's Easytier++ session left network changes behind. Clean them up (asks for administrator permission), then connect again."
             }
             LaunchFailureKind::EndpointOccupied => {
-                "Another program is using EasyTier's connection name, or the program answering is not EasyTier. Restart the computer, or ask an administrator to find the program."
+                "Another program is using Easytier++'s connection name, or the program answering is not Easytier++. Restart the computer, or ask an administrator to find the program."
             }
             LaunchFailureKind::NotAuthorized => {
                 "This account is not allowed to use the Easytier++ service: it is not an administrator of this computer. Ask an administrator to add it under Access control, or sign in with an administrator account."
             }
             LaunchFailureKind::Unsupported if self.mode == Some(HostMode::ElevatedSession) => {
-                "This account is not an administrator. Install the EasyTier system service (needs an administrator's password once)."
+                "This account is not an administrator. Install the Easytier++ system service (needs an administrator's password once)."
             }
             LaunchFailureKind::Spawn if self.mode == Some(HostMode::ElevatedSession) => {
-                "The EasyTier host did not start. Press Connect to try again."
+                "The Easytier++ host did not start. Press Connect to try again."
             }
             _ => return None,
         })

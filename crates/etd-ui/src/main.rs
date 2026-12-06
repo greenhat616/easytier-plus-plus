@@ -29,7 +29,7 @@ use etd_ui::{
 use gpui_kit::QuitMode;
 
 /// The single-instance endpoint's name.
-const INSTANCE: &str = "easytier-desk-ui";
+const INSTANCE: &str = "edpp-ui";
 
 fn main() {
     etd_ui::i18n::init_desktop();
@@ -82,7 +82,7 @@ fn main() {
             is_elevated,
             cx,
         )
-        .expect("failed to start EasyTier Desktop UI")
+        .expect("failed to start Easytier++ UI")
         .with_session_support(
             Arc::new(PlatformSessionCleaner::detect()),
             HostChoiceFile::default_path().map(HostChoiceFile::new),

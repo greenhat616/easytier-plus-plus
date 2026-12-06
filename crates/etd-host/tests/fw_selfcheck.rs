@@ -26,14 +26,14 @@ impl Image {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::copy(
-            env!("CARGO_BIN_EXE_etd-host"),
-            dir.path().join("etd-host.exe"),
+            env!("CARGO_BIN_EXE_edpp-host"),
+            dir.path().join("edpp-host.exe"),
         )
         .unwrap();
         Self { dir }
     }
     fn path(&self) -> PathBuf {
-        self.dir.path().join("etd-host.exe")
+        self.dir.path().join("edpp-host.exe")
     }
     fn doctor(&self, knobs: &str) -> Command {
         let mut command = Command::new(self.path());
@@ -198,8 +198,8 @@ fn the_image_is_held_while_the_child_is_started() {
     let root = tempfile::tempdir().unwrap();
     let parent = root.path().join("outer").join("inner");
     fs::create_dir_all(&parent).unwrap();
-    let path = parent.join("etd-host.exe");
-    fs::copy(env!("CARGO_BIN_EXE_etd-host"), &path).unwrap();
+    let path = parent.join("edpp-host.exe");
+    fs::copy(env!("CARGO_BIN_EXE_edpp-host"), &path).unwrap();
     let mut command = Command::new(&path);
     command
         .no_window()
@@ -284,12 +284,12 @@ fn a_flipping_junction_never_gets_another_file_started() {
     let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join("System32")
         .join("cmd.exe");
-    fs::copy(cmd, other.path().join("etd-host.exe")).unwrap();
+    fs::copy(cmd, other.path().join("edpp-host.exe")).unwrap();
     let links = tempfile::tempdir().unwrap();
     let link = links.path().join("app");
     for round in 0..3 {
         junction(&link, image.dir.path());
-        let mut command = Command::new(link.join("etd-host.exe"));
+        let mut command = Command::new(link.join("edpp-host.exe"));
         command
             .no_window()
             .arg("doctor")

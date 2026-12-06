@@ -142,7 +142,7 @@ fn verify_user(
 
 fn verify_image(directory: &Path, image: &Path) -> io::Result<PathBuf> {
     let directory = directory.canonicalize().map_err(denied)?;
-    let host = directory.join(format!("etd-host{}", std::env::consts::EXE_SUFFIX));
+    let host = directory.join(format!("edpp-host{}", std::env::consts::EXE_SUFFIX));
     // Compare the kernel's image name directly. Resolving a peer-controlled
     // path could follow a symlink installed after the process was inspected.
     #[cfg(windows)]

@@ -127,10 +127,7 @@ fn endpoint(mode: HostMode, layout: &HostLayout) -> Result<Endpoint> {
         };
         match mode {
             HostMode::Service => Ok(Endpoint::NamedPipe(etd_ipc::SERVICE_PIPE_NAME.into())),
-            HostMode::User => Ok(Endpoint::NamedPipe(format!(
-                r"\\.\pipe\easytier-desk-user-{}",
-                user_sid()?
-            ))),
+            HostMode::User => Ok(Endpoint::NamedPipe(etd_ipc::user_pipe_name(&user_sid()?))),
             HostMode::ElevatedSession => {
                 Ok(Endpoint::NamedPipe(session::endpoint_name(&user_sid()?)))
             }
@@ -652,7 +649,7 @@ async fn serve_until(
             // `Disabling` changed nothing yet: this is still the old host.
             None | Some(UpgradeStage::Disabling) => {}
             Some(UpgradeStage::Replacing | UpgradeStage::RollingBack) => bail!(
-                "an upgrade of this service is incomplete; run etd-host upgrade from the new payload again, or etd-host uninstall"
+                "an upgrade of this service is incomplete; run edpp-host upgrade from the new payload again, or edpp-host uninstall"
             ),
             Some(UpgradeStage::Starting) => {
                 ensure!(
@@ -1006,7 +1003,7 @@ async fn maintenance_change(ledger: &dyn Ledger, change: Change) -> Result<v1::R
         .await?)
 }
 
-pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
+pub async fn install(users: &[String], owner: Option<String>, replace_legacy: bool) -> Result<()> {
     let users = enrolled_users(users)?;
     let mode = HostMode::Service;
     let layout = layout(mode)?;
@@ -1014,6 +1011,12 @@ pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
         NativeServiceManager.entry_is_elevated()?,
         "administrator privileges required"
     );
+    if replace_legacy
+        && etd_sysfx_os::service::remove_legacy_service_installation()
+            .context("failed to remove legacy 0.1.x service installation")?
+    {
+        println!("removed verified legacy 0.1.x service installation");
+    }
     let command = lock_install_command(&layout).await?;
     if let Some(journal) = LifecycleJournal::open(&layout)? {
         // An installation whose service registration is gone (deleted by
@@ -1854,7 +1857,7 @@ async fn uninstall_locked(layout: &HostLayout, expected_id: Option<&str>) -> Res
             Ok(())
         }
         .await;
-        result.context("service is disabled and ownership data retained; retry etd-host uninstall, or etd-host resume-service to re-enable before completed reclaim")?;
+        result.context("service is disabled and ownership data retained; retry edpp-host uninstall, or edpp-host resume-service to re-enable before completed reclaim")?;
         journal.advance(Phase::Reclaimed)?;
     }
     journal.step(Phase::Unregistered, || {
@@ -1878,7 +1881,7 @@ async fn uninstall_locked(layout: &HostLayout, expected_id: Option<&str>) -> Res
             .map_err(anyhow::Error::from)
             .context(
                 "uninstall incomplete: cannot remove the service boot marker \
-                 HKLM\\SOFTWARE\\EasyTierDesk\\Volatile; retry etd-host uninstall",
+                 HKLM\\SOFTWARE\\EasytierPP\\Volatile; retry edpp-host uninstall",
             )?;
         let deferred = NativeServiceManager.defer_install_removal(layout, journal.install_id());
         let deferred = match deferred {
@@ -1893,7 +1896,7 @@ async fn uninstall_locked(layout: &HostLayout, expected_id: Option<&str>) -> Res
         if let Some(pid) = deferred {
             journal.set_deferred(DeferredOutcome::Pending { pid })?;
             println!(
-                "service and data removed; protected helper will finish after this process exits; check etd-host uninstall --status (uninstall is complete when the journal is gone)"
+                "service and data removed; protected helper will finish after this process exits; check edpp-host uninstall --status (uninstall is complete when the journal is gone)"
             );
             return Ok(());
         }
@@ -2217,7 +2220,7 @@ mod resume_owned_tests {
 
     #[test]
     fn only_the_same_owner_resumes_a_completed_installation() {
-        let pkg = "easytier-desktop-package";
+        let pkg = "easytierpp-package";
         assert_eq!(
             resumes_owned(Phase::Installed, Some(pkg), Some(pkg)),
             Some(pkg)

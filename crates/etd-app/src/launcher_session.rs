@@ -247,11 +247,11 @@ impl CleanupError {
             }
             Self::Start(detail) => format!("The clean-up could not start ({detail}). {RETRY}"),
             Self::Refused(SessionRefusal::ServiceInstalled) => {
-                "The EasyTier system service is installed on this computer; it cleans up on its own."
+                "The Easytier++ system service is installed on this computer; it cleans up on its own."
                     .into()
             }
             Self::Refused(SessionRefusal::NotConforming) => {
-                "Your EasyTier session folder under %ProgramData%\\EasyTierDesk.session has the wrong owner or permissions. Ask an administrator to delete your folder there.".into()
+                "Your Easytier++ session folder under %ProgramData%\\EasytierPP.session has the wrong owner or permissions. Ask an administrator to delete your folder there.".into()
             }
             Self::Refused(refusal) => format!("{refusal}. {RETRY}"),
             Self::Failed {

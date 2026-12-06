@@ -353,7 +353,7 @@ async fn the_installed_service_reclaims_a_rule_through_powershell() {
         return;
     }
     assert!(NativeServiceManager.entry_is_elevated().unwrap());
-    let binary = env!("CARGO_BIN_EXE_etd-host");
+    let binary = env!("CARGO_BIN_EXE_edpp-host");
     let layout = NativeHostFilesystem.service_layout().unwrap();
     assert!(!layout.state.exists() && !layout.executable.exists());
     let installed = host(binary).arg("install").output().unwrap();

@@ -134,9 +134,7 @@ impl UserHostConfig {
 #[cfg(windows)]
 fn user_endpoint(user: &etd_ipc::OsUserId) -> io::Result<Endpoint> {
     match user {
-        etd_ipc::OsUserId::WindowsSid(sid) => Ok(Endpoint::NamedPipe(format!(
-            r"\\.\pipe\easytier-desk-user-{sid}"
-        ))),
+        etd_ipc::OsUserId::WindowsSid(sid) => Ok(Endpoint::NamedPipe(etd_ipc::user_pipe_name(sid))),
         _ => Err(io::Error::other("the current user has no SID")),
     }
 }

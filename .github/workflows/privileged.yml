@@ -195,13 +195,13 @@ jobs:
             $name, $version = $package
             $bin = Join-Path $env:RUNNER_TEMP "msi-bin-$name"
             New-Item -ItemType Directory -Force $bin | Out-Null
-            foreach ($exe in 'etd-ui.exe', 'etd-host.exe', 'etd-ctl.exe') { Copy-Item "target/debug/$exe" $bin }
+            foreach ($exe in 'edpp-ui.exe', 'edpp-host.exe', 'edpp-ctl.exe') { Copy-Item "target/debug/$exe" $bin }
             # A distinct host image per package: bytes appended to the PE.
-            [IO.File]::AppendAllText((Join-Path $bin 'etd-host.exe'), "`0etd-msi-$name")
+            [IO.File]::AppendAllText((Join-Path $bin 'edpp-host.exe'), "`0etd-msi-$name")
             $out = Join-Path $env:RUNNER_TEMP "msi-$name"
-            # Test packages: a ci-test-fixtures etd-host and a debug etd-ui.
+            # Test packages: a ci-test-fixtures edpp-host and a debug edpp-ui.
             cargo xtask dist --bin-dir $bin --cores target/debug/cores/2.7.1 --out $out --package-version $version --allow-test-fixtures
-            "ETD_MSI_$name=$out/x86_64-pc-windows-msvc/easytier-desktop-$version-x86_64.msi" >> $env:GITHUB_ENV
+            "ETD_MSI_$name=$out/x86_64-pc-windows-msvc/easytierpp-$version-x86_64.msi" >> $env:GITHUB_ENV
           }
       # Test packages only, as for the MSIs above.
       - name: Build the test Debian packages (nfpm 2.49.0)
@@ -225,7 +225,7 @@ jobs:
           # The libraries the binaries link and the packages that ship them,
           # then the library names they hold for loading at run time (the
           # Depends lists in xtask/src/dist/linux.rs come from this).
-          for bin in etd-ui etd-host etd-ctl; do
+          for bin in edpp-ui edpp-host edpp-ctl; do
             echo "== $bin linked"
             ldd "target/debug/$bin" | awk '/=>/ {print $3}' | sort -u | while read -r lib; do
               echo "$lib $(dpkg -S "$(readlink -f "$lib")" 2>/dev/null | cut -d: -f1 | head -n1)"
@@ -244,19 +244,19 @@ jobs:
             name=${package%%:*} version=${package#*:}
             bin="$RUNNER_TEMP/deb-bin-$name"
             mkdir -p "$bin"
-            cp target/debug/etd-ui target/debug/etd-host target/debug/etd-ctl "$bin/"
+            cp target/debug/edpp-ui target/debug/edpp-host target/debug/edpp-ctl "$bin/"
             # A distinct host image per package: bytes appended to the ELF.
-            printf '\0etd-deb-%s' "$name" >> "$bin/etd-host"
+            printf '\0etd-deb-%s' "$name" >> "$bin/edpp-host"
             out="$RUNNER_TEMP/deb-$name"
             cargo xtask dist --bin-dir "$bin" --cores target/debug/cores/2.7.1 --out "$out" \
               --package-version "$version" --allow-test-fixtures
-            echo "ETD_DEB_$name=$out/x86_64-unknown-linux-gnu/easytier-desktop_${version}-1_amd64.deb" >> "$GITHUB_ENV"
+            echo "ETD_DEB_$name=$out/x86_64-unknown-linux-gnu/easytierpp_${version}-1_amd64.deb" >> "$GITHUB_ENV"
           done
-          deb="$RUNNER_TEMP/deb-A/x86_64-unknown-linux-gnu/easytier-desktop_0.1.0-1_amd64.deb"
+          deb="$RUNNER_TEMP/deb-A/x86_64-unknown-linux-gnu/easytierpp_0.1.0-1_amd64.deb"
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
           out="$RUNNER_TEMP/deb-A/x86_64-unknown-linux-gnu"
-          arch="$out/easytier-desktop-0.1.0-1-x86_64.pkg.tar.zst"
+          arch="$out/easytierpp-0.1.0-1-x86_64.pkg.tar.zst"
           # Every packaged path is root's, and every folder is 0755 (the
           # installed modes are checked by the deb suite).
           check_listing() {

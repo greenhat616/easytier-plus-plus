@@ -18,7 +18,8 @@ use std::{
     process::Command,
 };
 
-pub(super) const ANCHOR: &str = "com.apple/easytier-desk";
+pub(super) const ANCHOR: &str = "com.apple/easytierpp";
+pub(super) const LEGACY_ANCHOR: &str = "com.apple/easytier-desk";
 const PF: &str = "/sbin/pfctl";
 const OWNER: &str = "pf-reference";
 
@@ -54,12 +55,15 @@ impl Rule {
         }
         Err(io::Error::other("invalid macOS fence key"))
     }
-    pub(super) fn key(&self) -> ObjectKey {
+    pub(super) fn key_in(&self, anchor: &str) -> ObjectKey {
         ObjectKey::Fence {
-            container: ANCHOR.into(),
+            container: anchor.into(),
             rule: self.label.clone(),
             port: self.port,
         }
+    }
+    pub(super) fn key(&self) -> ObjectKey {
+        self.key_in(ANCHOR)
     }
     fn line(&self, v6: bool) -> String {
         let (family, ip, suffix) = if v6 {
@@ -100,27 +104,27 @@ fn parsed(line: &str) -> Option<(Rule, bool)> {
     let v6 = family == "v6";
     (port != 0 && valid_label(label) && rule.line(v6) == line).then_some((rule, v6))
 }
-fn inventory(sweep: bool) -> io::Result<BTreeSet<Rule>> {
+fn inventory(anchor: &str, short: &str, sweep: bool) -> io::Result<BTreeSet<Rule>> {
     let parents = output(command(PF).args(["-a", "com.apple", "-s", "Anchors"]))?;
-    if !parents
-        .lines()
-        .any(|l| matches!(l.trim(), ANCHOR | "easytier-desk"))
-    {
+    if !parents.lines().any(|l| {
+        let trimmed = l.trim();
+        trimmed == anchor || trimmed == short
+    }) {
         return Ok(BTreeSet::new());
     }
     let mut anomaly = false;
     for args in [&["-sn"][..], &["-s", "Tables"], &["-s", "Anchors"]] {
-        for _ in output(command(PF).args(["-a", ANCHOR]).args(args))?
+        for _ in output(command(PF).args(["-a", anchor]).args(args))?
             .lines()
             .filter(|l| !l.trim().is_empty())
         {
             anomaly = true;
-            tracing::warn!(anchor=ANCHOR,query=?args,"unexpected PF object left untouched");
+            tracing::warn!(anchor, query=?args, "unexpected PF object left untouched");
         }
     }
     let mut pairs = std::collections::BTreeMap::<Rule, (usize, usize)>::new();
     let mut unknown = Vec::new();
-    let filters = output(command(PF).args(["-a", ANCHOR, "-sr"]))?;
+    let filters = output(command(PF).args(["-a", anchor, "-sr"]))?;
     for (index, line) in filters.lines().enumerate() {
         if let Some((rule, v6)) = parsed(line) {
             let counts = pairs.entry(rule).or_default();
@@ -132,11 +136,7 @@ fn inventory(sweep: bool) -> io::Result<BTreeSet<Rule>> {
         } else {
             anomaly = true;
             unknown.push(line);
-            tracing::warn!(
-                anchor = ANCHOR,
-                index,
-                "unrecognized PF filter left untouched"
-            );
+            tracing::warn!(anchor, index, "unrecognized PF filter left untouched");
         }
     }
     let mut found = BTreeSet::new();
@@ -155,7 +155,7 @@ fn inventory(sweep: bool) -> io::Result<BTreeSet<Rule>> {
             found.insert(rule);
         } else {
             anomaly = true;
-            tracing::warn!(anchor=ANCHOR,label=%rule.label,"ambiguous or incomplete PF generation left untouched");
+            tracing::warn!(anchor, label=%rule.label, "ambiguous or incomplete PF generation left untouched");
         }
     }
     if anomaly && !sweep {
@@ -164,10 +164,17 @@ fn inventory(sweep: bool) -> io::Result<BTreeSet<Rule>> {
     Ok(found)
 }
 pub(super) fn rules() -> io::Result<BTreeSet<Rule>> {
-    inventory(false)
+    inventory(ANCHOR, "easytierpp", false)
 }
-pub(super) fn sweep_rules() -> io::Result<BTreeSet<Rule>> {
-    inventory(true)
+pub(super) fn sweep_rules() -> io::Result<Vec<(&'static str, Rule)>> {
+    let mut all: Vec<(&'static str, Rule)> = inventory(ANCHOR, "easytierpp", true)?
+        .into_iter()
+        .map(|rule| (ANCHOR, rule))
+        .collect();
+    for rule in inventory(LEGACY_ANCHOR, "easytier-desk", true)? {
+        all.push((LEGACY_ANCHOR, rule));
+    }
+    Ok(all)
 }
 
 // HR keeps the maintenance directory across uninstall. All privileged

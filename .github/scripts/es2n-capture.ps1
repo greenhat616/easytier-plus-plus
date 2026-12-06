@@ -19,7 +19,7 @@ param(
   [string[]]$Allowed = @(),
   # The product's processes: their HKCU accesses fail the gate. Test
   # processes (which also start PowerShell and other children) are listed.
-  [string]$Product = '^etd-host\.exe$',
+  [string]$Product = '^edpp-host\.exe$',
   # Exact HKCU accesses the product may make (es2n-hkcu-allowed.tsv).
   [string]$HkcuAllowed = (Join-Path $PSScriptRoot 'es2n-hkcu-allowed.tsv'),
   # "<process image>=<dll>": that DLL must not be loaded by that process.

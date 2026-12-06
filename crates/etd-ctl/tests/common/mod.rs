@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use tonic::transport::Server;
 
-pub const CTL: &str = env!("CARGO_BIN_EXE_etd-ctl");
+pub const CTL: &str = env!("CARGO_BIN_EXE_edpp-ctl");
 /// No output of any command may contain it.
 pub const SECRET: &str = "hunter2-network-secret";
 
 fn host_name() -> String {
-    format!("etd-host{}", std::env::consts::EXE_SUFFIX)
+    format!("edpp-host{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// True inside the `etd-host` copy. Otherwise runs `test` there and checks

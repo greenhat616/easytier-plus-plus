@@ -26,7 +26,9 @@ use self::windows as native;
 #[cfg(unix)]
 use unix as native;
 
-pub const SERVICE_NAME: &str = "easytier-desk-host";
+pub const SERVICE_NAME: &str = "edpp-host";
+/// Service name of pre-rename 0.1.x installations (Option 1 legacy removal).
+pub const LEGACY_SERVICE_NAME: &str = "easytier-desk-host";
 
 /// Host directories. Service paths come from the OS, not from RPC clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,7 +187,7 @@ pub trait HostFilesystem {
     fn lock(&self, layout: &HostLayout) -> io::Result<HostLock>;
     fn lock_maintenance(&self, layout: &HostLayout) -> io::Result<MaintenanceLock>;
     /// Elevated session host of user `sid` (Windows only): everything under
-    /// `%ProgramData%\EasyTierDesk.session\<SID>`, locks shared with the
+    /// `%ProgramData%\EasytierPP.session\<SID>`, locks shared with the
     /// service.
     fn session_layout(&self, _sid: &str) -> io::Result<HostLayout> {
         Err(io::ErrorKind::Unsupported.into())
@@ -206,13 +208,13 @@ pub trait HostFilesystem {
     fn session_layouts(&self) -> io::Result<Vec<HostLayout>> {
         Err(io::ErrorKind::Unsupported.into())
     }
-    /// Remove `EasyTierDesk.session` after verifying it (install drained
+    /// Remove `EasytierPP.session` after verifying it (install drained
     /// every ledger in it first).
     fn remove_session_roots(&self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
     /// Replace the current elevated user's clean-up result for the UI
-    /// (`%ProgramData%\EasyTierDesk.results\<SID>.json`, Windows only).
+    /// (`%ProgramData%\EasytierPP.results\<SID>.json`, Windows only).
     fn write_cleanup_result(&self, _content: &[u8]) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -418,10 +420,39 @@ pub fn service_state_exists() -> io::Result<bool> {
     service_layout()?.state.try_exists()
 }
 
-/// `%ProgramData%\EasyTierDesk.session` (Windows only).
+/// `%ProgramData%\EasytierPP.session` (Windows only).
 #[cfg(windows)]
 pub fn session_root() -> io::Result<PathBuf> {
     native::session_root()
+}
+
+/// Whether a legacy 0.1.x service (`easytier-desk-host`) or its state directory
+/// (`%ProgramData%\EasyTierDesk`) is still present. Always `false` on Unix.
+pub fn legacy_service_present() -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        native::legacy_service_present()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
+/// Option 1 (msg#5409, msg#5411): verify and remove a legacy 0.1.x Windows
+/// service installation (`Program Files\EasyTierDesk\etd-host.exe uninstall`)
+/// before a fresh install of `edpp-host`. Fails closed if any legacy directory
+/// or service registration fails ownership/ACL checks. Returns `Ok(true)` if a
+/// legacy installation was removed, `Ok(false)` if none was present.
+pub fn remove_legacy_service_installation() -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        native::remove_legacy_installation()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
 }
 
 /// Whether `current` (canonical) is the installed image: `executable`, or
@@ -615,13 +646,13 @@ impl HostFilesystem for NativeHostFilesystem {
 
 #[cfg(windows)]
 fn user_state() -> io::Result<PathBuf> {
-    Ok(native::local_app_data()?.join("EasyTierDesk"))
+    Ok(native::local_app_data()?.join("EasytierPP"))
 }
 #[cfg(target_os = "macos")]
 fn user_state() -> io::Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("HOME").ok_or_else(|| missing("HOME"))?)
-            .join("Library/Application Support/easytier-desk"),
+            .join("Library/Application Support/easytierpp"),
     )
 }
 #[cfg(target_os = "linux")]
@@ -631,50 +662,50 @@ fn user_state() -> io::Result<PathBuf> {
     } else {
         PathBuf::from(std::env::var_os("HOME").ok_or_else(|| missing("HOME"))?).join(".local/state")
     };
-    Ok(root.join("easytier-desk"))
+    Ok(root.join("easytierpp"))
 }
 
 #[cfg(windows)]
 fn service_layout() -> io::Result<HostLayout> {
-    let state = absolute(native::program_data()?.join("EasyTierDesk"))?;
-    let install = absolute(native::program_files()?.join("EasyTierDesk"))?;
+    let state = absolute(native::program_data()?.join("EasytierPP"))?;
+    let install = absolute(native::program_files()?.join("EasytierPP"))?;
     Ok(HostLayout {
         run: state.join("run"),
         cores: install.join("cores"),
-        executable: install.join("etd-host.exe"),
+        executable: install.join("edpp-host.exe"),
         state,
         socket_dir: None,
-        maintenance: native::program_data()?.join("EasyTierDesk.maintenance"),
+        maintenance: native::program_data()?.join("EasytierPP.maintenance"),
         profile: None,
         user_host: false,
     })
 }
 #[cfg(target_os = "linux")]
 fn service_layout() -> io::Result<HostLayout> {
-    let state = PathBuf::from("/var/lib/easytier-desk");
-    let install = PathBuf::from("/usr/local/lib/easytier-desk");
+    let state = PathBuf::from("/var/lib/easytierpp");
+    let install = PathBuf::from("/usr/local/lib/easytierpp");
     Ok(HostLayout {
         run: state.join("run"),
         cores: install.join("cores"),
-        executable: install.join("etd-host"),
+        executable: install.join("edpp-host"),
         state,
-        socket_dir: Some(PathBuf::from("/run/easytier-desk")),
-        maintenance: PathBuf::from("/var/lib/easytier-desk-maintenance"),
+        socket_dir: Some(PathBuf::from("/run/easytierpp")),
+        maintenance: PathBuf::from("/var/lib/easytierpp-maintenance"),
         profile: None,
         user_host: false,
     })
 }
 #[cfg(target_os = "macos")]
 fn service_layout() -> io::Result<HostLayout> {
-    let install = PathBuf::from("/Library/Application Support/easytier-desk");
+    let install = PathBuf::from("/Library/Application Support/easytierpp");
     let state = install.join("state");
     Ok(HostLayout {
         run: state.join("run"),
         cores: install.join("cores"),
-        executable: install.join("etd-host"),
+        executable: install.join("edpp-host"),
         state,
         socket_dir: Some(install.join("run")),
-        maintenance: PathBuf::from("/Library/Application Support/easytier-desk-maintenance"),
+        maintenance: PathBuf::from("/Library/Application Support/easytierpp-maintenance"),
         profile: None,
         user_host: false,
     })

@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "edpp-ctl"
+path = "src/main.rs"
+
 [dependencies]
 etd-client = { workspace = true }
 etd-contract = { workspace = true }

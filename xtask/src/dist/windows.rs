@@ -167,10 +167,10 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
     let (file_arch, wix_arch) = arch(&payload.triple)?;
     let dir = std::path::absolute(&payload.dir)?;
     let dir = dir.to_str().context("payload path is not UTF-8")?;
-    let ui = fs::read(payload.dir.join("etd-ui.exe"))?;
+    let ui = fs::read(payload.dir.join("edpp-ui.exe"))?;
     ensure!(
         payload.test_build || pe_subsystem(&ui)? == GUI_SUBSYSTEM,
-        "etd-ui.exe is not a Windows GUI program (a debug build opens a console); \
+        "edpp-ui.exe is not a Windows GUI program (a debug build opens a console); \
          package a release build"
     );
     let icon = std::path::absolute(root.join(ICON))?;
@@ -192,10 +192,9 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
         "building an MSI needs Windows and wix {WIX_VERSION}; use --dry-run elsewhere"
     );
     check_wix()?;
-    let msi = payload.out.join(format!(
-        "easytier-desktop-{}-{file_arch}.msi",
-        payload.version
-    ));
+    let msi = payload
+        .out
+        .join(format!("easytierpp-{}-{file_arch}.msi", payload.version));
     let source = source.to_str().context("output path is not UTF-8")?;
     let localizations = CULTURES
         .iter()
@@ -320,7 +319,7 @@ mod tests {
         assert!(text.contains(r#"<Property Id="ARPPRODUCTICON" Value="ProductIcon" />"#));
         assert!(text.contains(r#"Version="0.2.3""#), "{text}");
         assert!(text.contains(r#"Name="2.7.1""#));
-        assert!(text.contains(r#"Source="C:\b &amp; c\payload\etd-host.exe""#));
+        assert!(text.contains(r#"Source="C:\b &amp; c\payload\edpp-host.exe""#));
         for name in &payload().core_files {
             let id = identifier(name);
             assert!(
@@ -360,7 +359,7 @@ mod tests {
         // fixed path: the search properties are conditions only, never
         // secure, never part of a command line.
         assert!(text.contains(
-            r#"Value="&quot;[ProgramFiles64Folder]EasyTierDesk\etd-host.exe&quot; uninstall""#
+            r#"Value="&quot;[ProgramFiles64Folder]EasytierPP\edpp-host.exe&quot; uninstall""#
         ));
         assert!(!text.contains("[ETD_PAYLOAD_HOST]") && !text.contains("[ETD_PROTECTED_HOST]"));
         assert!(!text.contains("SecureCustomProperties"));
@@ -374,9 +373,16 @@ mod tests {
         // enrolls no installing account.
         assert!(!text.contains("--enroll-installer") && !text.contains("[UserSID]"));
         assert!(text.contains(
-            r#"Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETD_SERVICE_PRESENT""#
+            r#"Condition="Installed OR WIX_UPGRADE_DETECTED OR (NOT ETD_SERVICE_PRESENT AND NOT ETD_LEGACY_SERVICE_PRESENT)""#
         ));
-        assert_eq!(text.matches("NOT ETD_SERVICE_PRESENT AND NOT").count(), 2);
+        assert!(text.contains("--replace-legacy"));
+        assert_eq!(
+            text.matches(
+                r#"NOT Installed AND NOT ETD_SERVICE_PRESENT AND NOT (REMOVE~=&quot;ALL&quot;)"#
+            )
+            .count(),
+            2
+        );
         assert!(text.contains("WIX_UPGRADE_DETECTED AND ETD_SERVICE_PRESENT AND"));
         assert!(text.contains(r#"AllowSameVersionUpgrades="yes""#));
         assert!(
@@ -410,7 +416,7 @@ mod tests {
         assert!(text.contains(
             r#"<SetDirectory Id="INSTALLFOLDER" Action="SetInstallFolder" Sequence="both""#
         ));
-        assert!(text.contains(r#"Value="[ProgramFiles64Folder]EasyTier Desktop\" />"#));
+        assert!(text.contains(r#"Value="[ProgramFiles64Folder]Easytier++\" />"#));
         assert_eq!(text.matches("<SetDirectory ").count(), 1);
         assert!(!text.contains("Secure=\"yes\""));
         // The checkbox exists only for an unelevated client, and Finish
@@ -473,7 +479,7 @@ mod tests {
             assert_eq!(lang.1, language.to_string());
             let terms = forbidden.iter().find(|(c, _)| *c == culture).unwrap().1;
             for (id, value) in &strings {
-                let visible = value.replace("etd-host uninstall", "").to_lowercase();
+                let visible = value.replace("edpp-host uninstall", "").to_lowercase();
                 let words = format!(
                     " {} ",
                     visible
@@ -502,7 +508,7 @@ mod tests {
             "i@c.ico",
         )
         .unwrap();
-        assert!(text.contains(r"C:\Users\me@example\payload\etd-host.exe"));
+        assert!(text.contains(r"C:\Users\me@example\payload\edpp-host.exe"));
         let broken = template().replace("@CORE_VERSION@", "@CORE_VERSIONS@");
         assert!(render(&broken, &payload(), "C:\\p", "i.ico").is_err());
     }

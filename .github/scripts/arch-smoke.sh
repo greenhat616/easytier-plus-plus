@@ -35,29 +35,29 @@ snapshot > /tmp/before
 output=$(pacman -U --noconfirm --noprogressbar "$release" 2>&1)
 echo "$output"
 grep -q 'systemd is not running' <<<"$output"
-pacman -Q easytier-desktop
-lib=/usr/lib/easytier-desktop
-for file in "$lib/etd-ui" "$lib/etd-host" "$lib/etd-ctl" "$lib"/cores/*/easytier-core; do
+pacman -Q easytierpp
+lib=/usr/lib/easytierpp
+for file in "$lib/edpp-ui" "$lib/edpp-host" "$lib/edpp-ctl" "$lib"/cores/*/easytier-core; do
   [[ "$(stat -c '%U:%G %a' "$file")" == "root:root 755" ]] || { stat "$file"; exit 1; }
 done
 for dir in "$lib" "$lib/cores" "$lib"/cores/*/; do
   [[ "$(stat -c '%U:%G %a' "$dir")" == "root:root 755" ]] || { stat "$dir"; exit 1; }
 done
-[[ "$(readlink /usr/bin/easytier-desktop)" == "$lib/etd-ui" ]]
-[[ "$(readlink /usr/bin/etd-ctl)" == "$lib/etd-ctl" ]]
-[[ "$(stat -c '%U:%G %a' /usr/share/applications/easytier-desktop.desktop)" == "root:root 644" ]]
-"$lib/etd-ctl" --version
-echo "installed $(pacman -Q easytier-desktop): payload, links and desktop entry root-owned with their modes"
+[[ "$(readlink /usr/bin/easytierpp)" == "$lib/edpp-ui" ]]
+[[ "$(readlink /usr/bin/edpp-ctl)" == "$lib/edpp-ctl" ]]
+[[ "$(stat -c '%U:%G %a' /usr/share/applications/easytierpp.desktop)" == "root:root 644" ]]
+"$lib/edpp-ctl" --version
+echo "installed $(pacman -Q easytierpp): payload, links and desktop entry root-owned with their modes"
 
 output=$(pacman -U --noconfirm --noprogressbar "$next" 2>&1)
 echo "$output"
 grep -q 'systemd is not running' <<<"$output"
-echo "upgraded to $(pacman -Q easytier-desktop)"
+echo "upgraded to $(pacman -Q easytierpp)"
 
-output=$(pacman -R --noconfirm --noprogressbar easytier-desktop 2>&1)
+output=$(pacman -R --noconfirm --noprogressbar easytierpp 2>&1)
 echo "$output"
 grep -q 'systemd is not running' <<<"$output"
-if pacman -Q easytier-desktop 2> /dev/null; then echo "the package is still installed"; exit 1; fi
+if pacman -Q easytierpp 2> /dev/null; then echo "the package is still installed"; exit 1; fi
 snapshot > /tmp/after
 if ! diff -u /tmp/before /tmp/after; then
   echo "removing the package left the paths above (+) or removed them (-)"

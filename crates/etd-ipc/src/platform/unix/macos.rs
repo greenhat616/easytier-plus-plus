@@ -29,7 +29,7 @@ pub fn user_runtime_dir() -> io::Result<PathBuf> {
     bytes.truncate(actual - 1);
     Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes))
         .canonicalize()?
-        .join("easytier-desk"))
+        .join("easytierpp"))
 }
 
 // Darwin Libc sys/acl.h, membership.h and libproc.h.

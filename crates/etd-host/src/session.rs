@@ -67,12 +67,12 @@ impl fmt::Display for SessionRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ServiceInstalled => f.write_str(
-                "the system service is installed (or its uninstall is unfinished); use the service, or finish etd-host uninstall first",
+                "the system service is installed (or its uninstall is unfinished); use the service, or finish edpp-host uninstall first",
             ),
             Self::NotConforming(found) => write!(f, "{found}; it is left untouched"),
             Self::OtherUsersLeftovers(sids) => write!(
                 f,
-                "elevated sessions of other users left system changes behind ({}); run etd-host reclaim --mode elevated-session --all-users as administrator",
+                "elevated sessions of other users left system changes behind ({}); run edpp-host reclaim --mode elevated-session --all-users as administrator",
                 sids.join(", ")
             ),
             Self::EndpointUnavailable => f.write_str(
@@ -112,7 +112,10 @@ fn owner_sid(layout: &HostLayout) -> String {
 /// neither registered nor leave its state directory (doc#13 #ownership).
 fn enter(layout: &HostLayout) -> Result<MaintenanceLock> {
     let command = NativeHostFilesystem.lock_maintenance(layout)?;
-    if NativeServiceManager.is_registered()? || etd_sysfx_os::service::service_state_exists()? {
+    if NativeServiceManager.is_registered()?
+        || etd_sysfx_os::service::service_state_exists()?
+        || etd_sysfx_os::service::legacy_service_present()?
+    {
         bail!(SessionRefusal::ServiceInstalled);
     }
     Ok(command)
@@ -503,7 +506,7 @@ pub(super) async fn drain(purge: bool) -> Result<()> {
         etd_sysfx_os::remove_service_boot_marker()
             .map_err(anyhow::Error::from)
             .context(
-                r"cannot remove the boot marker HKLM\SOFTWARE\EasyTierDesk\Volatile; retry the purge",
+                r"cannot remove the boot marker HKLM\SOFTWARE\EasytierPP\Volatile; retry the purge",
             )?;
     }
     Ok(())
@@ -865,7 +868,7 @@ mod tests {
     fn the_session_pipe_is_named_after_the_owner() {
         assert_eq!(
             endpoint_name("S-1-5-21-1-2-3-1001"),
-            r"\\.\pipe\easytier-desk-session-S-1-5-21-1-2-3-1001"
+            r"\\.\pipe\edpp-session-S-1-5-21-1-2-3-1001"
         );
     }
 }

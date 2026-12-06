@@ -20,7 +20,7 @@ use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(
-    name = "etd-host",
+    name = "edpp-host",
     version = host::VERSION,
     about = "Easytier++ host",
     args_conflicts_with_subcommands = true
@@ -81,6 +81,10 @@ enum Action {
         /// `uninstall --only-owner`.
         #[arg(long, value_name = "TAG", value_parser = owner_tag)]
         owner: Option<String>,
+        /// Verify and uninstall a legacy 0.1.x service installation before
+        /// installing `edpp-host` (Windows MSI upgrade from 0.1.x).
+        #[arg(long)]
+        replace_legacy: bool,
     },
     /// Replace the installed service with this build, keeping its state
     /// (requires administrator privileges; run from the new payload).
@@ -149,7 +153,7 @@ fn main() -> ExitCode {
     // from the (possibly user-writable) image directory.
     #[cfg(windows)]
     if let Err(error) = etd_sysfx_os::service::harden_dll_search() {
-        eprintln!("etd-host: cannot restrict the DLL search path: {error}");
+        eprintln!("edpp-host: cannot restrict the DLL search path: {error}");
         return ExitCode::FAILURE;
     }
     // Next, while the process that started this one is still there: which
@@ -159,7 +163,7 @@ fn main() -> ExitCode {
     match execute(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("etd-host: {error:#}");
+            eprintln!("edpp-host: {error:#}");
             // The elevated session's refusals have their own exit codes,
             // so the UI can tell them apart.
             ExitCode::from(host::exit_status(&error))
@@ -236,9 +240,11 @@ fn execute(cli: Cli) -> Result<()> {
         Action::RemoveCore { mode, version } => {
             run_bounded(runtime, host::remove_core(mode.into(), &version)).0
         }
-        Action::Install { allow_user, owner } => {
-            run_bounded(runtime, host::install(&allow_user, owner)).0
-        }
+        Action::Install {
+            allow_user,
+            owner,
+            replace_legacy,
+        } => run_bounded(runtime, host::install(&allow_user, owner, replace_legacy)).0,
         Action::Upgrade { only_owner } => {
             run_bounded(runtime, host::upgrade::upgrade(only_owner.as_deref())).0
         }
@@ -377,18 +383,18 @@ mod tests {
         for bad in ["", "a b", "a\"b", "a;b", &"x".repeat(65)] {
             assert!(owner_tag(bad).is_err(), "{bad}");
         }
-        let cli = Cli::try_parse_from(["etd-host", "uninstall", "--only-owner", code]).unwrap();
+        let cli = Cli::try_parse_from(["edpp-host", "uninstall", "--only-owner", code]).unwrap();
         assert!(
             matches!(cli.command, Some(Action::Uninstall { only_owner: Some(ref o), .. }) if o == code)
         );
         assert!(
-            Cli::try_parse_from(["etd-host", "uninstall", "--only-owner", code, "--status"])
+            Cli::try_parse_from(["edpp-host", "uninstall", "--only-owner", code, "--status"])
                 .is_err()
         );
-        let cli = Cli::try_parse_from(["etd-host", "upgrade", "--only-owner", code]).unwrap();
+        let cli = Cli::try_parse_from(["edpp-host", "upgrade", "--only-owner", code]).unwrap();
         assert!(
             matches!(cli.command, Some(Action::Upgrade { only_owner: Some(ref o) }) if o == code)
         );
-        assert!(Cli::try_parse_from(["etd-host", "upgrade", "--only-owner", "a b"]).is_err());
+        assert!(Cli::try_parse_from(["edpp-host", "upgrade", "--only-owner", "a b"]).is_err());
     }
 }

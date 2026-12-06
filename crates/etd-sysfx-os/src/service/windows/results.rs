@@ -33,7 +33,7 @@ use std::{
     },
 };
 
-const RESULTS_DIR: &str = "EasyTierDesk.results";
+const RESULTS_DIR: &str = "EasytierPP.results";
 /// The longest result accepted, written or read.
 pub const RESULT_LIMIT: usize = 64 * 1024;
 const SYSTEM: &str = "S-1-5-18";

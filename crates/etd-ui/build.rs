@@ -78,7 +78,7 @@ fn main() {
     }
 
     // The target, not the host that runs this build script, decides the
-    // linker flag. Only the etd-ui binary and the gallery example run a UI.
+    // linker flag. Only the edpp-ui binary and the gallery example run a UI.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let flag = match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
             Ok("msvc") => Some(format!("/STACK:{MAIN_STACK_RESERVE}")),
@@ -86,7 +86,7 @@ fn main() {
             _ => None,
         };
         if let Some(flag) = flag {
-            println!("cargo:rustc-link-arg-bin=etd-ui={flag}");
+            println!("cargo:rustc-link-arg-bin=edpp-ui={flag}");
             println!("cargo:rustc-link-arg-examples={flag}");
         }
     }

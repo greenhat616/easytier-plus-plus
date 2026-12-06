@@ -67,7 +67,7 @@ def installed_language(name):
 
 def ui_processes():
     return [p.info for p in psutil.process_iter(["pid", "name", "username"])
-            if (p.info["name"] or "").lower() == "etd-ui.exe"]
+            if (p.info["name"] or "").lower() == "edpp-ui.exe"]
 
 
 def uninstall_all(what):
@@ -79,9 +79,9 @@ def uninstall_all(what):
 def installed_in_place(service, msi, what):
     [(code, _)] = products()
     serving(service, what)
-    assert (PAYLOAD / "etd-host.exe").is_file(), f"{what}: no payload in {PAYLOAD}"
+    assert (PAYLOAD / "edpp-host.exe").is_file(), f"{what}: no payload in {PAYLOAD}"
     assert digest(service.host) == digest(payload_image(msi)), f"{what}: service image"
-    assert app_path() == (str(PAYLOAD / "etd-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
+    assert app_path() == (str(PAYLOAD / "edpp-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
     return code
 
 
@@ -159,7 +159,7 @@ def no_launch(output, name):
         f"{name}: the client was not elevated"
     assert logged_property(name, "WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT", "C") is None
     time.sleep(5)
-    assert not ui_processes(), f"{name}: etd-ui started: {ui_processes()}"
+    assert not ui_processes(), f"{name}: edpp-ui started: {ui_processes()}"
 
 
 def wizards(service, a, b):
@@ -201,7 +201,7 @@ def basic_ui(service, a):
     assert result.returncode == 0, f"msiexec /qb exited {result.returncode}"
     installed_in_place(service, a, "basic UI install")
     time.sleep(5)
-    assert not ui_processes(), f"/qb started etd-ui: {ui_processes()}"
+    assert not ui_processes(), f"/qb started edpp-ui: {ui_processes()}"
     uninstall_all("basic-ui")
     nothing_left(service, "after the basic UI install")
     print("/qb install: nothing launched", flush=True)

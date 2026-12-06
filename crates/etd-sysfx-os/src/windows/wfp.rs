@@ -34,6 +34,17 @@ use uuid::Uuid;
 const PROVIDER: GUID = GUID::from_u128(0x51e7d001_7bc3_43b9_a795_7b80c196382f);
 const SUBLAYER: GUID = GUID::from_u128(0x51e7d002_7bc3_43b9_a795_7b80c196382f);
 pub const CONTAINER: &str = "51e7d002-7bc3-43b9-a795-7b80c196382f";
+const PROVIDER_NAME: &str = "Easytier++ fence provider";
+const LEGACY_PROVIDER_NAME: &str = "EasyTier Desktop fence provider";
+const SUBLAYER_NAME: &str = "Easytier++ fence sublayer";
+const LEGACY_SUBLAYER_NAME: &str = "EasyTier Desktop fence sublayer";
+
+fn is_our_provider_name(name: &str) -> bool {
+    name == PROVIDER_NAME || name == LEGACY_PROVIDER_NAME
+}
+fn is_our_sublayer_name(name: &str) -> bool {
+    name == SUBLAYER_NAME || name == LEGACY_SUBLAYER_NAME
+}
 
 /// The ALE_USER_ID condition of the permit filters. The condition is an
 /// access check of the connecting token against this DACL.
@@ -528,10 +539,11 @@ fn matching(e: &Engine, id: Uuid, port: u16) -> Result<Vec<Filter>, WinError> {
     Ok(out)
 }
 
-/// Delete our provider and sublayer if they have the other form's
-/// persistence and hold no filter at all: an empty container another form
-/// left (it holds no fence, so nothing depends on it). One with filters is
-/// left alone and fails the identity check that follows.
+/// Delete our provider and sublayer if they hold no filter at all and either
+/// have the other form's persistence or carry the legacy 0.1.x display name:
+/// an empty container left by another form or an older build (nothing depends
+/// on it). One with filters is left alone and handled by the identity check
+/// that follows.
 fn replace_empty_other_form(e: &Engine, form: FenceForm) -> Result<(), WinError> {
     unsafe {
         let mut p = null_mut();
@@ -540,10 +552,12 @@ fn replace_empty_other_form(e: &Engine, form: FenceForm) -> Result<(), WinError>
             return Ok(());
         }
         check(rc, "lookup WFP provider")?;
-        let other = ((*p).flags & FWPM_PROVIDER_FLAG_PERSISTENT != 0) != persistent(form)
-            && display_name((*p).displayData.name) == "EasyTier Desktop fence provider";
+        let p_name = display_name((*p).displayData.name);
+        let p_other_form = ((*p).flags & FWPM_PROVIDER_FLAG_PERSISTENT != 0) != persistent(form);
+        let p_legacy = p_name == LEGACY_PROVIDER_NAME;
+        let replace = is_our_provider_name(&p_name) && (p_other_form || p_legacy);
         FwpmFreeMemory0((&mut p as *mut *mut FWPM_PROVIDER0).cast());
-        if !other || !filters(e)?.is_empty() {
+        if !replace || !filters(e)?.is_empty() {
             return Ok(());
         }
         check_acl(e, PROVIDER, "provider")?;
@@ -551,12 +565,16 @@ fn replace_empty_other_form(e: &Engine, form: FenceForm) -> Result<(), WinError>
         let rc = FwpmSubLayerGetByKey0(e.0, &SUBLAYER, &mut s);
         if rc != FWP_E_SUBLAYER_NOT_FOUND.0 as u32 {
             check(rc, "lookup WFP sublayer")?;
-            // The same identity ensure_container requires, with the other
-            // form's persistence; anything else is not ours to delete.
-            let ours = ((*s).flags & FWPM_SUBLAYER_FLAG_PERSISTENT != 0) != persistent(form)
+            // The same identity ensure_container requires, matching either
+            // the other form's persistence or the legacy display name;
+            // anything else is not ours to delete.
+            let s_name = display_name((*s).displayData.name);
+            let s_other_form =
+                ((*s).flags & FWPM_SUBLAYER_FLAG_PERSISTENT != 0) != persistent(form);
+            let ours = (s_other_form == p_other_form)
                 && !(*s).providerKey.is_null()
                 && *(*s).providerKey == PROVIDER
-                && display_name((*s).displayData.name) == "EasyTier Desktop fence sublayer";
+                && is_our_sublayer_name(&s_name);
             FwpmFreeMemory0((&mut s as *mut *mut FWPM_SUBLAYER0).cast());
             if !ours {
                 return Err(WinError::invalid("WFP sublayer identity mismatch"));
@@ -577,14 +595,14 @@ fn replace_empty_other_form(e: &Engine, form: FenceForm) -> Result<(), WinError>
 
 /// Add our provider and sublayer for `form` if absent; an existing one must
 /// have our identity and the form's persistence (an empty one of the other
-/// form is replaced).
+/// form or legacy display name is replaced).
 fn ensure_container(e: &Engine, form: FenceForm, sd: &Sd) -> Result<(), WinError> {
     replace_empty_other_form(e, form)?;
     unsafe {
         let mut p = null_mut();
         let rc = FwpmProviderGetByKey0(e.0, &PROVIDER, &mut p);
         if rc == FWP_E_PROVIDER_NOT_FOUND.0 as u32 {
-            let mut name = wide("EasyTier Desktop fence provider");
+            let mut name = wide(PROVIDER_NAME);
             let p = FWPM_PROVIDER0 {
                 providerKey: PROVIDER,
                 displayData: FWPM_DISPLAY_DATA0 {
@@ -602,7 +620,7 @@ fn ensure_container(e: &Engine, form: FenceForm, sd: &Sd) -> Result<(), WinError
         } else {
             check(rc, "lookup WFP provider")?;
             let valid = ((*p).flags & FWPM_PROVIDER_FLAG_PERSISTENT != 0) == persistent(form)
-                && display_name((*p).displayData.name) == "EasyTier Desktop fence provider";
+                && is_our_provider_name(&display_name((*p).displayData.name));
             FwpmFreeMemory0((&mut p as *mut *mut FWPM_PROVIDER0).cast());
             if !valid {
                 return Err(WinError::invalid("WFP provider identity mismatch"));
@@ -612,7 +630,7 @@ fn ensure_container(e: &Engine, form: FenceForm, sd: &Sd) -> Result<(), WinError
         let mut s = null_mut();
         let rc = FwpmSubLayerGetByKey0(e.0, &SUBLAYER, &mut s);
         if rc == FWP_E_SUBLAYER_NOT_FOUND.0 as u32 {
-            let mut name = wide("EasyTier Desktop fence sublayer");
+            let mut name = wide(SUBLAYER_NAME);
             let mut provider = PROVIDER;
             let s = FWPM_SUBLAYER0 {
                 subLayerKey: SUBLAYER,
@@ -635,7 +653,7 @@ fn ensure_container(e: &Engine, form: FenceForm, sd: &Sd) -> Result<(), WinError
             let valid = ((*s).flags & FWPM_SUBLAYER_FLAG_PERSISTENT != 0) == persistent(form)
                 && !(*s).providerKey.is_null()
                 && *(*s).providerKey == PROVIDER
-                && display_name((*s).displayData.name) == "EasyTier Desktop fence sublayer";
+                && is_our_sublayer_name(&display_name((*s).displayData.name));
             FwpmFreeMemory0((&mut s as *mut *mut FWPM_SUBLAYER0).cast());
             if !valid {
                 return Err(WinError::invalid("WFP sublayer identity mismatch"));

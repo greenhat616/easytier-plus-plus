@@ -119,7 +119,7 @@ def processes(inv, paths):
                 if not row["exe"] or Path(row["exe"]) != powershell or not parent or not parent["exe"]:
                     continue
                 parent_image = Path(parent["exe"])
-                if parent_image.name.lower() != "etd-host.exe" or parent_image not in roots:
+                if parent_image.name.lower() != "edpp-host.exe" or parent_image not in roots:
                     continue
                 try:
                     proc = psutil.Process(pid)
@@ -135,7 +135,7 @@ def processes(inv, paths):
                     # only because its exit was observed.
                     exited.add(pid)
                     exited.update(exited_descendants(table, pid))
-                    print(f"management worker candidate {pid} under etd-host {row['ppid']} exited "
+                    print(f"management worker candidate {pid} under edpp-host {row['ppid']} exited "
                           f"during the sample; not recorded", flush=True)
                 elif argv and Path(argv[0]) == powershell and argv[1:] == args:
                     inv.management_workers.add((pid, row["create_time"]))
@@ -442,7 +442,7 @@ def windows_registry(inv):
     services = r"SYSTEM\CurrentControlSet\Services"
     network_list = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList"
     signatures = network_list + r"\Signatures"
-    key_trees = (r"SOFTWARE\EasyTier", r"SOFTWARE\EasyTierDesk", signatures)
+    key_trees = (r"SOFTWARE\EasyTier", r"SOFTWARE\EasytierPP", r"SOFTWARE\EasyTierDesk", signatures)
     trees = [*key_trees, network_list + r"\Profiles",
              *(services + "\\" + stack + r"\Parameters\Interfaces" for stack in ("Tcpip", "Tcpip6", "NetBT"))]
 

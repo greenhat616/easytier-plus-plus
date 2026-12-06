@@ -66,6 +66,7 @@ pub(crate) struct NativeDesktop {
 impl NativeDesktop {
     pub(super) fn detect() -> Self {
         use DesktopFeature::{LaunchAtLogin, MemberNotifications, RevealFolder};
+        desktop::migrate_legacy_launch_at_login();
         let unavailable = [LaunchAtLogin, MemberNotifications, RevealFolder]
             .into_iter()
             .filter_map(|feature| desktop::availability(feature).err().map(|e| (feature, e)))
@@ -175,7 +176,7 @@ fn unavailable() -> Diagnostic {
 
 /// Same non-roaming per-user directory the UI logger uses.
 pub(crate) fn log_folder() -> Option<std::path::PathBuf> {
-    directories::ProjectDirs::from("", "", "EasyTierDesk")
+    directories::ProjectDirs::from("", "", "EasytierPP")
         .map(|dirs| dirs.data_local_dir().join("logs"))
 }
 

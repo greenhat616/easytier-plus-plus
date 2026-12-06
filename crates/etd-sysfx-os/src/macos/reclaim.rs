@@ -392,14 +392,14 @@ impl Sweeper for MacSweep {
                 .map_err(|e| ReclaimError::Indeterminate(e.to_string()))?;
             Ok(rules
                 .into_iter()
-                .map(|rule| {
-                    let key = rule.key();
+                .map(|(anchor, rule)| {
+                    let key = rule.key_in(anchor);
                     FoundObject {
                         kind: EffectKind::MacFenceRule,
                         observation: observation(
                             &key,
                             Credential::ExclusiveContainer {
-                                container: pf::ANCHOR.into(),
+                                container: anchor.into(),
                             },
                         ),
                         key,

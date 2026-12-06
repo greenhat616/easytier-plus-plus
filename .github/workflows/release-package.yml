@@ -157,7 +157,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi = Join-Path $env:RUNNER_TEMP "release/x86_64-pc-windows-msvc/easytier-desktop-$env:VERSION-x86_64.msi"
+          $msi = Join-Path $env:RUNNER_TEMP "release/x86_64-pc-windows-msvc/easytierpp-$env:VERSION-x86_64.msi"
           $extract = Join-Path $env:RUNNER_TEMP 'msi-extract'
           # An administrative image: the MSI's files, nothing installed.
           $process = Start-Process msiexec.exe -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$extract`"" -Wait -PassThru
@@ -235,9 +235,9 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/release/x86_64-unknown-linux-gnu"
-          deb="$out/easytier-desktop_${VERSION}-1_amd64.deb"
-          rpm="$out/easytier-desktop-${VERSION}-1.x86_64.rpm"
-          arch="$out/easytier-desktop-${VERSION}-1-x86_64.pkg.tar.zst"
+          deb="$out/easytierpp_${VERSION}-1_amd64.deb"
+          rpm="$out/easytierpp-${VERSION}-1.x86_64.rpm"
+          arch="$out/easytierpp-${VERSION}-1-x86_64.pkg.tar.zst"
           ls -l "$out"
           dpkg-deb --info "$deb"
           floor=$(dpkg-deb -f "$deb" Depends | sed -nE 's/.*libc6 \(>= ([0-9.]+)\).*/\1/p')
@@ -290,22 +290,24 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $msi = Join-Path $env:RUNNER_TEMP "release/easytier-desktop-$env:VERSION-x86_64.msi"
+          $msi = Join-Path $env:RUNNER_TEMP "release/easytierpp-$env:VERSION-x86_64.msi"
           $extract = Join-Path $env:RUNNER_TEMP 'payload'
           $process = Start-Process msiexec.exe -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$extract`"" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "msiexec /a exited $($process.ExitCode)" }
-          $payload = (Get-ChildItem -LiteralPath $extract -Recurse -Filter etd-host.exe | Select-Object -First 1).DirectoryName
-          # The shipped etd-ui.exe must carry its 8 MiB main-thread stack reserve.
-          python -I .github/scripts/check-pe-stack.py (Join-Path $payload 'etd-ui.exe')
-          # etd-ui's imports, read here (the container has no Python).
+          $payload = (Get-ChildItem -LiteralPath $extract -Recurse -Filter edpp-host.exe | Select-Object -First 1).DirectoryName
+          # The shipped edpp-ui.exe must carry its 8 MiB main-thread stack reserve.
+          python -I .github/scripts/check-pe-stack.py (Join-Path $payload 'edpp-ui.exe')
+          # The shipped edpp-host.exe must carry DEPENDENTLOADFLAG 0x800.
+          python -I .github/scripts/check-pe-loadflags.py (Join-Path $payload 'edpp-host.exe')
+          # edpp-ui's imports, read here (the container has no Python).
           $checks = Join-Path $env:RUNNER_TEMP 'checks'
           New-Item -ItemType Directory -Force $checks | Out-Null
-          python -I .github/scripts/check-pe-imports.py --names (Join-Path $payload 'etd-ui.exe') |
-            Set-Content -LiteralPath (Join-Path $checks 'etd-ui.imports') -Encoding ascii
+          python -I .github/scripts/check-pe-imports.py --names (Join-Path $payload 'edpp-ui.exe') |
+            Set-Content -LiteralPath (Join-Path $checks 'edpp-ui.imports') -Encoding ascii
           docker run --rm --isolation process -v "${payload}:C:\etd:ro" -v "${checks}:C:\checks:ro" `
             -v "$env:GITHUB_WORKSPACE\.github\scripts:C:\scripts:ro" `
             mcr.microsoft.com/windows/servercore@sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd `
-            powershell -NoProfile -ExecutionPolicy Bypass -File C:\scripts\clean-windows-check.ps1 -Payload C:\etd -UiImports C:\checks\etd-ui.imports
+            powershell -NoProfile -ExecutionPolicy Bypass -File C:\scripts\clean-windows-check.ps1 -Payload C:\etd -UiImports C:\checks\edpp-ui.imports
 
   smoke-windows:
     needs: [version, package-windows]
@@ -340,14 +342,14 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $python = mise which python
           & $python -m pip install --require-hashes -r .github/scripts/tier3-requirements.txt
-          $env:ETD_RELEASE = Join-Path $env:RUNNER_TEMP "release/easytier-desktop-$env:VERSION-x86_64.msi"
-          $env:ETD_RELEASE_NEXT = Join-Path $env:RUNNER_TEMP "next/easytier-desktop-$env:NEXT-x86_64.msi"
+          $env:ETD_RELEASE = Join-Path $env:RUNNER_TEMP "release/easytierpp-$env:VERSION-x86_64.msi"
+          $env:ETD_RELEASE_NEXT = Join-Path $env:RUNNER_TEMP "next/easytierpp-$env:NEXT-x86_64.msi"
           # The release payload, extracted (an administrative image, nothing
           # installed) to a folder the uninstall leaves alone.
           $extract = Join-Path $env:RUNNER_TEMP 'payload'
           $process = Start-Process msiexec.exe -ArgumentList '/a', "`"$env:ETD_RELEASE`"", '/qn', "TARGETDIR=`"$extract`"" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "msiexec /a exited $($process.ExitCode)" }
-          $env:ETD_G2_BIN = (Get-ChildItem -LiteralPath $extract -Recurse -Filter etd-host.exe | Select-Object -First 1).DirectoryName
+          $env:ETD_G2_BIN = (Get-ChildItem -LiteralPath $extract -Recurse -Filter edpp-host.exe | Select-Object -First 1).DirectoryName
           Write-Output "release payload: $env:ETD_G2_BIN"
           & $python -B -u crates/etd-testkit/tests/tier3/release.py msi_release
       - name: Keep the MSI logs
@@ -386,7 +388,7 @@ jobs:
       - name: Install the packages' dependencies first
         run: |
           set -euo pipefail
-          deb="$RUNNER_TEMP/release/easytier-desktop_${VERSION}-1_amd64.deb"
+          deb="$RUNNER_TEMP/release/easytierpp_${VERSION}-1_amd64.deb"
           depends=$(dpkg-deb -f "$deb" Depends | sed -E 's/\([^)]*\)//g' | tr -d ' ' | tr ',' ' ')
           bash .github/scripts/install-ubuntu-packages.sh $depends
           sudo systemctl start systemd-resolved
@@ -396,12 +398,12 @@ jobs:
           python=$(mise which python)
           "$python" -m pip install --require-hashes -r .github/scripts/tier3-requirements.txt
           # The release payload, extracted to a folder the purge leaves alone.
-          dpkg-deb -x "$RUNNER_TEMP/release/easytier-desktop_${VERSION}-1_amd64.deb" "$RUNNER_TEMP/payload"
+          dpkg-deb -x "$RUNNER_TEMP/release/easytierpp_${VERSION}-1_amd64.deb" "$RUNNER_TEMP/payload"
           sudo env "PATH=$PATH" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
             "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "ETD_G2_CI=$ETD_G2_CI" \
-            "ETD_G2_SHA=$ETD_G2_SHA" "ETD_G2_BIN=$RUNNER_TEMP/payload/usr/lib/easytier-desktop" \
-            "ETD_RELEASE=$RUNNER_TEMP/release/easytier-desktop_${VERSION}-1_amd64.deb" \
-            "ETD_RELEASE_NEXT=$RUNNER_TEMP/next/easytier-desktop_${NEXT}-1_amd64.deb" \
+            "ETD_G2_SHA=$ETD_G2_SHA" "ETD_G2_BIN=$RUNNER_TEMP/payload/usr/lib/easytierpp" \
+            "ETD_RELEASE=$RUNNER_TEMP/release/easytierpp_${VERSION}-1_amd64.deb" \
+            "ETD_RELEASE_NEXT=$RUNNER_TEMP/next/easytierpp_${NEXT}-1_amd64.deb" \
             "$python" -B -u crates/etd-testkit/tests/tier3/release.py deb_release
 
   # Fedora has no systemd in a container: this checks the rpm itself
@@ -432,7 +434,7 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/pkg:/pkg:ro" -v "$GITHUB_WORKSPACE/.github/scripts:/scripts:ro" \
             registry.fedoraproject.org/fedora@sha256:169d84d08158fc0fec43bc161ee3ca66fefdc88a5840fa615ae759c84c2298aa \
             bash /scripts/rpm-smoke.sh \
-            "/pkg/release/easytier-desktop-${VERSION}-1.x86_64.rpm" "/pkg/next/easytier-desktop-${NEXT}-1.x86_64.rpm"
+            "/pkg/release/easytierpp-${VERSION}-1.x86_64.rpm" "/pkg/next/easytierpp-${NEXT}-1.x86_64.rpm"
 
   # The same for the Arch package (no systemd in the container either).
   smoke-arch:
@@ -461,7 +463,7 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/pkg:/pkg:ro" -v "$GITHUB_WORKSPACE/.github/scripts:/scripts:ro" \
             docker.io/library/archlinux@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d \
             bash /scripts/arch-smoke.sh \
-            "/pkg/release/easytier-desktop-${VERSION}-1-x86_64.pkg.tar.zst" "/pkg/next/easytier-desktop-${NEXT}-1-x86_64.pkg.tar.zst"
+            "/pkg/release/easytierpp-${VERSION}-1-x86_64.pkg.tar.zst" "/pkg/next/easytierpp-${NEXT}-1-x86_64.pkg.tar.zst"
 
   # Read-only: gather the four release packages and their checksums. A
   # dispatch stops here with an artifact; nothing gets write permission.
@@ -484,8 +486,8 @@ jobs:
         working-directory: release
         run: |
           set -euo pipefail
-          expected=$(printf '%s\n' "easytier-desktop-${VERSION}-x86_64.msi" "easytier-desktop_${VERSION}-1_amd64.deb" \
-            "easytier-desktop-${VERSION}-1.x86_64.rpm" "easytier-desktop-${VERSION}-1-x86_64.pkg.tar.zst" | sort)
+          expected=$(printf '%s\n' "easytierpp-${VERSION}-x86_64.msi" "easytierpp_${VERSION}-1_amd64.deb" \
+            "easytierpp-${VERSION}-1.x86_64.rpm" "easytierpp-${VERSION}-1-x86_64.pkg.tar.zst" | sort)
           actual=$(find . -mindepth 1 -printf '%P\n' | sort)
           if [[ "$actual" != "$expected" ]]; then
             echo "release files differ from the four expected packages:"; diff <(echo "$expected") <(echo "$actual") || true
@@ -527,10 +529,10 @@ jobs:
           set -euo pipefail
           (cd release && sha256sum -c SHA256SUMS.txt)
           cat > notes.md <<EOF
-          EasyTier Desktop ${VERSION}: Windows MSI and Linux deb, rpm and Arch packages.
+          Easytier++ ${VERSION}: Windows MSI and Linux deb, rpm and Arch packages.
 
           These packages are **unsigned** (issue #2): Windows SmartScreen warns about an
           unknown publisher. Check downloads against SHA256SUMS.txt.
           EOF
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "EasyTier Desktop ${VERSION}" \
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Easytier++ ${VERSION}" \
             --notes-file notes.md release/*

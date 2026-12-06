@@ -37,9 +37,9 @@ fn host_program() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.ancestors()
         .skip(1)
-        .map(|dir| dir.join("etd-host.exe"))
+        .map(|dir| dir.join("edpp-host.exe"))
         .find(|program| program.is_file())
-        .unwrap_or_else(|| panic!("build etd-host first (looked above {})", exe.display()))
+        .unwrap_or_else(|| panic!("build edpp-host first (looked above {})", exe.display()))
 }
 
 /// Waits until the session host answers as the current user's elevated
@@ -333,7 +333,7 @@ fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
     // unrecorded MagicDNS key and the shared driver are listed and left in
     // place; the purge completes, and removes the clean-up results too.
     let results =
-        PathBuf::from(std::env::var_os("ProgramData").unwrap()).join("EasyTierDesk.results");
+        PathBuf::from(std::env::var_os("ProgramData").unwrap()).join("EasytierPP.results");
     assert!(results.is_dir(), "the UI's clean-ups wrote their results");
     let purged = Command::new(&config.program)
         .creation_flags(CREATE_NO_WINDOW)
@@ -363,7 +363,7 @@ fn an_elevated_ui_starts_the_session_host_directly_and_connects() {
     assert!(identity.peer.elevated, "{identity:?}");
     assert_eq!(
         identity.exe.file_name().unwrap().to_ascii_lowercase(),
-        "etd-host.exe"
+        "edpp-host.exe"
     );
 
     // No UI lease was ever taken: the host winds down after its grace.

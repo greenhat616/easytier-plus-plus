@@ -37,7 +37,7 @@ use std::{
     time::SystemTime,
 };
 
-const SESSION_DIR: &str = "EasyTierDesk.session";
+const SESSION_DIR: &str = "EasytierPP.session";
 const SYSTEM: &str = "S-1-5-18";
 /// SECURITY_MANDATORY_HIGH_RID.
 const HIGH_INTEGRITY: u32 = 0x3000;
@@ -95,7 +95,7 @@ pub(in crate::service) fn session_layout(sid: &str) -> io::Result<HostLayout> {
         socket_dir: None,
         // The service's maintenance directory: the same maintenance and
         // host locks serialize every privileged host and command.
-        maintenance: program_data()?.join("EasyTierDesk.maintenance"),
+        maintenance: program_data()?.join("EasytierPP.maintenance"),
         user_host: false,
     })
 }
@@ -617,7 +617,7 @@ fn pump(created: std::sync::mpsc::Sender<io::Result<isize>>) {
         let window = match CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("STATIC"),
-            w!("EasyTier Desktop host"),
+            w!("Easytier++ host"),
             WS_OVERLAPPED,
             0,
             0,
@@ -713,7 +713,7 @@ unsafe extern "system" fn window_proc(
         // SAFETY: our own window; the reason string is static.
         let _ = unsafe {
             if hold {
-                ShutdownBlockReasonCreate(window, w!("Removing EasyTier network changes"))
+                ShutdownBlockReasonCreate(window, w!("Removing Easytier++ network changes"))
             } else {
                 ShutdownBlockReasonDestroy(window)
             }
@@ -771,7 +771,7 @@ mod tests {
     #[test]
     fn a_driver_reference_in_any_session_store_keeps_every_root() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("EasyTierDesk.session");
+        let root = dir.path().join("EasytierPP.session");
         for sid in ["S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"] {
             fs::create_dir_all(root.join(sid).join("cores").join("bundle")).unwrap();
         }
@@ -970,7 +970,7 @@ mod tests {
             layout.state.parent().unwrap().join("profile"),
             root.join("profile")
         );
-        assert!(layout.maintenance.ends_with("EasyTierDesk.maintenance"));
+        assert!(layout.maintenance.ends_with("EasytierPP.maintenance"));
         assert!(session_layout("S-1-5-21-1-2-3-1001\\..").is_err());
     }
 }
