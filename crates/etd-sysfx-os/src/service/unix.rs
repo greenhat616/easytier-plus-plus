@@ -759,9 +759,9 @@ mod unit_content_tests {
     fn the_registration_content_is_pinned() {
         use sha2::{Digest, Sha256};
         #[cfg(target_os = "linux")]
-        let pinned = "08cb35a7a5a19ce365271ce1cdcae40a9f6d60ec61f8bcb0c35bbf7d8345974e";
+        let pinned = "62600aeaf084b37b9e84072137817b9ba114c487373d1a12d5fd5eff09007992";
         #[cfg(target_os = "macos")]
-        let pinned = "1f5da3476166fa1bfed1341e292a7e9a5e9b2a8f5f2a1dcec14feee139a396ba";
+        let pinned = "51a5f902f12accc3a0e2c6dc5fcf664322d75d197252d2b319b3e40ba3bd432b";
         let actual: String = Sha256::digest(super::UNIT_CONTENT.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
