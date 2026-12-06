@@ -14,7 +14,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, list, px,
 };
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
+    rc::Rc,
     time::Instant,
 };
 
@@ -159,6 +161,9 @@ pub struct DataTable {
     /// The horizontal ScrollViewer around the header and body.
     columns_scroll: ScrollHandle,
     height: Pixels,
+    /// The open row's details as last laid out: the body grows by this
+    /// much, so the details open to their full height with no scrolling.
+    details_height: Rc<Cell<Pixels>>,
 }
 
 impl DataTable {
@@ -178,6 +183,7 @@ impl DataTable {
             added_at: HashMap::new(),
             presentation: None,
             height,
+            details_height: Rc::default(),
         }
     }
 
@@ -255,6 +261,11 @@ impl DataTable {
         if !self.rows[row].details.is_empty() {
             self.expanded = (self.expanded != Some(row)).then_some(row);
             self.list.remeasure();
+            // The body grows by the details once they are laid out; bring
+            // the opened row into view, as WinUI's BringIntoView does.
+            if let Some(pos) = self.order.iter().position(|ix| Some(*ix) == self.expanded) {
+                self.list.scroll_to_reveal_item(pos);
+            }
         }
         self.selected = Some(row);
     }
@@ -407,7 +418,11 @@ impl DataTable {
         if let (Some(key), Some(presentation), Some(style)) = (key, &self.presentation, style) {
             if !data.details.is_empty() {
                 let details_id = SharedString::from(format!("{key}-details"));
-                let body = detail_fields(details_id.clone(), &data.details, cx);
+                let body = self.measured(
+                    expanded,
+                    detail_fields(details_id.clone(), &data.details, cx),
+                    cx,
+                );
                 item = item.child(super::motion::expander_content(details_id, expanded, body));
             }
             let item = item.into_any_element();
@@ -431,9 +446,37 @@ impl DataTable {
         }
         if expanded && !data.details.is_empty() {
             let id = SharedString::from(format!("{}-{row}-details", self.id));
-            item = item.child(detail_fields(id, &data.details, cx));
+            item = item.child(self.measured(true, detail_fields(id, &data.details, cx), cx));
         }
         item.into_any_element()
+    }
+}
+
+impl DataTable {
+    /// Lays the open row's `details` out with their height recorded, so
+    /// the next frame's body has room for all of them.
+    fn measured(&self, open: bool, details: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        if !open {
+            return details;
+        }
+        let recorded = self.details_height.clone();
+        let view = cx.weak_entity();
+        div()
+            .relative()
+            .child(details)
+            .child(
+                gpui_kit::canvas(
+                    move |bounds, _, cx| {
+                        if recorded.replace(bounds.size.height) != bounds.size.height {
+                            view.update(cx, |_, cx| cx.notify()).ok();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
     }
 }
 
@@ -665,7 +708,12 @@ impl Render for DataTable {
         }
         let view = cx.entity();
         let state = self.list.clone();
-        let height = self.height;
+        let details = if self.expanded.is_some() {
+            self.details_height.get()
+        } else {
+            px(0.)
+        };
+        let height = self.height + details;
         let key_down = cx.listener(Self::key_down);
         let body = keyboard_focus(id, move |focus| {
             let handle = focus.clone();
