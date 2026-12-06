@@ -613,7 +613,14 @@ impl UiController {
             *self.active_window.borrow_mut() = None;
         }
 
-        self.ensure_windowed(cx)?;
+        if let Err(error) = self.ensure_windowed(cx) {
+            // No window opened: back to the tray, so the next click tries again.
+            let _ = self
+                .window_tray
+                .borrow_mut()
+                .handle(WindowInput::WindowGone { generation });
+            return Err(error);
+        }
         let ctrl = self.clone();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

@@ -12,6 +12,7 @@
 //! has not been measured. Both keep their windowing as before.
 
 use super::UiController;
+use crate::i18n::t;
 use gpui_kit::App;
 
 impl UiController {
@@ -27,7 +28,7 @@ impl UiController {
         if let Some(result) = imp::go_headless(cx) {
             match result {
                 Ok(()) => self.gpu_released.set(true),
-                Err(error) => tracing::debug!(%error, "kept the GPU device"),
+                Err(error) => tracing::info!(%error, "kept the GPU device"),
             }
         }
     }
@@ -43,11 +44,28 @@ impl UiController {
                 self.gpu_released.set(false);
                 Ok(())
             }
-            Some(Err(error)) => Err(error.context("could not bring the GPU back")),
+            Some(Err(error)) => {
+                self.report_window_unavailable(&error, cx);
+                Err(error.context("could not bring the GPU back"))
+            }
             None => Err(anyhow::anyhow!(
                 "the platform did not finish switching back to windowed"
             )),
         }
+    }
+
+    /// Only the tray is left, so a failed reopen is reported as a desktop
+    /// notification rather than in a window.
+    fn report_window_unavailable(&self, error: &anyhow::Error, cx: &mut App) {
+        let body = t!("UI3-tray.window_unavailable", error = format!("{error:#}"));
+        let adapter = self.desktop_platform.borrow().clone();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = adapter.show_toast("Easytier++", &body) {
+                    tracing::warn!(error = %error.summary, "could not report the window failure");
+                }
+            })
+            .detach();
     }
 }
 
@@ -91,5 +109,116 @@ mod imp {
 
     pub(super) fn go_windowed(_: &mut App) -> Option<anyhow::Result<()>> {
         Some(Ok(()))
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::UiController;
+    use crate::{
+        i18n::Diagnostic,
+        shell::platform::{DesktopFeature, DesktopPlatform},
+    };
+    use etd_app::window_tray::{Visibility, WindowAction, WindowInput};
+    use gpui_kit::TestAppContext;
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+
+    struct NoTray;
+
+    impl etd_app::TrayBackend for NoTray {
+        fn install(&mut self, _: &str, _: &etd_app::TrayMenu) -> Result<(), etd_app::TrayError> {
+            Ok(())
+        }
+        fn set_menu(&mut self, _: &etd_app::TrayMenu) -> Result<(), etd_app::TrayError> {
+            Ok(())
+        }
+        fn set_indicator(
+            &mut self,
+            _: etd_app::TrayIndicator,
+            _: &str,
+        ) -> Result<(), etd_app::TrayError> {
+            Ok(())
+        }
+        fn try_next_event(&mut self) -> Option<etd_app::TrayEvent> {
+            None
+        }
+        fn remove(&mut self) {}
+    }
+
+    struct NoService;
+
+    impl crate::composition::ServiceInstaller for NoService {
+        fn install(&self) -> Result<(), Diagnostic> {
+            unreachable!()
+        }
+        fn uninstall(&self) -> Result<(), Diagnostic> {
+            unreachable!()
+        }
+    }
+
+    #[derive(Default)]
+    struct Toasts(Mutex<Vec<String>>);
+
+    impl DesktopPlatform for Toasts {
+        fn supports(&self, _: DesktopFeature) -> bool {
+            true
+        }
+        fn show_toast(&self, _: &str, body: &str) -> Result<(), Diagnostic> {
+            self.0.lock().unwrap().push(body.to_owned());
+            Ok(())
+        }
+        fn launch_at_login(&self) -> Result<bool, Diagnostic> {
+            Ok(false)
+        }
+        fn set_launch_at_login(&self, _: bool) -> Result<(), Diagnostic> {
+            unreachable!()
+        }
+        fn reveal_folder(&self, _: &Path) -> Result<(), Diagnostic> {
+            unreachable!()
+        }
+    }
+
+    // The test platform refuses every windowing request, standing in for a GPU
+    // that cannot be brought back.
+    #[gpui_kit::test]
+    fn a_failed_reopen_is_reported_and_left_to_the_next_click(cx: &mut TestAppContext) {
+        let toasts = Arc::new(Toasts::default());
+        let ctrl = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            let (commands, _) = async_channel::unbounded();
+            let (_, states) = async_channel::bounded(1);
+            let ctrl = UiController::new_for_window(
+                etd_app::AppBridge { commands, states },
+                None,
+                Box::new(NoTray),
+                Arc::new(NoService),
+                false,
+                std::rc::Rc::new(|_| {}),
+                cx,
+            );
+            ctrl.set_desktop_platform(toasts.clone(), cx);
+            let generation = ctrl.window_tray_snapshot().generation();
+            ctrl.handle_window_input(WindowInput::WindowGone { generation }, cx);
+            ctrl.gpu_released.set(true);
+            ctrl
+        });
+
+        let action = cx.update(|cx| ctrl.handle_window_input(WindowInput::ShowRequested, cx));
+        assert!(matches!(action, Some(WindowAction::OpenWindow { .. })));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(cx.windows().is_empty()));
+        assert!(ctrl.gpu_released.get());
+        assert_eq!(
+            ctrl.window_tray_snapshot().visibility(),
+            Visibility::HiddenToTray
+        );
+        assert_eq!(toasts.0.lock().unwrap().len(), 1);
+
+        let retry = cx.update(|cx| ctrl.handle_window_input(WindowInput::ShowRequested, cx));
+        assert!(matches!(retry, Some(WindowAction::OpenWindow { .. })));
     }
 }
