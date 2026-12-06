@@ -297,7 +297,7 @@ pub(super) fn maintenance(view: &MainView, cx: &App) -> Vec<AnyElement> {
             ),
             Err(error) => (
                 InfoSeverity::Error,
-                t!("session.cleanup_failed"),
+                cleanup::failure_title(error),
                 cleanup::failure(error),
             ),
         };

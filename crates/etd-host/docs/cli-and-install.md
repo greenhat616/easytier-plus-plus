@@ -94,12 +94,12 @@ DLL search path to System32 (`SetDefaultDllDirectories`), and `etd-host.exe` lin
 with `/DEPENDENTLOADFLAG:0x800`.
 
 1. Take the maintenance lock. Inside it: refuse if the service is registered (in any
-   state) or its state directory exists; create the missing protected session
-   directories and verify the per-user tree, which must include `profile\` (an
-   existing tree is verified whole before anything is created in it); change
-   the working directory to the `<SID>` root.
-2. Still inside it, take the singleton lock (a running privileged host makes this
-   fail as "host already running"), then reconcile machine-wide (below). Then the kernel
+   state) or its state directory exists; take the singleton lock (a running
+   privileged host makes this fail before any session tree is inspected).
+2. With both locks held, create the missing protected session directories and
+   verify the per-user tree, which must include `profile\` (an existing tree
+   is verified whole before anything is created in it); change the working
+   directory to the `<SID>` root. Reconcile machine-wide (below). Then the kernel
    store: on first start the bundled kernels beside the host image are copied into
    `<SID>\cores` and hashed there; when this build's table changed they are merged
    again (no SHA directory is deleted, so kernels open records name stay).
@@ -422,7 +422,8 @@ for `--purge` (`reclaim --all --purge`, as the uninstaller calls it); without
 `--purge` it changes nothing, and every instance is reclaimed either way.
 
 `reclaim --mode elevated-session` takes the session entry's locks (maintenance, the
-service checks, then the singleton lock) and reclaims the current user's own root.
+service checks, then the singleton lock) before checking for or validating the
+current user's own root, and reclaims it only with both locks held.
 With `--all-users` it reclaims every verified `<SID>` root; with `--all --purge` it
 purges them all, then removes `EasyTierDesk.session` and the privileged hosts' volatile
 boot marker `HKLM\SOFTWARE\EasyTierDesk\Volatile` (what an app uninstaller calls).
@@ -445,7 +446,8 @@ invoking user's SID. It contains:
 - the causes: each blocker of an incomplete reclaim, classed as `open_record`,
   `candidate`, `conflict`, `generation` or `sweep_unverified`, the last with the sweep
   part, the firewall reason code, the Windows build and the rule when the note names
-  them; or the refusal or error;
+  them; or the refusal or error (a running host is an error with reason
+  `host_running`);
 - the "left in place" items, each with its standing (not proven ours, shared driver,
   pre-existing driver);
 - counts of causes and items left out to fit (`omitted`, `left_omitted`).

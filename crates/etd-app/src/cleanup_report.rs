@@ -177,7 +177,7 @@ pub struct Cause {
     pub text: String,
     /// The sweep part that could not run (`firewall`), `[a-z_]` only.
     pub component: Option<String>,
-    /// The firewall reason code (`fw_unavailable`, …), `[a-z_]` only.
+    /// The reason code (`fw_unavailable`, …, or `host_running`), `[a-z_]` only.
     pub reason: Option<String>,
     /// Digits and dots only.
     pub windows_build: Option<String>,
@@ -429,6 +429,11 @@ impl CleanupReport {
                 CauseClass::Refused => {
                     sentences.push(format!("{}.", cause.text.trim_end_matches('.')))
                 }
+                CauseClass::Error if cause.reason.as_deref() == Some("host_running") => sentences
+                    .push(
+                    "An Easytier++ background host is still running. Stop it before cleaning up."
+                        .into(),
+                ),
                 CauseClass::Error => sentences.push(format!(
                     "The clean-up stopped with an error: {}.",
                     cause.text.trim_end_matches('.')
@@ -501,6 +506,18 @@ mod tests {
         // With --all-users only the first failing root was judged.
         let all = parse(SMOKE.as_bytes(), NONCE, 1, false).unwrap();
         assert!(!all.headline().unwrap().contains("all closed"));
+    }
+
+    #[test]
+    fn busy_result_preserves_the_reason_and_claims_no_cleanup() {
+        let result = r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","exit_code":1,"causes":[{"class":"error","text":"an Easytier++ privileged host is still running","reason":"host_running"}],"left_in_place":[]}"#;
+        let report = parse(result.as_bytes(), NONCE, 1, true).unwrap();
+        assert_eq!(report.causes[0].reason.as_deref(), Some("host_running"));
+        assert_eq!(
+            report.headline().as_deref(),
+            Some("An Easytier++ background host is still running. Stop it before cleaning up.")
+        );
+        assert!(parse(result.as_bytes(), NONCE, 0, true).is_none());
     }
 
     #[test]

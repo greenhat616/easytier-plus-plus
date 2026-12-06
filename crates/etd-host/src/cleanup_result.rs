@@ -9,6 +9,7 @@
 //! "omitted"?:N,"left_in_place":[…],"left_omitted"?:N}`.
 //! A cause is `{"class":"<class>","text":"…"}` plus, for `sweep_unverified`,
 //! `"component"`, `"reason"`, `"windows_build"` and `"subject"` when known.
+//! A shared host-lock refusal uses class `error` with reason `host_running`.
 //! Classes: `open_record`, `candidate`, `conflict`, `generation`,
 //! `sweep_unverified`, `refused`, `error`. A left-in-place item is
 //! `{"standing":"not_proven_ours"|"shared_driver"|"preexisting_driver","text":"…"}`.
@@ -22,7 +23,7 @@
 // main.rs uses the writer on Windows only (the elevated session form);
 // tests that include host.rs do not use it.
 #![cfg_attr(any(test, not(windows)), allow(dead_code))]
-use super::SessionRefusal;
+use super::{SessionRefusal, session::SessionHostBusy};
 use serde::Serialize;
 use std::sync::Mutex;
 
@@ -59,7 +60,7 @@ pub struct Cause {
     /// `sweep_unverified` only: the sweep class that failed (`firewall`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub component: Option<String>,
-    /// `sweep_unverified` only: the reason code (`fw_unavailable`, …).
+    /// Reason code (`fw_unavailable`, …, or `host_running` for an error).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// `sweep_unverified` only: the Windows build its message names.
@@ -194,6 +195,16 @@ pub fn causes(result: &anyhow::Result<()>) -> Vec<Cause> {
         .find_map(|cause| cause.downcast_ref::<ReclaimIncomplete>())
     {
         return incomplete.blockers.clone();
+    }
+    if error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .is_some_and(|inner| inner.is::<SessionHostBusy>())
+    }) {
+        let mut cause = Cause::new(CauseClass::Error, format!("{error:#}"));
+        cause.reason = Some("host_running".into());
+        return vec![cause];
     }
     let class = if SessionRefusal::find(error).is_some() {
         CauseClass::Refused
@@ -332,6 +343,20 @@ mod tests {
     use super::*;
 
     const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn host_lock_refusal_has_a_specific_cleanup_reason() {
+        let busy = std::io::Error::new(std::io::ErrorKind::WouldBlock, SessionHostBusy::Reclaim);
+        let result = Err(busy.into());
+        let cause = &causes(&result)[0];
+        assert_eq!(cause.class, CauseClass::Error);
+        assert_eq!(cause.reason.as_deref(), Some("host_running"));
+        assert!(cause.text.contains("still running"), "{}", cause.text);
+
+        // An unrelated WouldBlock must not be reported as a running host.
+        let unrelated = Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+        assert_eq!(causes(&unrelated)[0].reason, None);
+    }
 
     #[test]
     fn a_nonce_is_32_lower_case_hex() {
