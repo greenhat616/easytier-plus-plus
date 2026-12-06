@@ -35,8 +35,8 @@ use crate::kit::{
         menu_flyout,
     },
     navigation::{
-        IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item,
-        nav_view_item_content, selector_bar, tab_view,
+        IndexHandler, NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, Tab, breadcrumb_bar,
+        nav_view_item, nav_view_item_content, selector_bar, tab_view,
     },
     progress::{
         CardChoice, ProgressState, empty_state, loading_state, progress_bar, selection_cards,
@@ -1365,22 +1365,12 @@ pub(super) fn navigation_page(
                 cx,
             )
         };
-        let mut list = div().id("nav-pane").relative().flex().flex_col();
+        let mut list = div().id("nav-pane").flex().flex_col();
         for (ix, entry) in navigation.iter().enumerate().take(settings) {
             if entry.2 == Some("child") && !children_shown {
                 continue;
             }
             list = list.child(item(ix, cx));
-        }
-        if selected != settings {
-            let from = if prev == settings { selected } else { prev };
-            list = list.child(nav_selection_indicator(
-                "nav-indicator",
-                0.,
-                shown(from),
-                shown(selected),
-                cx,
-            ));
         }
         // An item with live content: a status dot, a name and a trailing
         // badge, as the professional pane lists networks.
@@ -1407,17 +1397,24 @@ pub(super) fn navigation_page(
                 |_, _| {},
                 cx,
             ));
-        let mut footer = div().pb_1().child(item(settings, cx));
-        if selected == settings {
-            footer = footer.relative().child(nav_selection_indicator(
-                "nav-settings-indicator",
-                0.,
-                0,
-                0,
-                cx,
-            ));
+        let footer = div().pb_1().child(item(settings, cx));
+        // One indicator moves between any two rows, Settings included.
+        let slot = |ix: usize| {
+            if ix == settings {
+                PaneSlot::Footer(0.)
+            } else {
+                PaneSlot::Body(shown(ix) as f32 * NAV_ITEM_STRIDE)
+            }
+        };
+        PaneParts {
+            body: vec![list.into_any_element()],
+            footer: footer.into_any_element(),
+            selection: Some(PaneSelection {
+                id: "nav-indicator",
+                from: slot(prev),
+                to: slot(selected),
+            }),
         }
-        (vec![list.into_any_element()], footer.into_any_element())
     };
     let content = div()
         .size_full()

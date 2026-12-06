@@ -6,8 +6,8 @@ use crate::{
         connected::{self, ConnectedConfig},
         feedback::{Status, status_badge},
         navigation::{
-            InfoBadge, NAV_ITEM_STRIDE, group_header, nav_command_item, nav_selection_indicator,
-            nav_selection_indicator_at, nav_view_item_content,
+            InfoBadge, NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, group_header,
+            nav_command_item, nav_view_item_content,
         },
         navigation_view::{DisplayMode, NavigationState, PaneFrame},
     },
@@ -20,23 +20,34 @@ use gpui_kit::{
     SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
-/// A selectable row of the pane's body.
+/// A selectable row of the pane.
 #[derive(Clone, PartialEq)]
 enum Pick {
     Network(etd_contract::InstanceId),
     NewNetwork,
     Page(SystemPage),
+    /// Settings, the footer's one item.
+    Settings,
 }
 
 /// The pane body's rows in order, each one [`NAV_ITEM_STRIDE`] slot:
-/// the two group headers (which a compact pane collapses) and the items.
+/// the two group headers (which a compact pane collapses) and the items;
+/// Settings heads the footer.
 struct Layout {
     networks: Vec<etd_contract::InstanceId>,
     pages: Vec<SystemPage>,
 }
 
 impl Layout {
-    /// Where `pick`'s slot starts, in px down the body.
+    /// Where `pick`'s row starts.
+    fn slot(&self, pick: &Pick, compact: bool) -> Option<PaneSlot> {
+        if *pick == Pick::Settings {
+            return Some(PaneSlot::Footer(0.));
+        }
+        self.top(pick, compact).map(PaneSlot::Body)
+    }
+
+    /// Where a body `pick`'s slot starts, in px down the body.
     fn top(&self, pick: &Pick, compact: bool) -> Option<f32> {
         let header = if compact { 0. } else { NAV_ITEM_STRIDE };
         let n = self.networks.len() as f32;
@@ -53,22 +64,23 @@ impl Layout {
                 .iter()
                 .position(|p| p == page)
                 .map(|ix| slot(n + 1. + ix as f32, 2.)),
+            Pick::Settings => None,
         }
     }
 }
 
-/// The body's selection and the one it moves from, so the indicator can
-/// slide between any two rows as NavigationView's does.
+/// The pane's selection and the one it moves from, so the indicator can
+/// slide between any two rows, footer included, as NavigationView's does.
 pub(super) struct Indicator {
     from: Pick,
     to: Pick,
     /// Where `to` sat in the open pane.
-    top: f32,
+    top: PaneSlot,
 }
 
 impl Indicator {
     fn selected(previous: Option<&Self>, to: Pick, layout: &Layout) -> Option<Self> {
-        let top = layout.top(&to, false)?;
+        let top = layout.slot(&to, false)?;
         let from = match previous {
             // Rows inserted above the selection move its marker with the row.
             Some(prev) if prev.to == to && prev.top != top => to.clone(),
@@ -292,7 +304,7 @@ pub(super) fn pane(
     view: &mut MainView,
     active: Section,
     cx: &mut gpui_kit::Context<MainView>,
-) -> impl FnOnce(PaneFrame, &mut Window, &mut App) -> (Vec<AnyElement>, AnyElement) + use<> {
+) -> impl FnOnce(PaneFrame, &mut Window, &mut App) -> PaneParts + use<> {
     let model = view.controller.model.read(cx);
     let vm = model.pro_vm();
     let selected = model.selected_instance.clone();
@@ -300,7 +312,7 @@ pub(super) fn pane(
     let pick = match active {
         Section::Instances => selected.map(Pick::Network),
         Section::Editor => Some(editing.map_or(Pick::NewNetwork, Pick::Network)),
-        Section::Settings => None,
+        Section::Settings => Some(Pick::Settings),
         section => vm
             .system_pages
             .iter()
@@ -378,34 +390,29 @@ pub(super) fn pane(
                 cx,
             ));
         }
-        if let Some((from, to)) = &indicator
-            && let Some(to) = layout.top(to, compact)
-        {
-            let from = layout.top(from, compact).unwrap_or(to);
-            body = body.child(nav_selection_indicator_at(
-                "pro-nav-indicator",
-                if cx.reduce_motion() { to } else { from },
+        let selection = indicator.as_ref().and_then(|(from, to)| {
+            let to = layout.slot(to, compact)?;
+            Some(PaneSelection {
+                id: "pro-nav-indicator",
+                from: layout.slot(from, compact).unwrap_or(to),
                 to,
-                cx,
-            ));
-        }
-        let mut footer = div().relative().pb_1().child(system_item(
-            SystemPage::Settings,
-            active,
-            0,
-            compact,
-            target,
-            cx,
-        ));
-        if active == Section::Settings {
-            footer = footer.child(nav_selection_indicator(
-                "pro-nav-settings-indicator",
-                0.,
+            })
+        });
+        let footer = div()
+            .pb_1()
+            .child(system_item(
+                SystemPage::Settings,
+                active,
                 0,
-                0,
+                compact,
+                target,
                 cx,
-            ));
+            ))
+            .into_any_element();
+        PaneParts {
+            body: vec![body.into_any_element()],
+            footer,
+            selection,
         }
-        (vec![body.into_any_element()], footer.into_any_element())
     }
 }

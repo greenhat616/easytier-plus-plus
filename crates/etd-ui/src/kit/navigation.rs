@@ -336,29 +336,71 @@ impl InfoBadge {
     }
 }
 
+/// Where a selectable pane row starts: `Body` px down the scrolling items
+/// (before scrolling), or `Footer` px down the fixed footer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaneSlot {
+    Body(f32),
+    Footer(f32),
+}
+
+/// The pane's one selection indicator, moving from row `from` to row `to`.
+#[derive(Clone, Copy, Debug)]
+pub struct PaneSelection {
+    pub id: &'static str,
+    pub from: PaneSlot,
+    pub to: PaneSlot,
+}
+
+/// What a pane builder returns: the scrolling items, the footer and the
+/// selection, if a row is selected.
+pub struct PaneParts {
+    pub body: Vec<AnyElement>,
+    pub footer: AnyElement,
+    pub selection: Option<PaneSelection>,
+}
+
 /// Fill the available height, keeping the footer reachable when groups
 /// overflow; the groups scroll in a Fluent [`scroll_viewer_area`].
+///
+/// The selection indicator is drawn once, in a layer over both the items
+/// and the footer, as NavigationView keeps one active indicator and moves
+/// it between any two items, footer items included (NavigationView.cpp
+/// AnimateSelectionChanged: both indicators are placed in PaneContentGrid
+/// coordinates with TransformToVisual). A body row's place follows the
+/// scroll offset; the footer starts below the scrolling area's viewport.
 pub fn navigation_pane(
     id: &'static str,
-    body: impl IntoIterator<Item = AnyElement>,
-    footer: AnyElement,
+    parts: PaneParts,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let handle = scroll_handle(id, window, cx);
+    let viewport = handle.bounds().size.height;
+    let scrolled = handle.offset().y;
+    let y = |slot: PaneSlot| match slot {
+        PaneSlot::Body(top) => top + f32::from(scrolled),
+        PaneSlot::Footer(top) => f32::from(viewport) + top,
+    };
     div()
         .id((ElementId::from(id), "pane"))
         .role(Role::Navigation)
+        .relative()
+        .overflow_hidden()
         .h_full()
         .flex()
         .flex_col()
         .child(scroll_viewer_area(
             id,
             ScrollSize::Fill,
-            &scroll_handle(id, window, cx),
-            div().children(body),
+            &handle,
+            div().children(parts.body),
             cx,
         ))
-        .child(div().flex_shrink_0().child(footer))
+        .child(div().flex_shrink_0().child(parts.footer))
+        .children(parts.selection.map(|selection| {
+            nav_selection_indicator_at(selection.id, y(selection.from), y(selection.to), cx)
+        }))
         .into_any_element()
 }
 

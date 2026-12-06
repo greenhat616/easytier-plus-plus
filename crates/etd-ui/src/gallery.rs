@@ -293,7 +293,9 @@ fn gallery_shell(
     window: &mut Window,
     cx: &mut Context<Gallery>,
 ) -> AnyElement {
-    use crate::kit::navigation::{nav_selection_indicator, nav_view_item};
+    use crate::kit::navigation::{
+        NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, nav_view_item,
+    };
     use crate::kit::navigation_view::{OPEN_PANE_LENGTH, PaneDisplayMode, navigation_view};
     let entries = gallery_pages();
     // Measure the translated labels (pseudo-locale included) so the open
@@ -340,31 +342,28 @@ fn gallery_shell(
                     cx,
                 )
             };
-            let mut list = div().relative().flex().flex_col();
+            let mut list = div().flex().flex_col();
             for ix in 0..settings {
                 list = list.child(item(ix, cx));
             }
-            if selected != settings {
-                let from = if from == settings { selected } else { from };
-                list = list.child(nav_selection_indicator(
-                    "gallery-nav-indicator",
-                    0.,
-                    from,
-                    selected,
-                    cx,
-                ));
+            let footer = div().pb_1().child(item(settings, cx));
+            // One indicator moves between any two rows, Settings included.
+            let slot = |ix: usize| {
+                if ix == settings {
+                    PaneSlot::Footer(0.)
+                } else {
+                    PaneSlot::Body(ix as f32 * NAV_ITEM_STRIDE)
+                }
+            };
+            PaneParts {
+                body: vec![list.into_any_element()],
+                footer: footer.into_any_element(),
+                selection: Some(PaneSelection {
+                    id: "gallery-nav-indicator",
+                    from: slot(from),
+                    to: slot(selected),
+                }),
             }
-            let mut footer = div().relative().pb_1().child(item(settings, cx));
-            if selected == settings {
-                footer = footer.child(nav_selection_indicator(
-                    "gallery-nav-settings-indicator",
-                    0.,
-                    0,
-                    0,
-                    cx,
-                ));
-            }
-            (vec![list.into_any_element()], footer.into_any_element())
         };
     navigation_view(
         "gallery-nav-view",
@@ -1736,6 +1735,42 @@ mod tests {
             assert_eq!(pill.top(), item.top() + px(10.));
         })
         .unwrap();
+        // The shell's one indicator crosses from the items to Settings in
+        // the footer and back, each edge moving one way only.
+        for (to, down) in [
+            ("gallery-nav-settings", true),
+            ("gallery-nav-layout", false),
+        ] {
+            cx.update_window(handle, |_, window, cx| {
+                window.click(to, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            let mut last = None;
+            for _ in 0..13 {
+                step(cx, 50);
+                let pill = cx
+                    .update_window(handle, |_, window, _| {
+                        window.find("gallery-nav-indicator").bounds()
+                    })
+                    .unwrap();
+                if let Some((top, bottom)) = last {
+                    if down {
+                        assert!(pill.top() >= top && pill.bottom() >= bottom, "{pill:?}");
+                    } else {
+                        assert!(pill.top() <= top && pill.bottom() <= bottom, "{pill:?}");
+                    }
+                }
+                last = Some((pill.top(), pill.bottom()));
+            }
+            cx.update_window(handle, |_, window, _| {
+                let pill = window.find("gallery-nav-indicator").bounds();
+                let item = window.find(to).bounds();
+                assert_eq!(pill.size.height, px(16.), "{to}");
+                assert_eq!(pill.top(), item.top() + px(10.), "{to}");
+            })
+            .unwrap();
+        }
     }
 
     pub(super) fn tab_to(window: &mut gpui_kit::Window, id: &'static str, cx: &mut gpui_kit::App) {

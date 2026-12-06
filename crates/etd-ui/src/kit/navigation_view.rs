@@ -215,7 +215,7 @@ pub fn navigation_view(
     width: Pixels,
     open_pane_length: f32,
     title: SharedString,
-    pane: impl FnOnce(PaneFrame, &mut Window, &mut App) -> (Vec<AnyElement>, AnyElement),
+    pane: impl FnOnce(PaneFrame, &mut Window, &mut App) -> crate::kit::navigation::PaneParts,
     content: AnyElement,
     window: &mut Window,
     cx: &mut App,
@@ -325,8 +325,8 @@ pub fn navigation_view(
             .into_any_element()
     };
 
-    let (body, footer) = pane(PaneFrame { display, compact }, window, cx);
-    let pane_body = crate::kit::navigation::navigation_pane(id, body, footer, window, cx);
+    let parts = pane(PaneFrame { display, compact }, window, cx);
+    let pane_body = crate::kit::navigation::navigation_pane(id, parts, window, cx);
 
     // Labels never re-layout during the transition: the pane's contents keep
     // the open width and the pane clips them.

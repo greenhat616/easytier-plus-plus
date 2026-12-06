@@ -228,6 +228,62 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// Settings in the footer shares the body's indicator: it slides from a
+/// network row down to Settings and back, each edge moving one way only,
+/// as NavigationView animates between menu and footer items.
+#[gpui_kit::test]
+fn the_indicator_slides_between_a_network_and_settings(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let mut store = connected_store(&[capability::INSTANCES]);
+    let entry = make_entry(
+        "a",
+        "Home",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    harness.push_store(store, cx);
+    for (to, down) in [("pro-settings", true), ("btn-select-instance-a", false)] {
+        cx.update_window(harness.window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(to, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        let mut last = None;
+        for _ in 0..13 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            let pill = cx
+                .update_window(harness.window, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.find("pro-nav-indicator").bounds()
+                })
+                .unwrap();
+            if let Some((top, bottom)) = last {
+                if down {
+                    assert!(pill.top() >= top && pill.bottom() >= bottom, "{pill:?}");
+                } else {
+                    assert!(pill.top() <= top && pill.bottom() <= bottom, "{pill:?}");
+                }
+            }
+            last = Some((pill.top(), pill.bottom()));
+        }
+        cx.update_window(harness.window, |_, w, _| {
+            let pill = w.find("pro-nav-indicator").bounds();
+            let item = w.find(to).bounds();
+            assert_eq!(pill.size.height, px(16.), "{to}");
+            assert_eq!(pill.top(), item.top() + px(10.), "{to}");
+        })
+        .unwrap();
+    }
+}
+
 #[gpui_kit::test]
 fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
