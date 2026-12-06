@@ -374,7 +374,7 @@ fn table(
     let styles = rows
         .iter()
         .map(|_| RowStyle {
-            accent: false,
+            tag: None,
             leaving: None,
             numeric: vec![],
         })

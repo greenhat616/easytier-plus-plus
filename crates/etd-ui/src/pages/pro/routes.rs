@@ -107,7 +107,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .iter()
         .map(|r| {
             styles.push(RowStyle {
-                accent: false,
+                tag: None,
                 leaving: None,
                 numeric: vec![
                     None,
@@ -160,7 +160,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         scope: entry.id.0.clone().into(),
         columns,
         rows,
-        height: px(routes.len().clamp(1, 10) as f32 * 42.),
+        height: px(routes.len().clamp(1, 10) as f32 * 36.),
         presentation: Presentation {
             columns: vec![
                 "destination",

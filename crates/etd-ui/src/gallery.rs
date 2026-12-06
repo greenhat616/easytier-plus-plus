@@ -1946,8 +1946,10 @@ mod tests {
             tab_to(window, "node-table-column-0", cx);
             window.press("enter", cx);
             window.render_frame(cx);
-            // atlas, cedar, juniper after the hostname sort.
+            // atlas, cedar, juniper after the hostname sort; table starts with
+            // no selection, so Down selects atlas (0) then cedar (2).
             tab_to(window, "node-table", cx);
+            window.press("down", cx);
             window.press("down", cx);
             window.press("enter", cx);
             window.render_frame(cx);
@@ -2977,6 +2979,8 @@ mod tests {
                     window.click(id, cx);
                     window.render_frame(cx);
                     if page == pages::Specimen::Table {
+                        window.click("node-table-column-0", cx);
+                        window.render_frame(cx);
                         window.click(("node-table", 0usize), cx);
                         window.render_frame(cx);
                         assert_eq!(window.find(("node-table", 0usize)).expanded(), Some(true));
