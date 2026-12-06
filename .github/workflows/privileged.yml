@@ -165,6 +165,11 @@ jobs:
           $digest = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
           "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
           "ETD_G2_SHA=$digest" >> $env:GITHUB_ENV
+      - name: Setup .NET 11 SDK for WiX
+        if: matrix.suite == 'msi'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
       # Test packages only: their etd-host carries the CI upgrade fault, which
       # release packages never do (PK5 checks release artifacts).
       - name: Build the test MSIs (WiX 7.0.1, OSMF EULA accepted)
@@ -315,7 +320,7 @@ jobs:
           if-no-files-found: ignore
       - name: Keep the MSI logs
         if: failure() && matrix.suite == 'msi'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: msi-logs
           path: ${{ runner.temp }}/msi-logs

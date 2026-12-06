@@ -70,10 +70,12 @@ jobs:
           "@
           [System.IO.File]::WriteAllText((Resolve-Path $page), $xaml.Insert($end, $disabled))
 
-      - name: Setup .NET 9
-        uses: actions/setup-dotnet@v4
+      - name: Setup .NET 11 SDK and .NET 9 runtime for the gallery
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: |
+            9.0.x
+            11.0.x
 
       - name: Build unpackaged gallery (x64 Release-Unpackaged)
         shell: pwsh
@@ -291,7 +293,7 @@ jobs:
 
       - name: Upload screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: winui-gallery-reference
           path: ${{ runner.temp }}/shots

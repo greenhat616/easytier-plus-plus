@@ -90,7 +90,7 @@ jobs:
           for locale in en zh-CN pseudo; do
             test -s "$GALLERY_SCREENSHOT_DIR/simple-$locale-s1-connected.png"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fluent-gallery
           path: ${{ runner.temp }}/fluent-gallery/*.png
