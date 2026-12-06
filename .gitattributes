@@ -1,3 +1,6 @@
 # Package scripts, the desktop entry and the nfpm definition are used on Linux
 # as they are checked out: keep LF line endings on every platform.
 packaging/linux/** text eol=lf
+
+# Vendored crates stay byte-identical to their published packages.
+vendor/** -text
