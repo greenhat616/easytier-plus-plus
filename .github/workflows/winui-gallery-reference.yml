@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   capture:
-    # windows-latest lacks Windows SDK 10.0.22621 (Platform.xml), which the
+    # windows-2025 lacks Windows SDK 10.0.22621 (Platform.xml), which the
     # gallery targets; the gallery's own pipeline uses windows-2022.
     runs-on: windows-2022
     timeout-minutes: 60

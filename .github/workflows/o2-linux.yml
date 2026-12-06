@@ -30,7 +30,7 @@ env:
 
 jobs:
   privileged:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7.0.1
@@ -71,7 +71,7 @@ jobs:
           path: evidence
 
   distribution-parser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -113,7 +113,7 @@ jobs:
           ETD_O2_RULESET="$RUNNER_TEMP/distro.json" ETD_O2_TABLE_LIST="$RUNNER_TEMP/distro-table.nft" "$parser" --ignored --exact linux::fence::tests::parse_distribution_ruleset --nocapture
 
   core-capability:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1

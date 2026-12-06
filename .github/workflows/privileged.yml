@@ -49,46 +49,46 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             suite: recovery
           - os: macos-latest
             suite: recovery
-          - os: windows-latest
+          - os: windows-2025
             suite: recovery
-          - os: windows-latest
+          - os: windows-2025
             suite: session-identities
             session_test: session_kernel_port_refuses_other_identities
-          - os: windows-latest
+          - os: windows-2025
             suite: session-recovery
             session_test: session_host_crash_recovery_and_purge
-          - os: windows-latest
+          - os: windows-2025
             suite: session-exclusion
             session_test: session_and_service_exclude_each_other
           # Defensive acceptance on a disposable runner (doc#13#wbs ES5,
           # topic#51 msg#2205): planted DLLs and a same-name PowerShell
           # module are never loaded by the elevated session host.
-          - os: windows-latest
+          - os: windows-2025
             suite: session-planted
             session_test: session_ignores_planted_modules
-          - os: windows-latest
+          - os: windows-2025
             suite: preflight
-          - os: windows-latest
+          - os: windows-2025
             suite: program
-          - os: windows-latest
+          - os: windows-2025
             suite: clean
-          - os: windows-latest
+          - os: windows-2025
             suite: stop
-          - os: windows-latest
+          - os: windows-2025
             suite: upgrade
-          - os: windows-latest
+          - os: windows-2025
             suite: msi
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             suite: deb
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             suite: takeover
           - os: macos-latest
             suite: takeover
-          - os: windows-latest
+          - os: windows-2025
             suite: takeover
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -346,10 +346,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-26.04, macos-latest, windows-2025]
         form: [service, session]
         exclude:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             form: session
           - os: macos-latest
             form: session
