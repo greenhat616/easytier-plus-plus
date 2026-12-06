@@ -61,3 +61,16 @@ a tray-only process; with the fix it drops to 0 MB and about 3.
 - `src/window.rs`: `WindowsWindow::drop` no longer revokes it.
 
 Upstream: not yet reported (PR draft in topic#143).
+
+### `tray-icon`: stop the leave timer once the pointer has left (Windows)
+
+Hovering the icon starts a 15 ms timer that should report `Leave` and stop. In 0.26.1
+the first tick takes the last pointer position; if the pointer is still on the icon,
+every later tick finds no position and returns without stopping the timer, so the tray
+thread wakes about 64 times a second for the rest of the process's life (topic#143).
+
+- `src/platform_impl/windows/mod.rs`: upstream's fix, backported unchanged from
+  [tauri-apps/tray-icon#393](https://github.com/tauri-apps/tray-icon/pull/393), commit
+  `23ef3d2fe2aff76cc4966099d560ede59191e000`, released in 0.27.0.
+
+Upstream: fixed in 0.27.0. Drop this copy when we move to tray-icon 0.27.

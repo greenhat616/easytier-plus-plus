@@ -120,3 +120,4 @@ unused_dependencies = "allow"
 # entry with its copy once the upstream release we depend on has the fix.
 [patch.crates-io]
 gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
+tray-icon = { path = "vendor/tray-icon" }
