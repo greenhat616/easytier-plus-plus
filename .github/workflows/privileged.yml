@@ -115,7 +115,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $python = mise which python
-          & $python -m pip install psutil==7.0.0
+          & $python -m pip install --require-hashes -r .github/scripts/tier3-requirements.txt
           "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -374,7 +374,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $python = mise which python
-          & $python -m pip install psutil==7.0.0
+          & $python -m pip install --require-hashes -r .github/scripts/tier3-requirements.txt
           "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@v2.9.3
         with:

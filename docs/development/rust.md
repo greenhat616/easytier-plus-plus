@@ -19,7 +19,7 @@ out of scope.
 
 ## 2. Toolchain and formatting
 
-- `rust-toolchain.toml` pins **Rust 1.100.0** (stable) with `rustfmt` and `clippy`;
+- `rust-toolchain.toml` pins **Rust 1.100.1** (stable) with `rustfmt` and `clippy`;
   the workspace uses edition 2024, resolver 3 and `rust-version = "1.100"`.
 - Do not add `#![feature(...)]`; the toolchain is stable.
 - Formatting is plain `rustfmt` with default settings (there is no `rustfmt.toml`).
