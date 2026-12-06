@@ -10,12 +10,15 @@ set -euo pipefail
 release=$1
 next=$2
 
-for tag in PREIN POSTIN PREUN; do
+for tag in PREIN POSTIN PREUN POSTTRANS; do
   rpm -qp --qf "%{$tag}" "$release" > "/tmp/$tag.sh"
   [[ -s "/tmp/$tag.sh" ]] || { echo "the rpm has no $tag scriptlet"; exit 1; }
   sh -n "/tmp/$tag.sh"
   echo "$tag scriptlet parses ($(rpm -qp --qf "%{${tag}PROG}" "$release"))"
 done
+rpm -qp --obsoletes "$release" | grep -qx 'easytier-desktop'
+rpm -qp --conflicts "$release" | grep -qx 'easytier-desktop'
+echo "obsoletes and conflicts declare easytier-desktop"
 
 # The dependencies first (names only; rpm checks the versions), so that the
 # snapshot below sees only what the package itself adds.

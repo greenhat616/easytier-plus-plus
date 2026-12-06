@@ -551,7 +551,8 @@ pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
+/// New-install preflight checks independent of any legacy 0.1.x installation.
+pub(super) fn preflight_new_install(layout: &HostLayout) -> io::Result<()> {
     if !elevated()? {
         return Err(denied());
     }
@@ -573,6 +574,20 @@ pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
         Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => (),
         Err(error) => return Err(scm("OpenService")(error)),
     }
+    let install = layout.executable.parent().ok_or_else(denied)?;
+    if layout.state.try_exists()? || install.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "service directories already exist; refusing to overwrite",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
+    preflight_new_install(layout)?;
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(scm("OpenSCManager"))?;
     match manager.open_service(LEGACY_SERVICE_NAME, ServiceAccess::QUERY_CONFIG) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -582,13 +597,6 @@ pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
         }
         Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => (),
         Err(error) => return Err(scm("OpenService(legacy)")(error)),
-    }
-    let install = layout.executable.parent().ok_or_else(denied)?;
-    if layout.state.try_exists()? || install.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "service directories already exist; refusing to overwrite",
-        ));
     }
     Ok(())
 }
@@ -771,11 +779,50 @@ fn open_legacy_service(access: ServiceAccess) -> io::Result<Option<Service>> {
     }
 }
 
+fn is_privileged_owner_sid(sid: &str) -> bool {
+    matches!(sid, "S-1-5-18" | "S-1-5-32-544")
+}
+
+/// Whether `path` exists as a real (non-reparse) directory owned by SYSTEM
+/// (`S-1-5-18`) or Builtin Administrators (`S-1-5-32-544`). Prevents a
+/// non-admin user from creating `%ProgramData%\EasyTierDesk` to block other
+/// users' elevated sessions (audit msg#5495).
+fn path_owned_by_system_or_admins(path: &Path) -> io::Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(meta) => meta,
+    };
+    if super::related_path(&metadata) || !metadata.is_dir() {
+        return Ok(false);
+    }
+    let mut owner = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: GetNamedSecurityInfoW writes `owner` pointing inside `sd`, which
+    // is released via LocalFree when `_allocation` drops.
+    unsafe {
+        GetNamedSecurityInfoW(
+            &HSTRING::from(path.as_os_str()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            &mut sd,
+        )
+        .ok()
+        .map_err(other)?;
+        let _allocation = Allocation(HLOCAL(sd.0));
+        Ok(is_privileged_owner_sid(&sid_text(owner)?))
+    }
+}
+
 pub(super) fn legacy_service_present() -> io::Result<bool> {
     if open_legacy_service(ServiceAccess::QUERY_STATUS)?.is_some() {
         return Ok(true);
     }
-    program_data()?.join("EasyTierDesk").try_exists()
+    path_owned_by_system_or_admins(&program_data()?.join("EasyTierDesk"))
 }
 
 fn drain_bounded(mut reader: impl std::io::Read + Send + 'static) -> thread::JoinHandle<String> {
@@ -880,7 +927,7 @@ pub(super) fn remove_legacy_installation() -> io::Result<bool> {
     if !has_install || !legacy_exe.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "legacy 0.1.x installation is incomplete (missing Program Files\\EasyTierDesk\\etd-host.exe); refusing unverified removal",
+            "legacy 0.1.x installation is incomplete (missing Program Files\\EasyTierDesk\\etd-host.exe); refusing unverified removal. If no EasyTier Desktop 0.1.x service is needed, remove the leftover registration as administrator with `sc.exe delete easytier-desk-host` and retry",
         ));
     }
     // Fail closed unless the legacy tree has our exact protected ACLs and no reparse points.
@@ -1655,6 +1702,15 @@ mod location_tests {
             (false, Ok(path)) => assert!(path.is_absolute(), "{}", path.display()),
             (elevated, result) => panic!("elevated={elevated}: {result:?}"),
         }
+    }
+
+    #[test]
+    fn privileged_owner_sid_accepts_only_system_and_administrators() {
+        assert!(is_privileged_owner_sid("S-1-5-18"));
+        assert!(is_privileged_owner_sid("S-1-5-32-544"));
+        assert!(!is_privileged_owner_sid("S-1-5-32-545"));
+        assert!(!is_privileged_owner_sid("S-1-5-21-1-2-3-1001"));
+        assert!(!is_privileged_owner_sid(""));
     }
 
     /// The registry-only machine locations are the ones the shell reports.

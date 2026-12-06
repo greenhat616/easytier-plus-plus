@@ -1011,12 +1011,6 @@ pub async fn install(users: &[String], owner: Option<String>, replace_legacy: bo
         NativeServiceManager.entry_is_elevated()?,
         "administrator privileges required"
     );
-    if replace_legacy
-        && etd_sysfx_os::service::remove_legacy_service_installation()
-            .context("failed to remove legacy 0.1.x service installation")?
-    {
-        println!("removed verified legacy 0.1.x service installation");
-    }
     let command = lock_install_command(&layout).await?;
     if let Some(journal) = LifecycleJournal::open(&layout)? {
         // An installation whose service registration is gone (deleted by
@@ -1083,6 +1077,17 @@ pub async fn install(users: &[String], owner: Option<String>, replace_legacy: bo
     session::drain(true)
         .await
         .context("leftover elevated sessions could not be reclaimed; install refused")?;
+    if replace_legacy {
+        // Verify new-install preconditions under the maintenance and host
+        // locks before touching the legacy 0.1.x service (audit msg#5495).
+        etd_sysfx_os::service::preflight_new_install(&layout)
+            .context("new service preflight failed; legacy 0.1.x installation left untouched")?;
+        if etd_sysfx_os::service::remove_legacy_service_installation()
+            .context("failed to remove legacy 0.1.x service installation")?
+        {
+            println!("removed verified legacy 0.1.x service installation");
+        }
+    }
     NativeServiceManager.preflight_install(&layout)?;
     let mut journal = LifecycleJournal::begin_owned(&layout, owner)?;
     let mut enrolled = Vec::new();

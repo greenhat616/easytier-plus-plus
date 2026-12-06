@@ -27,6 +27,8 @@ pub enum SessionRefusal {
     OtherUsersLeftovers(Vec<String>),
     /// The session pipe name is taken by another process.
     EndpointUnavailable,
+    /// A legacy 0.1.x EasyTier Desktop service is still installed.
+    LegacyServiceInstalled,
 }
 
 impl SessionRefusal {
@@ -34,6 +36,7 @@ impl SessionRefusal {
     pub const EXIT_NOT_CONFORMING: u8 = etd_ipc::session_exit::NOT_CONFORMING;
     pub const EXIT_OTHER_USERS_LEFTOVERS: u8 = etd_ipc::session_exit::OTHER_USERS_LEFTOVERS;
     pub const EXIT_ENDPOINT_UNAVAILABLE: u8 = etd_ipc::session_exit::ENDPOINT_UNAVAILABLE;
+    pub const EXIT_LEGACY_SERVICE_INSTALLED: u8 = 7;
 
     pub fn exit_code(&self) -> u8 {
         match self {
@@ -41,6 +44,7 @@ impl SessionRefusal {
             Self::NotConforming(_) => Self::EXIT_NOT_CONFORMING,
             Self::OtherUsersLeftovers(_) => Self::EXIT_OTHER_USERS_LEFTOVERS,
             Self::EndpointUnavailable => Self::EXIT_ENDPOINT_UNAVAILABLE,
+            Self::LegacyServiceInstalled => Self::EXIT_LEGACY_SERVICE_INSTALLED,
         }
     }
 
@@ -78,6 +82,9 @@ impl fmt::Display for SessionRefusal {
             Self::EndpointUnavailable => f.write_str(
                 "the elevated session endpoint is taken by another process",
             ),
+            Self::LegacyServiceInstalled => f.write_str(
+                "the legacy EasyTier Desktop 0.1.x background service is still installed; uninstall EasyTier Desktop first",
+            ),
         }
     }
 }
@@ -112,11 +119,11 @@ fn owner_sid(layout: &HostLayout) -> String {
 /// neither registered nor leave its state directory (doc#13 #ownership).
 fn enter(layout: &HostLayout) -> Result<MaintenanceLock> {
     let command = NativeHostFilesystem.lock_maintenance(layout)?;
-    if NativeServiceManager.is_registered()?
-        || etd_sysfx_os::service::service_state_exists()?
-        || etd_sysfx_os::service::legacy_service_present()?
-    {
+    if NativeServiceManager.is_registered()? || etd_sysfx_os::service::service_state_exists()? {
         bail!(SessionRefusal::ServiceInstalled);
+    }
+    if etd_sysfx_os::service::legacy_service_present()? {
+        bail!(SessionRefusal::LegacyServiceInstalled);
     }
     Ok(command)
 }
@@ -831,6 +838,7 @@ mod tests {
             }),
             SessionRefusal::OtherUsersLeftovers(vec!["S-1-5-21-1".into()]),
             SessionRefusal::EndpointUnavailable,
+            SessionRefusal::LegacyServiceInstalled,
         ];
         let mut codes: Vec<_> = refusals.iter().map(SessionRefusal::exit_code).collect();
         codes.sort_unstable();

@@ -29,7 +29,10 @@ const LIB: &str = "/usr/lib/easytierpp";
 /// The hooks each format runs; `maintainer.sh` handles every pair.
 const HOOKS: [(&str, &[&str]); 3] = [
     ("deb", &["preinstall", "postinstall", "preremove"]),
-    ("rpm", &["preinstall", "postinstall", "preremove"]),
+    (
+        "rpm",
+        &["preinstall", "postinstall", "posttrans", "preremove"],
+    ),
     ("arch", &["postinstall", "postupgrade", "preremove"]),
 ];
 
@@ -873,5 +876,34 @@ mod hook_tests {
                 .status
                 .success()
         );
+    }
+
+    #[test]
+    fn rpm_defers_service_install_to_posttrans_when_replacing_legacy_package() {
+        let machine = Machine::new(0).with_legacy_service(Some("easytier-desktop-package"));
+        ok(&machine.run("rpm", "preinstall", &["1"]));
+        let post = ok(&machine.run("rpm", "postinstall", &["1"]));
+        assert!(
+            post.contains("deferring service installation to posttrans"),
+            "{post}"
+        );
+        assert!(machine.calls().is_empty());
+
+        // If the legacy package's %preun failed to remove the legacy unit,
+        // %posttrans fails closed without running edpp-host install.
+        let failed = machine.run("rpm", "posttrans", &["0"]);
+        assert!(!failed.status.success());
+        assert!(machine.calls().is_empty());
+
+        // Once the legacy package's %preun removes the legacy unit, %posttrans
+        // installs the new service.
+        fs::remove_file(machine.dir.path().join("legacy-unit")).unwrap();
+        ok(&machine.run("rpm", "posttrans", &["0"]));
+        assert_eq!(machine.calls(), [INSTALL]);
+
+        // With the new unit already present, %posttrans is a no-op.
+        let already = Machine::new(0).with_service();
+        ok(&already.run("rpm", "posttrans", &["0"]));
+        assert!(already.calls().is_empty());
     }
 }

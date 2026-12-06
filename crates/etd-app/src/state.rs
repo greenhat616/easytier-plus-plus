@@ -115,6 +115,9 @@ pub enum LaunchFailureKind {
     Timeout,
     /// The elevated session host refused: the system service is installed.
     ServiceInstalled,
+    /// The elevated session host refused: a legacy 0.1.x EasyTier Desktop
+    /// service is still installed.
+    LegacyServiceInstalled,
     /// The elevated session host refused: the user's session directory does
     /// not conform; an administrator has to delete it.
     SessionDirectory,
@@ -144,6 +147,11 @@ impl LaunchFailure {
             LaunchError::NotInstalled => LaunchFailureKind::NotInstalled,
             LaunchError::ElevationDenied => LaunchFailureKind::ElevationDenied,
             LaunchError::Unsupported(_) => LaunchFailureKind::Unsupported,
+            LaunchError::Spawn(message)
+                if message == crate::launcher_session::LEGACY_SERVICE_REFUSAL_MESSAGE =>
+            {
+                LaunchFailureKind::LegacyServiceInstalled
+            }
             LaunchError::Spawn(_) => LaunchFailureKind::Spawn,
             LaunchError::Timeout => LaunchFailureKind::Timeout,
             LaunchError::SessionRefused(SessionRefusal::ServiceInstalled) => {
@@ -179,6 +187,9 @@ impl LaunchFailure {
             }
             LaunchFailureKind::ServiceInstalled => {
                 "The Easytier++ system service is installed on this computer. Connect through the service instead."
+            }
+            LaunchFailureKind::LegacyServiceInstalled => {
+                "The legacy EasyTier Desktop 0.1.x background service is still installed. Uninstall EasyTier Desktop first."
             }
             LaunchFailureKind::SessionDirectory => {
                 "Your Easytier++ session folder under %ProgramData%\\EasytierPP.session has the wrong owner or permissions. Ask an administrator to delete your folder there, then connect again."

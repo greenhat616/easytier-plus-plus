@@ -31,6 +31,14 @@ pub const RECLAIM_ARGS: [&str; 3] = ["reclaim", "--mode", "elevated-session"];
 pub const RECLAIM_ALL_USERS_ARGS: [&str; 4] =
     ["reclaim", "--mode", "elevated-session", "--all-users"];
 
+/// Exit code `edpp-host` returns when a legacy 0.1.x EasyTier Desktop service
+/// is still installed on the machine.
+pub const EXIT_LEGACY_SERVICE_INSTALLED: u32 = 7;
+
+/// Plain-language refusal carried when `edpp-host` exits with
+/// [`EXIT_LEGACY_SERVICE_INSTALLED`].
+pub const LEGACY_SERVICE_REFUSAL_MESSAGE: &str = "the legacy EasyTier Desktop 0.1.x background service is still installed; uninstall EasyTier Desktop first";
+
 /// The refusal behind the session host's exit code
 /// ([`etd_ipc::session_exit`], shared with etd-host).
 pub fn refusal_of(exit_code: u32) -> Option<SessionRefusal> {
@@ -216,6 +224,9 @@ pub enum CleanupError {
     /// It refused with one of the session host's refusal exit codes.
     #[error("{0}")]
     Refused(SessionRefusal),
+    /// A legacy 0.1.x EasyTier Desktop service is still installed.
+    #[error("{LEGACY_SERVICE_REFUSAL_MESSAGE}")]
+    LegacyServiceInstalled,
     /// It ended with another non-zero exit code. `report` is what it wrote
     /// for this run with that same exit code, if anything could be read
     /// (a UAC start cannot carry its output back).
@@ -248,6 +259,10 @@ impl CleanupError {
             Self::Start(detail) => format!("The clean-up could not start ({detail}). {RETRY}"),
             Self::Refused(SessionRefusal::ServiceInstalled) => {
                 "The Easytier++ system service is installed on this computer; it cleans up on its own."
+                    .into()
+            }
+            Self::LegacyServiceInstalled => {
+                "The legacy EasyTier Desktop 0.1.x background service is still installed on this computer. Uninstall EasyTier Desktop first."
                     .into()
             }
             Self::Refused(SessionRefusal::NotConforming) => {
@@ -389,6 +404,7 @@ pub fn reclaim_session_leftovers(
             left_in_place: r.left_in_place,
             firewall_fallback: r.firewall_fallback,
         })),
+        EXIT_LEGACY_SERVICE_INSTALLED => Err(CleanupError::LegacyServiceInstalled),
         code => {
             Err(refusal_of(code)
                 .map_or(CleanupError::Failed { code, report }, CleanupError::Refused))

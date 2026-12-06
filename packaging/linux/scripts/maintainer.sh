@@ -76,6 +76,27 @@ refuse_existing() {
     fi
 }
 
+# rpm %post runs before an obsoleted easytier-desktop package's %preun removes
+# the legacy unit; defer service installation to %posttrans in that case.
+rpm_postinstall() {
+    if [ -e "$LEGACY_UNIT" ]; then
+        note "legacy service ($LEGACY_UNIT) is still present; deferring service installation to posttrans"
+        return 0
+    fi
+    install_service
+}
+
+rpm_posttrans() {
+    if [ -e "$UNIT" ]; then
+        return 0
+    fi
+    if [ -e "$LEGACY_UNIT" ]; then
+        echo "easytierpp: legacy service ($LEGACY_UNIT) is still present after the transaction; remove it first, then run: $HOST install --owner $OWNER" >&2
+        exit 1
+    fi
+    install_service
+}
+
 # pacman cannot abort from a hook: leave a foreign service alone.
 arch_install() {
     if [ -e "$UNIT" ]; then
@@ -95,7 +116,7 @@ arch_install() {
 
 main() {
     if [ ! -d "$SYSTEMD" ]; then
-        if [ "$HOOK" != preinstall ]; then
+        if [ "$HOOK" != preinstall ] && [ "$HOOK" != posttrans ]; then
             note "systemd is not running; the service is not managed here. On a systemd host run: $HOST install --owner $OWNER"
             note "(with --owner, the package's later upgrades and removal manage that service; without it they leave it alone)"
         fi
@@ -104,15 +125,16 @@ main() {
     # deb: preinst install|upgrade, postinst configure [old version],
     #      prerm remove|upgrade|deconfigure|failed-upgrade;
     # rpm: $1 counts the installed instances after the step (1 install,
-    #      2 or more upgrade, 0 removal);
+    #      2 or more upgrade, 0 removal); posttrans runs once at the end;
     # arch: separate hooks, called with versions.
     case "$FORMAT:$HOOK:${1:-}" in
         deb:preinstall:install | rpm:preinstall:1) refuse_existing ;;
         deb:postinstall:configure)
             if [ -n "${2:-}" ]; then upgrade_service; else install_service; fi
             ;;
-        rpm:postinstall:1) install_service ;;
+        rpm:postinstall:1) rpm_postinstall ;;
         rpm:postinstall:*) upgrade_service ;;
+        rpm:posttrans:*) rpm_posttrans ;;
         arch:postinstall:*) arch_install ;;
         arch:postupgrade:*) upgrade_service ;;
         deb:preremove:remove | rpm:preremove:0 | arch:preremove:*) remove_service ;;

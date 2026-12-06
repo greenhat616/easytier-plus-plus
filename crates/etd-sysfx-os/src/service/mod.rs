@@ -439,6 +439,14 @@ pub fn legacy_service_present() -> io::Result<bool> {
     }
 }
 
+/// New-install preflight checks that do not depend on a legacy 0.1.x service
+/// being absent (new service name not registered/marked, new directories absent).
+/// Run before `remove_legacy_service_installation()` so a collision on the new
+/// installation never removes a working legacy service.
+pub fn preflight_new_install(layout: &HostLayout) -> io::Result<()> {
+    native::preflight_new_install(layout)
+}
+
 /// Option 1 (msg#5409, msg#5411): verify and remove a legacy 0.1.x Windows
 /// service installation (`Program Files\EasyTierDesk\etd-host.exe uninstall`)
 /// before a fresh install of `edpp-host`. Fails closed if any legacy directory

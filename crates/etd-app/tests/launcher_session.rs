@@ -403,6 +403,19 @@ async fn each_early_exit_is_reported_as_its_refusal() {
         assert_eq!(failure.kind, kind, "exit code {code}");
         assert!(failure.guidance().is_some());
     }
+    let world = World::new(UiElevation::Limited, Start::Exits(7));
+    let error = launcher(&world, false)
+        .ensure(HostMode::ElevatedSession)
+        .await
+        .unwrap_err();
+    let failure = LaunchFailure::new(Some(HostMode::ElevatedSession), &error);
+    assert_eq!(failure.kind, LaunchFailureKind::LegacyServiceInstalled);
+    assert!(
+        failure
+            .guidance()
+            .unwrap()
+            .contains("EasyTier Desktop 0.1.x")
+    );
     let world = World::new(UiElevation::Limited, Start::Exits(1));
     let error = launcher(&world, false)
         .ensure(HostMode::ElevatedSession)
@@ -661,6 +674,7 @@ fn a_failed_clean_up_says_what_failed_not_that_a_host_did_not_start() {
         CleanupError::Refused(SessionRefusal::ServiceInstalled),
         CleanupError::Refused(SessionRefusal::NotConforming),
         CleanupError::Refused(SessionRefusal::OtherUsersLeftovers),
+        CleanupError::LegacyServiceInstalled,
         CleanupError::Failed {
             code: 1,
             report: None,

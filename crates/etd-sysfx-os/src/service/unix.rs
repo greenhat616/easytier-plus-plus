@@ -306,18 +306,12 @@ pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
+pub(super) fn preflight_new_install(layout: &HostLayout) -> io::Result<()> {
     if !elevated()? {
         return Err(denied());
     }
     let install = layout.executable.parent().ok_or_else(denied)?;
     let socket = layout.socket_dir.as_ref().ok_or_else(denied)?;
-    if Path::new(LEGACY_UNIT).try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "a legacy EasyTier Desktop service (easytier-desk-host) is still installed; remove it first",
-        ));
-    }
     // Check collisions before any creation. On macOS /var/lib may not exist.
     if layout.state.try_exists()?
         || install.try_exists()?
@@ -330,6 +324,17 @@ pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "service installation paths or group already exist",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
+    preflight_new_install(layout)?;
+    if Path::new(LEGACY_UNIT).try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a legacy EasyTier Desktop service (easytier-desk-host) is still installed; remove it first",
         ));
     }
     Ok(())
