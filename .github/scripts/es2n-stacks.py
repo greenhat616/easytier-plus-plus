@@ -22,8 +22,21 @@ def module_of(address, modules):
 def main():
     pml, process, needles = sys.argv[1], sys.argv[2].lower(), [n.lower() for n in sys.argv[3:]]
     seen = set()
+    unreadable = 0
     with open(pml, 'rb') as f:
-        for event in ProcmonLogsReader(f):
+        reader = ProcmonLogsReader(f)
+        for index in range(len(reader)):
+            # procmon-parser 0.4.0 cannot decode some events of any process,
+            # e.g. a QueryNameInformation without extra detail (AttributeError
+            # on None, topic#146 msg#5528). Each event is read from its own
+            # offset, so skipping one leaves the rest intact.
+            try:
+                event = reader[index]
+            except Exception as error:  # noqa: BLE001 - the parser's own bugs
+                unreadable += 1
+                if unreadable <= 3:
+                    print(f'event {index} not decoded: {type(error).__name__}: {error}', file=sys.stderr)
+                continue
             proc = event.process
             if proc.process_name.lower() != process:
                 continue
@@ -47,6 +60,10 @@ def main():
                 name = m.path.rsplit('\\', 1)[-1]
                 if name.lower() in named and not name.lower().startswith('edpp-host'):
                     print(f'  module {name} {m.version} timestamp {m.timestamp:08X} size {m.size:X}')
+    print(f'{unreadable} of {len(reader)} events not decoded by procmon-parser')
+    # A few odd events are the parser's; many mean it cannot read this log.
+    if unreadable * 100 > len(reader):
+        sys.exit('more than 1% of the events could not be decoded')
 
 
 if __name__ == '__main__':
