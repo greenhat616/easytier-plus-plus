@@ -7,7 +7,7 @@ use crate::{
         feedback::{Status, status_badge},
         navigation::{
             InfoBadge, NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, group_header,
-            nav_command_item, nav_view_item_content,
+            nav_command_item, nav_settings_item, nav_view_item_content,
         },
         navigation_view::{DisplayMode, NavigationState, PaneFrame},
     },
@@ -293,6 +293,9 @@ fn system_item(
             on_click,
             cx,
         );
+    }
+    if page == SystemPage::Settings {
+        return nav_settings_item(id, icon, label, selected, compact, on_click);
     }
     nav_command_item(id, icon, label, selected, true, compact, on_click, cx)
 }

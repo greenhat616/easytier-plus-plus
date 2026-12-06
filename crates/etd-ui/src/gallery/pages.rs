@@ -36,7 +36,7 @@ use crate::kit::{
     },
     navigation::{
         IndexHandler, NAV_ITEM_STRIDE, PaneParts, PaneSelection, PaneSlot, Tab, breadcrumb_bar,
-        nav_view_item, nav_view_item_content, selector_bar, tab_view,
+        nav_settings_item, nav_view_item, nav_view_item_content, selector_bar, tab_view,
     },
     progress::{
         CardChoice, ProgressState, empty_state, loading_state, progress_bar, selection_cards,
@@ -1338,32 +1338,44 @@ pub(super) fn navigation_page(
             let is_group = kind == Some("group");
             let entity = entity.clone();
             let state = state.clone();
-            nav_view_item(
-                SharedString::from(format!("nav-item-{ix}")),
-                Some(icon),
-                label,
-                depth,
-                !is_group && selected == ix,
-                is_group.then_some(expanded),
-                frame.compact,
-                move |_: &mut Window, cx: &mut App| {
-                    if !is_group {
-                        state.update(cx, |s, _| s.close_overlay());
-                    }
-                    entity
-                        .update(cx, |this, cx| {
-                            if is_group {
-                                this.demo.nav_expanded = !this.demo.nav_expanded;
-                            } else {
-                                this.demo.nav_prev = this.demo.nav_selected;
-                                this.demo.nav_selected = ix;
-                            }
-                            cx.notify();
-                        })
-                        .ok();
-                },
-                cx,
-            )
+            let on_click = move |_: &mut Window, cx: &mut App| {
+                if !is_group {
+                    state.update(cx, |s, _| s.close_overlay());
+                }
+                entity
+                    .update(cx, |this, cx| {
+                        if is_group {
+                            this.demo.nav_expanded = !this.demo.nav_expanded;
+                        } else {
+                            this.demo.nav_prev = this.demo.nav_selected;
+                            this.demo.nav_selected = ix;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            };
+            if ix == settings {
+                nav_settings_item(
+                    SharedString::from(format!("nav-item-{ix}")),
+                    icon,
+                    label,
+                    selected == ix,
+                    frame.compact,
+                    on_click,
+                )
+            } else {
+                nav_view_item(
+                    SharedString::from(format!("nav-item-{ix}")),
+                    Some(icon),
+                    label,
+                    depth,
+                    !is_group && selected == ix,
+                    is_group.then_some(expanded),
+                    frame.compact,
+                    on_click,
+                    cx,
+                )
+            }
         };
         let mut list = div().id("nav-pane").flex().flex_col();
         for (ix, entry) in navigation.iter().enumerate().take(settings) {
