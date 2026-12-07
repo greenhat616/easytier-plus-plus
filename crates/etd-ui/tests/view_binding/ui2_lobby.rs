@@ -512,3 +512,47 @@ fn a_generated_room_can_be_shared_only_while_its_accepted_identity_is_current(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn simple_room_tabs_animate_slide_transition_on_repeated_switches(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let harness = harness(cx);
+    harness.push_store(
+        connected_store(&[capability::INSTANCES, capability::TUN]),
+        cx,
+    );
+    harness.drain_commands();
+    cx.update_window(harness.window, |_, w, cx| {
+        cx.set_reduce_motion(false);
+        w.render_frame(cx);
+        let rest_x = f32::from(w.find("simple-room").bounds().origin.x);
+        // Switch Join -> Create: outgoing slides left (0..150 ms), incoming slides in from right (150..450 ms).
+        w.click("simple-room-tabs-1", cx);
+        w.render_frame(cx);
+        cx.background_executor()
+            .advance_clock(Duration::from_millis(80));
+        w.render_frame(cx);
+        assert!(f32::from(w.find("simple-room").bounds().origin.x) < rest_x);
+        cx.background_executor()
+            .advance_clock(Duration::from_millis(120));
+        w.render_frame(cx);
+        assert!(f32::from(w.find("simple-room").bounds().origin.x) > rest_x);
+        cx.background_executor()
+            .advance_clock(Duration::from_millis(300));
+        w.render_frame(cx);
+        assert!((f32::from(w.find("simple-room").bounds().origin.x) - rest_x).abs() < 1.);
+
+        // Switch Create -> Join: replays cleanly from the left instead of stalling after the first switch.
+        w.click("simple-room-tabs-0", cx);
+        w.render_frame(cx);
+        cx.background_executor()
+            .advance_clock(Duration::from_millis(200));
+        w.render_frame(cx);
+        assert!(f32::from(w.find("simple-room").bounds().origin.x) < rest_x);
+        cx.background_executor()
+            .advance_clock(Duration::from_millis(300));
+        w.render_frame(cx);
+        assert!((f32::from(w.find("simple-room").bounds().origin.x) - rest_x).abs() < 1.);
+    })
+    .unwrap();
+}

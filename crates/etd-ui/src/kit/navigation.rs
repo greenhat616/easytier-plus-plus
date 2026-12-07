@@ -1173,6 +1173,13 @@ pub fn selector_bar(
 }
 
 /// A SelectorBar whose item identities remain stable when capabilities change.
+///
+/// The 16×3 px bottom accent pill slides between items on the same row using
+/// WinUI's horizontal `PlayIndicatorAnimations` stretch-and-shrink curve
+/// (`microsoft-ui-xaml/dev/NavigationView/NavigationView.cpp:2410-2483`, 600 ms:
+/// first third stretches on `(0.9, 0.1, 1.0, 0.2)`, remaining two thirds shrink
+/// into the target on `(0.1, 0.9, 0.2, 1.0)`). Under reduced motion it moves
+/// immediately.
 pub(crate) fn keyed_selector_bar(
     id: &'static str,
     items: Vec<(SharedString, SharedString)>,
@@ -1180,76 +1187,248 @@ pub(crate) fn keyed_selector_bar(
     on_select: IndexHandler,
     cx: &App,
 ) -> AnyElement {
-    let fg = cx.theme().foreground;
-    let hover = theme::text_secondary(cx);
-    let pressed = text_tertiary(cx);
-    let accent = theme::accent_fill(ControlState::Rest, cx);
-    let mut bar = div()
-        .id(id)
-        .test_support()
-        .role(Role::TabList)
-        .py(px(4.))
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .text_color(fg);
-    let count = items.len();
-    for (ix, (item_id, label)) in items.into_iter().enumerate() {
-        let on_select = on_select.clone();
-        let key_select = on_select.clone();
-        let is_selected = ix == selected;
-        let item = div()
-            .id(item_id.clone())
-            .test_support()
-            .role(Role::Tab)
-            .aria_label(label.clone())
-            .aria_selected(is_selected)
-            .relative()
-            .pt(px(10.))
-            .pb(px(7.))
-            .px(px(12.))
-            .rounded(px(4.))
-            .hover(move |s| s.text_color(hover))
-            .active(move |s| s.text_color(pressed))
-            .on_key_down(move |event, window, cx| {
-                let target = match event.keystroke.key.as_str() {
-                    "left" if ix > 0 => {
-                        window.focus_prev(cx);
-                        ix - 1
-                    }
-                    "right" if ix + 1 < count => {
-                        window.focus_next(cx);
-                        ix + 1
-                    }
-                    _ => return,
-                };
-                cx.stop_propagation();
-                key_select(target, window, cx);
-            })
-            .child(label)
-            .children(is_selected.then(|| {
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(div().w(px(16.)).h(px(3.)).rounded(px(1.)).bg(accent))
-            }));
-        bar = bar.child(keyboard_focus(item_id, move |focus| {
-            let target = focus.clone();
-            item.track_focus(focus)
-                .on_click(move |_, window, cx| {
-                    target.focus(window, cx);
-                    on_select(ix, window, cx);
-                })
-                .into_any_element()
-        }));
+    SelectorBar {
+        id,
+        items,
+        selected,
+        on_select,
+        fg: cx.theme().foreground,
+        hover: theme::text_secondary(cx),
+        pressed: text_tertiary(cx),
+        accent: theme::accent_fill(ControlState::Rest, cx),
     }
-    bar.into_any_element()
+    .into_any_element()
+}
+
+const SELECTOR_PILL_WIDTH: f32 = 16.;
+const SELECTOR_PILL_HEIGHT: f32 = 3.;
+
+/// Horizontal `PlayIndicatorAnimations` span `(left, width)` for a 16 px pill
+/// moving from `from_x` to `to_x` at normalized progress `t` in `[0, 1]`
+/// (`microsoft-ui-xaml/dev/NavigationView/NavigationView.cpp:2410-2483`).
+fn selector_pill_span(from_x: f32, to_x: f32, t: f32) -> (f32, f32) {
+    use gpui_kit::base::animation::cubic_bezier;
+    let t = t.clamp(0., 1.);
+    let right = from_x < to_x;
+    let distance = (to_x - from_x).abs();
+    if t < 1. / 3. {
+        let grow = cubic_bezier(0.9, 0.1, 1., 0.2)(t * 3.) * distance;
+        if right {
+            (from_x, SELECTOR_PILL_WIDTH + grow)
+        } else {
+            (from_x - grow, SELECTOR_PILL_WIDTH + grow)
+        }
+    } else {
+        let left = (1. - cubic_bezier(0.1, 0.9, 0.2, 1.)((t - 1. / 3.) * 1.5)) * distance;
+        if right {
+            (to_x - left, SELECTOR_PILL_WIDTH + left)
+        } else {
+            (to_x, SELECTOR_PILL_WIDTH + left)
+        }
+    }
+}
+
+#[derive(Default)]
+struct SelectorPillState {
+    bar_origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    /// Relative `(pill_left, pill_bottom_y)` for each item slot measured on the
+    /// last paint pass.
+    slots: Vec<Option<(f32, f32)>>,
+    current: Option<usize>,
+    /// Active slide `(from_x, from_y, to_x, to_y, started)`.
+    slide: Option<(f32, f32, f32, f32, std::time::Instant)>,
+}
+
+#[derive(gpui_kit::IntoElement)]
+struct SelectorBar {
+    id: &'static str,
+    items: Vec<(SharedString, SharedString)>,
+    selected: usize,
+    on_select: IndexHandler,
+    fg: gpui_kit::Hsla,
+    hover: gpui_kit::Hsla,
+    pressed: gpui_kit::Hsla,
+    accent: gpui_kit::Hsla,
+}
+
+impl gpui_kit::RenderOnce for SelectorBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl gpui_kit::IntoElement {
+        let count = self.items.len();
+        let selected = self.selected;
+        let now = cx.background_executor().now();
+        let reduce = cx.reduce_motion();
+        let state = window.use_keyed_state(
+            SharedString::from(format!("{}-selector-pill", self.id)),
+            cx,
+            |_, _| SelectorPillState {
+                slots: vec![None; count],
+                current: Some(selected),
+                ..Default::default()
+            },
+        );
+        let animated_pill = state.update(cx, |s, _| {
+            if s.slots.len() != count {
+                s.slots.resize(count, None);
+            }
+            if s.current != Some(selected) {
+                let prev = s.current;
+                s.current = Some(selected);
+                if !reduce
+                    && let Some(from_ix) = prev
+                    && let Some(Some((fx, fy))) = s.slots.get(from_ix)
+                    && let Some(Some((tx, ty))) = s.slots.get(selected)
+                    && (*fy - *ty).abs() < 2.
+                    && (*fx - *tx).abs() >= 1.
+                {
+                    s.slide = Some((*fx, *fy, *tx, *ty, now));
+                } else {
+                    s.slide = None;
+                }
+            }
+            if reduce {
+                s.slide = None;
+                return None;
+            }
+            if let Some((fx, _fy, tx, ty, since)) = s.slide {
+                let elapsed = now.saturating_duration_since(since);
+                if elapsed < INDICATOR_DURATION {
+                    let t = elapsed.as_secs_f32() / INDICATOR_DURATION.as_secs_f32();
+                    let (left, width) = selector_pill_span(fx, tx, t);
+                    return Some((left, ty, width));
+                }
+                s.slide = None;
+            }
+            None
+        });
+        if animated_pill.is_some() {
+            window.request_animation_frame();
+        }
+        let accent = self.accent;
+        let bar_state = state.clone();
+        let bar_probe = gpui_kit::canvas(
+            move |bounds: gpui_kit::Bounds<gpui_kit::Pixels>, _, cx| {
+                bar_state.update(cx, |s, _| {
+                    s.bar_origin = Some(bounds.origin);
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        let mut bar = div()
+            .id(self.id)
+            .test_support()
+            .role(Role::TabList)
+            .relative()
+            .py(px(4.))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(self.fg)
+            .child(bar_probe);
+        let show_static = animated_pill.is_none();
+        for (ix, (item_id, label)) in self.items.into_iter().enumerate() {
+            let on_select = self.on_select.clone();
+            let key_select = on_select.clone();
+            let is_selected = ix == selected;
+            let hover = self.hover;
+            let pressed = self.pressed;
+            let slot_state = state.clone();
+            let slot_probe = gpui_kit::canvas(
+                move |bounds: gpui_kit::Bounds<gpui_kit::Pixels>, _, cx| {
+                    slot_state.update(cx, |s, _| {
+                        if let Some(origin) = s.bar_origin
+                            && ix < s.slots.len()
+                        {
+                            let rel_left = f32::from(bounds.origin.x - origin.x)
+                                + (f32::from(bounds.size.width) - SELECTOR_PILL_WIDTH) / 2.;
+                            let rel_top = f32::from(bounds.origin.y - origin.y)
+                                + f32::from(bounds.size.height)
+                                - SELECTOR_PILL_HEIGHT;
+                            s.slots[ix] = Some((rel_left, rel_top));
+                        }
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0();
+            let item = div()
+                .id(item_id.clone())
+                .test_support()
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(is_selected)
+                .relative()
+                .pt(px(10.))
+                .pb(px(7.))
+                .px(px(12.))
+                .rounded(px(4.))
+                .hover(move |s| s.text_color(hover))
+                .active(move |s| s.text_color(pressed))
+                .on_key_down(move |event, window, cx| {
+                    let target = match event.keystroke.key.as_str() {
+                        "left" if ix > 0 => {
+                            window.focus_prev(cx);
+                            ix - 1
+                        }
+                        "right" if ix + 1 < count => {
+                            window.focus_next(cx);
+                            ix + 1
+                        }
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    key_select(target, window, cx);
+                })
+                .child(slot_probe)
+                .child(label)
+                .children((is_selected && show_static).then(|| {
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{}-indicator", self.id)))
+                                .test_support()
+                                .w(px(SELECTOR_PILL_WIDTH))
+                                .h(px(SELECTOR_PILL_HEIGHT))
+                                .rounded(px(1.))
+                                .bg(accent),
+                        )
+                }));
+            bar = bar.child(keyboard_focus(item_id, move |focus| {
+                let target = focus.clone();
+                item.track_focus(focus)
+                    .on_click(move |_, window, cx| {
+                        target.focus(window, cx);
+                        on_select(ix, window, cx);
+                    })
+                    .into_any_element()
+            }));
+        }
+        if let Some((left, top, width)) = animated_pill {
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("{}-indicator", self.id)))
+                    .test_support()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(width))
+                    .h(px(SELECTOR_PILL_HEIGHT))
+                    .rounded(px(1.))
+                    .bg(accent),
+            );
+        }
+        bar
+    }
 }
 
 /// One tab of a [`tab_view`].
@@ -1553,6 +1732,106 @@ mod tests {
         );
         assert!(out_clip.top + out_clip.height <= 300.);
         assert!(in_clip.top >= 300.);
+    }
+
+    #[test]
+    fn selector_pill_stretches_then_shrinks_along_horizontal_axis() {
+        let (l0, w0) = super::selector_pill_span(20., 120., 0.);
+        assert_eq!((l0, w0), (20., 16.));
+        let (l_peak, w_peak) = super::selector_pill_span(20., 120., 1. / 3.);
+        assert_eq!(l_peak, 20.);
+        assert!((w_peak - 116.).abs() < 1.);
+        let (l_mid, w_mid) = super::selector_pill_span(20., 120., 2. / 3.);
+        assert!(l_mid > 20. && l_mid < 120.);
+        assert!(w_mid > 16. && w_mid < w_peak);
+        let (l_end, w_end) = super::selector_pill_span(20., 120., 1.);
+        assert_eq!((l_end, w_end), (120., 16.));
+        // Reverse direction stretches left first, then shrinks onto target.
+        let (rl_peak, rw_peak) = super::selector_pill_span(120., 20., 1. / 3.);
+        assert!((rl_peak - 20.).abs() < 1.);
+        assert!((rw_peak - 116.).abs() < 1.);
+        let (rl_end, rw_end) = super::selector_pill_span(120., 20., 1.);
+        assert_eq!((rl_end, rw_end), (20., 16.));
+    }
+
+    #[gpui_kit::test]
+    fn selector_bar_pill_slides_between_tabs_and_snaps_under_reduce_motion(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{
+            AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _,
+            Window, WindowBounds, WindowOptions, div, px, size, test::TestWindowExt as _,
+        };
+        use std::time::Duration;
+
+        struct Tabs {
+            selected: usize,
+        }
+        impl Render for Tabs {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let entity = cx.entity().downgrade();
+                div().p(px(16.)).child(super::selector_bar(
+                    "sel",
+                    &["Join room", "Create room"],
+                    self.selected,
+                    std::rc::Rc::new(move |ix, _, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            this.selected = ix;
+                            cx.notify();
+                        });
+                    }),
+                    cx,
+                ))
+            }
+        }
+
+        let handle = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init_gallery(crate::preferences::ThemePreference::Light, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(400.), px(120.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Tabs { selected: 0 }),
+            )
+            .unwrap()
+            .0
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let start = w.find("sel-indicator").bounds();
+            w.click("sel-1", cx);
+            w.render_frame(cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(200));
+            w.render_frame(cx);
+            let mid = w.find("sel-indicator").bounds();
+            assert!(
+                f32::from(mid.size.width) > 24.,
+                "expected stretched pill mid-slide, got {:?}",
+                mid
+            );
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(450));
+            w.render_frame(cx);
+            let end = w.find("sel-indicator").bounds();
+            assert!(f32::from(end.origin.x) > f32::from(start.origin.x));
+            assert!((f32::from(end.size.width) - 16.).abs() < 1.);
+
+            // Reduced motion snaps immediately.
+            cx.set_reduce_motion(true);
+            w.click("sel-0", cx);
+            w.render_frame(cx);
+            let snapped = w.find("sel-indicator").bounds();
+            assert!((f32::from(snapped.origin.x) - f32::from(start.origin.x)).abs() < 1.);
+            assert!((f32::from(snapped.size.width) - 16.).abs() < 1.);
+        })
+        .unwrap();
     }
 
     /// On a fake clock, moving between nested and top-level items uses the

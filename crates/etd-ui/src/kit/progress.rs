@@ -283,22 +283,12 @@ pub fn selection_cards(
                             .child(choice.description),
                     ),
             )
-            .children(chosen.then(|| {
-                div()
-                    .absolute()
-                    .inset(px(-1.))
-                    .rounded(px(4.))
-                    .border(px(3.))
-                    .border_color(accent)
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(1.))
-                            .border_1()
-                            .border_color(inner),
-                    )
-            }));
+            .child(SelectionOutline {
+                id: SharedString::from(format!("{id}-{ix}-outline")),
+                chosen,
+                accent,
+                inner,
+            });
         row = row.child(card);
     }
     let keys = on_select.clone();
@@ -320,4 +310,53 @@ pub fn selection_cards(
     keyboard_focus(SharedString::from(format!("{id}-focus")), move |focus| {
         group.track_focus(focus).into_any_element()
     })
+}
+
+/// Animated selection outline for a [`selection_cards`] item. Uses WinUI's
+/// `ControlFastAnimationDuration` (167 ms) on `ControlFastOutSlowInKeySpline`
+/// `(0, 0, 0, 1)` (`Common_themeresources_any.xaml`) so the 3 px accent border
+/// crossfades between cards when the user switches choices, and snaps
+/// immediately under reduced motion.
+#[derive(gpui_kit::IntoElement)]
+struct SelectionOutline {
+    id: SharedString,
+    chosen: bool,
+    accent: Hsla,
+    inner: Hsla,
+}
+
+impl gpui_kit::RenderOnce for SelectionOutline {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use crate::kit::motion::{FAST, fast_out_slow_in};
+        use gpui_kit::base::{Transition, transition};
+        let target = if self.chosen { 1. } else { 0. };
+        let opacity = transition(
+            self.id.clone(),
+            target,
+            Transition::new(FAST).ease(fast_out_slow_in),
+            window,
+            cx,
+        );
+        if opacity <= 0.001 {
+            return div().into_any_element();
+        }
+        div()
+            .id(self.id)
+            .test_support()
+            .absolute()
+            .inset(px(-1.))
+            .rounded(px(4.))
+            .border(px(3.))
+            .border_color(self.accent)
+            .opacity(opacity)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(1.))
+                    .border_1()
+                    .border_color(self.inner),
+            )
+            .into_any_element()
+    }
 }

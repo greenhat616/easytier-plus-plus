@@ -281,9 +281,23 @@ impl<'a> Capture<'a> {
 }
 
 fn capture_room_tools(c: &mut Capture<'_>) {
-    c.click("simple-room-tabs-1");
+    // Capture a mid-transition frame of switching Join -> Create (SelectorBar
+    // pill sliding + SlideNavigationTransitionInfo panel arriving from right).
     c.app
         .update_window(c.main, |_, window, cx| {
+            cx.set_reduce_motion(false);
+            window.render_frame(cx);
+            window.click("simple-room-tabs-1", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    c.app.advance_clock(std::time::Duration::from_millis(200));
+    c.save(c.main, "s2-create-mid", "simple-room-tabs-1");
+    c.app.advance_clock(std::time::Duration::from_millis(500));
+    c.app
+        .update_window(c.main, |_, window, cx| {
+            cx.set_reduce_motion(true);
+            window.render_frame(cx);
             // Use a stable public room label and leave the generated password masked.
             let select_all = if cfg!(target_os = "macos") {
                 "cmd-a"
