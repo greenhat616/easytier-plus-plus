@@ -512,8 +512,10 @@ impl RenderOnce for FluentScrollBar {
         if max_offset <= 0.5 {
             return div().into_any_element();
         }
+        let both = f32::from(handle.max_offset().x) > 0.5 && f32::from(handle.max_offset().y) > 0.5;
+        let corner = if both { SCROLL_BAR_SIZE } else { 0. };
         let bounds = handle.bounds();
-        let viewport = axis_extent(bounds, axis);
+        let viewport = (axis_extent(bounds, axis) - corner).max(0.);
         if viewport <= 0. {
             return div().into_any_element();
         }
@@ -724,14 +726,14 @@ impl RenderOnce for FluentScrollBar {
         match axis {
             Axis::Vertical => bar
                 .top_0()
-                .bottom_0()
+                .bottom(px(corner))
                 .right_0()
                 .w(px(SCROLL_BAR_SIZE))
                 .flex_col()
                 .into_any_element(),
             Axis::Horizontal => bar
                 .left_0()
-                .right_0()
+                .right(px(corner))
                 .bottom_0()
                 .h(px(SCROLL_BAR_SIZE))
                 .flex_row()
