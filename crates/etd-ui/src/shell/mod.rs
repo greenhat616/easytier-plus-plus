@@ -48,6 +48,8 @@ pub struct MainView {
     pub(crate) core_error: Option<&'static str>,
     pub(crate) wireguard: pro::wireguard::WireGuardPageState,
     pub(crate) purge_review: Option<pro::settings::PurgeReview>,
+    pub(crate) agents_cli_expanded: Option<bool>,
+    pub(crate) agents_confirm_replace: Option<crate::pages::agents::ForeignLinkConfirm>,
     /// The pro shell's NavigationView: its pane state and open overlay.
     nav: Entity<crate::kit::navigation_view::NavigationState>,
     pub(crate) host_status_open: bool,
@@ -101,8 +103,24 @@ impl MainView {
         })
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
-            if window.is_window_active() && view.controller.model.read(cx).simple_settings {
+            if !window.is_window_active() {
+                return;
+            }
+            let (refresh_desktop, agents_open) = {
+                let model = view.controller.model.read(cx);
+                let agents_open = (model.mode == Some(UiMode::Pro)
+                    && !model.simple_settings
+                    && model.active_section == Section::Agents)
+                    || (model.mode == Some(UiMode::Simple)
+                        && model.simple_settings
+                        && model.settings_page == crate::model::SettingsPage::Agents);
+                (model.simple_settings, agents_open)
+            };
+            if refresh_desktop {
                 view.controller.refresh_desktop(cx);
+            }
+            if agents_open {
+                view.controller.refresh_agents(cx);
             }
         })
         .detach();
@@ -128,6 +146,8 @@ impl MainView {
             core_confirmation: None,
             core_error: None,
             purge_review: None,
+            agents_cli_expanded: None,
+            agents_confirm_replace: None,
             wireguard: Default::default(),
             nav: cx.new(|_| Default::default()),
             host_status_open: false,
@@ -335,6 +355,20 @@ fn section_body(
         Section::Instances => pro::network::render(view, window, cx),
         Section::Reclaim => reclaim::render_reclaim_view(view, cx),
         Section::Editor => render_editor(view, window, cx),
+        Section::Agents => {
+            let page = crate::kit::layout::page_column(window)
+                .gap_3()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_semibold()
+                        .child(t!("agents.nav_title")),
+                )
+                .child(crate::pages::agents::render(view, cx));
+            let handle = scroll_handle("pro-agents-page", window, cx);
+            scroll_viewer_area("pro-agents-page", ScrollSize::Full, &handle, page, cx)
+                .into_any_element()
+        }
         Section::Settings => {
             let page = crate::kit::layout::page_column(window)
                 .gap_3()
@@ -524,6 +558,9 @@ impl Render for MainView {
         }
         if !self.controller.pro_page_visible(Section::Settings, cx) {
             self.purge_review = None;
+        }
+        if !self.controller.pro_page_visible(Section::Agents, cx) {
+            self.agents_confirm_replace = None;
         }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;

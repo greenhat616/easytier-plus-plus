@@ -254,6 +254,9 @@ impl UiController {
         if opened_settings {
             self.refresh_desktop(cx);
         }
+        if section == Section::Agents && self.model.read(cx).active_section == Section::Agents {
+            self.refresh_agents(cx);
+        }
         self.sync_pro_watches(cx);
     }
 

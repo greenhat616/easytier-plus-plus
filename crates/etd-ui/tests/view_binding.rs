@@ -1,5 +1,8 @@
 //! GPUI view-binding tests running the real desktop views with fake host, tray and installer ports.
 
+#[path = "view_binding/agents.rs"]
+mod agents;
+
 #[path = "view_binding/cb_acl.rs"]
 mod cb_acl;
 

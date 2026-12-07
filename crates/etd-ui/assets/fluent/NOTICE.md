@@ -66,3 +66,4 @@ Copyright (c) 2020 Microsoft Corporation; MIT license in `LICENSE.txt`. The file
 - `person-lock.svg` — `assets/Person Lock/SVG/ic_fluent_person_lock_24_regular.svg`
 - `document-text.svg` — `assets/Document Text/SVG/ic_fluent_document_text_24_regular.svg`
 - `key.svg` — `assets/Key/SVG/ic_fluent_key_24_regular.svg`
+- `bot.svg` — `assets/Bot/SVG/ic_fluent_bot_24_regular.svg`

@@ -157,6 +157,29 @@ pub fn settings_card(
     on_click: Option<Handler>,
     cx: &App,
 ) -> AnyElement {
+    settings_card_text(
+        id,
+        icon_path,
+        header,
+        description.map(SharedString::from),
+        content,
+        on_click,
+        cx,
+    )
+}
+
+/// [`settings_card`] accepting a dynamic `SharedString` description (such as a
+/// file path or live status summary).
+#[inline(never)]
+pub fn settings_card_text(
+    id: impl Into<ElementId>,
+    icon_path: Option<&'static str>,
+    header: impl Into<SharedString>,
+    description: Option<SharedString>,
+    content: Option<AnyElement>,
+    on_click: Option<Handler>,
+    cx: &App,
+) -> AnyElement {
     let header = header.into();
     let id = id.into();
     let key = id.clone();
@@ -176,12 +199,7 @@ pub fn settings_card(
         .flex()
         .flex_row()
         .items_center()
-        .child(settings_header(
-            icon_path,
-            header,
-            description.map(SharedString::from),
-            cx,
-        ))
+        .child(settings_header(icon_path, header, description, cx))
         .children(content.map(|c| div().flex_shrink_0().child(c)));
     let Some(handler) = on_click else {
         return card.into_any_element();
@@ -210,6 +228,18 @@ pub fn settings_expander_item(
     content: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
+    settings_expander_item_text(id, header, description.map(SharedString::from), content, cx)
+}
+
+/// [`settings_expander_item`] accepting a dynamic `SharedString` description.
+#[inline(never)]
+pub fn settings_expander_item_text(
+    id: impl Into<ElementId>,
+    header: impl Into<SharedString>,
+    description: Option<SharedString>,
+    content: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let header = header.into();
     div()
         .id(id)
@@ -219,12 +249,7 @@ pub fn settings_expander_item(
         .flex()
         .flex_row()
         .items_center()
-        .child(settings_header(
-            None,
-            header,
-            description.map(SharedString::from),
-            cx,
-        ))
+        .child(settings_header(None, header, description, cx))
         .children(content.map(|c| div().flex_shrink_0().child(c)))
         .into_any_element()
 }

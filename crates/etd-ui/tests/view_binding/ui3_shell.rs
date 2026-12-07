@@ -993,4 +993,5 @@ fn capture_product_layout_screenshots() {
     super::cb_dns::capture_dns_screenshots();
     super::cb_wg::capture_wg_screenshots();
     super::ce_ui::capture_ce_screenshots();
+    super::agents::capture_agents_screenshots();
 }

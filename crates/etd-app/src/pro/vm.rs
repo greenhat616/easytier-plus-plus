@@ -235,6 +235,7 @@ pub enum SystemPage {
     Cleanup,
     Cores,
     Access,
+    Agents,
     Settings,
 }
 
@@ -417,6 +418,7 @@ impl ProVm {
         if access {
             system_pages.push(SystemPage::Access);
         }
+        system_pages.push(SystemPage::Agents);
         system_pages.push(SystemPage::Settings);
         let admin = AdminGuard::capture(store).is_some();
         let host_hint = if store.unverified_host.is_some() {

@@ -40,6 +40,7 @@ const FLUENT: &[(&str, &[u8])] = &[
         "arrow-upload.svg",
         include_bytes!("../assets/fluent/arrow-upload.svg"),
     ),
+    ("bot.svg", include_bytes!("../assets/fluent/bot.svg")),
     (
         "checkmark-circle.svg",
         include_bytes!("../assets/fluent/checkmark-circle.svg"),

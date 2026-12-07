@@ -66,10 +66,12 @@ const SETTINGS_CLEANUP: usize = 8;
 const DIAGNOSE: usize = 9;
 const DIAGNOSE_CLEANUP: usize = 10;
 const PUBLIC_NODES: usize = 11;
+const SETTINGS_AGENTS: usize = 12;
 
 fn settings_route(page: usize) -> Option<SettingsPage> {
     Some(match page {
         SETTINGS => SettingsPage::Root,
+        SETTINGS_AGENTS => SettingsPage::Agents,
         SETTINGS_NAME => SettingsPage::Name,
         SETTINGS_SERVERS => SettingsPage::Servers,
         SETTINGS_SERVICE => SettingsPage::Service,
@@ -120,6 +122,7 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
     } else if m.simple_settings {
         match m.settings_page {
             SettingsPage::Root => SETTINGS,
+            SettingsPage::Agents => SETTINGS_AGENTS,
             SettingsPage::Name => SETTINGS_NAME,
             SettingsPage::Servers => SETTINGS_SERVERS,
             SettingsPage::Service => SETTINGS_SERVICE,
@@ -185,6 +188,7 @@ fn render_page(
         MODE => onboarding::mode(view, cx),
         PRIVILEGE => onboarding::privilege(view, cx),
         SETTINGS => settings::render(view, cx),
+        SETTINGS_AGENTS => crate::pages::agents::render(view, cx),
         SETTINGS_NAME => settings_identity::render_for(view, SettingsPage::Name, cx),
         SETTINGS_SERVERS => settings_identity::render_for(view, SettingsPage::Servers, cx),
         SETTINGS_SERVICE => settings_service::render(view, cx),

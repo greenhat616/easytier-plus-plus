@@ -1,3 +1,4 @@
+pub mod agents;
 pub use pro::editor;
 pub(crate) mod onboarding;
 pub(crate) mod pro;

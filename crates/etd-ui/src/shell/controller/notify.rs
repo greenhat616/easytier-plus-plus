@@ -13,6 +13,7 @@ impl UiController {
     /// Called only by the desktop binary. Previews and test harnesses retain
     /// their injected platform and never probe the real desktop.
     pub fn enable_native_desktop(&self, cx: &mut App) {
+        *self.agents_backend.borrow_mut() = crate::pages::agents::native_backend();
         if self.model.read(cx).is_elevated {
             self.set_desktop_platform(Arc::new(UnavailableDesktop::Elevated), cx);
             return;
