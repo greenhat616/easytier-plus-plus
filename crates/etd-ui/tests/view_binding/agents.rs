@@ -360,7 +360,7 @@ pub(crate) fn capture_agents_screenshots() {
                     AgentSkillState::CopyOutdated,
                 ],
             )));
-            let (handle, controller) = cx.update(|cx| {
+            let (open, controller) = cx.update(|cx| {
                 gpui_kit::init(cx);
                 etd_ui::theme::install_palette(cx);
                 Theme::change(mode, None, cx);
@@ -376,7 +376,8 @@ pub(crate) fn capture_agents_screenshots() {
                 controller.apply_store(connected_store(&[capability::INSTANCES]), cx);
                 controller.set_agents_backend(backend.clone(), cx);
                 cx.set_reduce_motion(true);
-                let (handle, _) = gpui_kit::open_window(
+                let view_controller = controller.clone();
+                let open = gpui_kit::open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Default::default(),
@@ -387,11 +388,11 @@ pub(crate) fn capture_agents_screenshots() {
                         ..Default::default()
                     },
                     cx,
-                    |window, cx| cx.new(|cx| MainView::new(controller.clone(), window, cx)),
-                )
-                .unwrap();
-                (handle, controller)
+                    move |window, cx| cx.new(|cx| MainView::new(view_controller, window, cx)),
+                );
+                (open, controller)
             });
+            let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
             cx.run_until_parked();
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -465,7 +466,7 @@ pub(crate) fn capture_agents_screenshots() {
                     AgentSkillState::CopyOutdated,
                 ],
             )));
-            let (simple_handle, _) = simple_cx.update(|cx| {
+            let simple_open = simple_cx.update(|cx| {
                 gpui_kit::init(cx);
                 etd_ui::theme::install_palette(cx);
                 Theme::change(mode, None, cx);
@@ -485,7 +486,7 @@ pub(crate) fn capture_agents_screenshots() {
                 controller.apply_store(connected_store(&[capability::INSTANCES]), cx);
                 controller.set_agents_backend(simple_backend, cx);
                 cx.set_reduce_motion(true);
-                let (handle, _) = gpui_kit::open_window(
+                gpui_kit::open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Default::default(),
@@ -496,11 +497,13 @@ pub(crate) fn capture_agents_screenshots() {
                         ..Default::default()
                     },
                     cx,
-                    |window, cx| cx.new(|cx| MainView::new(controller.clone(), window, cx)),
+                    move |window, cx| cx.new(|cx| MainView::new(controller, window, cx)),
                 )
-                .unwrap();
-                (handle, controller)
             });
+            let (simple_handle, _) = simple_cx
+                .foreground_executor()
+                .block_test(simple_open)
+                .unwrap();
             simple_cx.run_until_parked();
             simple_cx
                 .update_window(simple_handle, |_, window, cx| {
