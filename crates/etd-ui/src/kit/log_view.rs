@@ -325,14 +325,14 @@ impl LogView {
                 )
                 .children(level.map(|level| {
                     div()
-                        .w(px(52.))
+                        .min_w(px(52.))
                         .flex_shrink_0()
                         .text_color(level.color(cx))
                         .child(level.label())
                 }))
                 .child(
                     div()
-                        .w(px(72.))
+                        .min_w(px(72.))
                         .flex_shrink_0()
                         .text_color(color)
                         .child(source),
