@@ -8,6 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 
 pub mod appearance;
 pub mod desktop;
+pub mod junction;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
