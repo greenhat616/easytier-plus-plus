@@ -3025,6 +3025,36 @@ mod tests {
                 .unwrap()
                 .save(output.join(format!("gallery-navigation-{name}.png")))
                 .unwrap();
+            // Mid-transition frame of SelectorBar pill stretch + panel slide.
+            if name == "light" {
+                cx.update_window(handle, |_, window, cx| {
+                    cx.set_reduce_motion(false);
+                    window.click("selector-0", cx);
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.advance_clock(Duration::from_millis(700));
+                cx.update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.click("selector-2", cx);
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.advance_clock(Duration::from_millis(200));
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle)
+                    .unwrap()
+                    .save(output.join("gallery-navigation-selector-mid-light.png"))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(500));
+                cx.update_window(handle, |_, window, cx| {
+                    cx.set_reduce_motion(true);
+                    window.click("selector-1", cx);
+                    window.render_frame(cx);
+                })
+                .unwrap();
+            }
             // The other display modes: LeftCompact with its overlay open,
             // LeftMinimal closed and open; then back to Left.
             for (clicks, shot) in [

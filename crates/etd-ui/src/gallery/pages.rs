@@ -1512,21 +1512,33 @@ pub(super) fn navigation_page(
     } else {
         crate::kit::page_transition::PageTransition::SlideFromLeft
     };
-    let selector_panel = crate::kit::page_transition::content_page_frame(
-        "selector-panel",
-        demo.selector,
-        selector_transition,
-        false,
-        move |ix, _, cx| {
-            let label = selector_labels.get(ix).copied().unwrap_or_default();
-            card("selector-panel-card", cx)
-                .p(px(12.))
-                .text_size(px(14.))
-                .text_color(cx.theme().foreground)
-                .child(label)
-                .into_any_element()
-        },
-    );
+    let selector_panel = div()
+        .w(px(200.))
+        .child(crate::kit::page_transition::content_page_frame(
+            "selector-panel",
+            demo.selector,
+            selector_transition,
+            false,
+            move |ix, _, cx| {
+                let label = selector_labels.get(ix).copied().unwrap_or_default();
+                card("selector-panel-card", cx)
+                    .px(px(12.))
+                    .py(px(8.))
+                    .text_size(px(14.))
+                    .text_color(cx.theme().foreground)
+                    .child(label)
+                    .into_any_element()
+            },
+        ));
+    let selector_sample = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(16.))
+        .child(selector_el)
+        .child(selector_panel)
+        .into_any_element();
 
     let tabs: Vec<Tab> = demo
         .tabs
@@ -1617,7 +1629,7 @@ pub(super) fn navigation_page(
             [crumbs, div().flex().child(reset_crumbs).into_any_element()],
             cx,
         ),
-        section(t!("sample.selectorbar"), [selector_el, selector_panel], cx),
+        section(t!("sample.selectorbar"), [selector_sample], cx),
         section(t!("sample.tabview"), [tab_view], cx),
         section(t!("kit.toc"), [toc_sample(view, window, cx)], cx),
     ]
