@@ -523,7 +523,16 @@ fn credential_less(e: &Effect) -> bool {
 
 /// The pinned core reports the configured listener and OS bind error at startup.
 fn bind_conflict_port(line: &str, listeners: &[String]) -> Option<u16> {
-    let (_, detail) = line.split_once("required listener failed to start: failed to listen on ")?;
+    let (timestamp, rest) = line.split_once(' ')?;
+    // Match the pinned core's own tracing record, not a quoted message in
+    // an unrelated diagnostic. Its timestamp is the first token.
+    if !timestamp.starts_with(|ch: char| ch.is_ascii_digit())
+        || !timestamp.contains('T')
+        || !timestamp.ends_with('Z')
+    {
+        return None;
+    }
+    let detail = rest.strip_prefix("ERROR easytier_core::instance::manager: instance failed to start error=required listener failed to start: failed to listen on ")?;
     let (uri, error) = detail.split_once(' ')?;
     if !["(os error 10048)", "(os error 98)", "(os error 48)"]
         .iter()
@@ -546,8 +555,12 @@ mod bind_conflict_tests {
     #[test]
     fn only_configured_required_listener_bind_conflicts_count() {
         let listeners = vec!["tcp://0.0.0.0:11010".to_owned()];
-        let line = "required listener failed to start: failed to listen on tcp://0.0.0.0:11010 io error: address in use (os error 10048)";
+        let line = "2026-01-01T00:00:00Z ERROR easytier_core::instance::manager: instance failed to start error=required listener failed to start: failed to listen on tcp://0.0.0.0:11010 io error: address in use (os error 10048)";
         assert_eq!(bind_conflict_port(line, &listeners), Some(11010));
+        assert_eq!(
+            bind_conflict_port(&format!("unrelated {line}"), &listeners),
+            None
+        );
         assert_eq!(
             bind_conflict_port(&line.replace("10048", "10013"), &listeners),
             None
@@ -2753,7 +2766,11 @@ impl Supervisor {
         });
         // The gate goes with the kernel.
         live.rule_gate = None;
-        let then = match (then, exit.abnormal(), live.bind_conflict) {
+        let then = match (
+            then,
+            exit.abnormal(),
+            live.bind_conflict.filter(|_| !live.basic),
+        ) {
             (Some(t), _, _) => t,
             (None, true, Some(port)) => Then::BindConflict(port),
             (None, true, None) => self.abnormal_then(&exit),

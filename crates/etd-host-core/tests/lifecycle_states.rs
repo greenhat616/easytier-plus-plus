@@ -37,7 +37,7 @@ async fn startup_listener_conflict_does_not_spend_restart_budget() {
         world.engine.push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {
             events: vec![
                 ProcessEvent::Stderr(format!("startup diagnostic {secret}\n").into_bytes()),
-                ProcessEvent::Stderr(format!("required listener failed to start: failed to listen on tcp://0.0.0.0:11010 io error: address in use (os error {code})\n").into_bytes()),
+                ProcessEvent::Stderr(format!("2026-01-01T00:00:00Z ERROR easytier_core::instance::manager: instance failed to start error=required listener failed to start: failed to listen on tcp://0.0.0.0:11010 io error: address in use (os error {code})\n").into_bytes()),
                 ProcessEvent::Exited(crash()),
             ],
             ..Default::default()
@@ -63,6 +63,26 @@ async fn startup_listener_conflict_does_not_spend_restart_budget() {
         );
         assert!(world.open_records("a").await.is_empty());
     }
+}
+#[tokio::test]
+async fn exit_after_ready_uses_normal_restart_policy_despite_earlier_bind_diagnostic() {
+    let world = World::new();
+    world.engine.push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {
+        events: vec![ProcessEvent::Stderr(b"2026-01-01T00:00:00Z ERROR easytier_core::instance::manager: instance failed to start error=required listener failed to start: failed to listen on tcp://0.0.0.0:11010 io error: address in use (os error 10048)\n".to_vec())],
+        ..Default::default()
+    }));
+    let mut h = world.start();
+    h.wait_serving().await;
+    let mut config = spec("net");
+    config.listeners = vec!["tcp://0.0.0.0:11010".into()];
+    h.apply("a", config, Desired::Running).await;
+    h.wait_state("a", S::ReadyFull).await;
+    world.engine.exit(&world.last_kernel(), crash());
+    h.until_still("normal restart backoff", |h| h.state("a") == S::Backoff)
+        .await;
+    assert_eq!(h.status("a").unwrap().restart_attempt, 1);
+    assert!(!h.log.iter().any(|e| matches!(&e.payload,
+        Payload::Notice(n) if n.code == "instance.listener_port_in_use")));
 }
 #[tokio::test]
 async fn fifth_abnormal_exit_gives_up_with_desired_running() {
