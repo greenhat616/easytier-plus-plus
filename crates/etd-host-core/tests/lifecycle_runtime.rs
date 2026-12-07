@@ -1,7 +1,7 @@
 //! Runtime tickets and deferred settings use the ordinary generation supervisor.
 mod lifecycle_common;
 use etd_contract::{
-    Desired, InstanceState as S,
+    Desired, InstanceState as S, capability,
     v1::{KernelLogLevel, Realization},
 };
 use etd_host_core::api::Command;
@@ -31,7 +31,14 @@ async fn partial_patch_restarts_only_after_failed_settlement() {
         let (core, entry) = profile_rx.await.unwrap().unwrap();
         assert_eq!(core.sha256, SHA);
         assert_eq!(entry.version, h.status("a").unwrap().core_version);
-        assert!(entry.operation_capabilities.is_empty());
+        assert_eq!(entry.operation_capabilities.len(), 3);
+        for row in [
+            capability::TOML_IMPORT,
+            capability::TOML_COMMIT,
+            capability::TOML_EXPORT,
+        ] {
+            assert!(entry.operation_capabilities.iter().any(|cap| cap == row));
+        }
         let original = world.last_kernel();
         let revision = world.ledger.desired().await.unwrap().0;
         target.hostname = "new-node".into();

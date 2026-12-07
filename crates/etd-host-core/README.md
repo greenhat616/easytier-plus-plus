@@ -187,9 +187,11 @@ Windows x86_64 (`x86_64-pc-windows-msvc`, SHA-256 `f0ebba93…0daa9`) keeps
 ACL, DNS zones and the portal. Before launching Magic DNS on the Windows
 System service, the host checks effective NRPT policy and active TCP port
 reservations, including on replay. Portal claim and regenerate are offered with any entry
-that keeps the portal row. The TOML, timeline and diagnostic operations below
-stay Linux x86_64 only. The catalog, each running entry, launch and replay
-apply the same grant.
+that keeps the portal row. TOML import preview, commit and export are offered
+on every host form and platform with a verified adapter profile and a portable
+codec. Import validation and secret handling remain unchanged. The timeline and
+diagnostic operations below stay Linux x86_64 only. The catalog, each running
+entry, launch and replay apply the same grant.
 
 ### Linux System service operation evidence
 

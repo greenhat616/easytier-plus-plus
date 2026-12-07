@@ -850,6 +850,28 @@ mod tests {
     }
 
     #[test]
+    fn portable_operations_follow_advertised_rows_on_every_host_form() {
+        let mut store = fixture();
+        let id = InstanceId("fixture".into());
+        for (mode, role) in [
+            (HostMode::Service, Role::Control),
+            (HostMode::User, Role::Admin),
+            (HostMode::ElevatedSession, Role::Control),
+        ] {
+            let negotiated = store.negotiated.as_mut().unwrap();
+            negotiated.host_mode = mode;
+            negotiated.role = role;
+            for operation in [
+                TomlOperation::Import,
+                TomlOperation::Commit,
+                TomlOperation::Export,
+            ] {
+                assert_eq!(toml_available(&store, &id, operation), Ok(()));
+            }
+        }
+    }
+
+    #[test]
     fn toml_import_preserves_presence_and_requires_exact_stopped_confirm() {
         let mut store = fixture();
         let id = InstanceId("fixture".into());
