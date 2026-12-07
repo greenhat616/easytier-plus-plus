@@ -10,9 +10,9 @@ use crate::{
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
-    ListState, ParentElement as _, Pixels, Render, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, div, list,
-    point, px,
+    ListSizingBehavior, ListState, ParentElement as _, Pixels, Render, RenderOnce, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, canvas, div, list, point, px,
 };
 use std::{
     cell::Cell,
@@ -45,6 +45,9 @@ pub(crate) fn table_header(
 const CELL_PADDING_X: Pixels = px(12.);
 const CELL_PADDING_Y: Pixels = px(6.);
 const ROW_MIN_HEIGHT: Pixels = px(32.);
+/// Covers the tallest height limit a page passes (nodes: 430 px), so a
+/// table whose limit grows after it was created still lays out every row.
+const MIN_OVERDRAW: Pixels = px(480.);
 const SORT_GLYPH: Pixels = px(16.);
 const SORT_GAP: Pixels = px(6.);
 
@@ -271,6 +274,8 @@ pub struct DataTable {
     /// Increments only when visible row order or membership changes, so
     /// page transitions and scrolling never trigger row reposition slides.
     layout_generation: u64,
+    /// The most the body may grow to; it is as tall as its rows up to this,
+    /// and scrolls beyond it, like WinUI's TableView with a MaxHeight.
     height: Pixels,
 }
 
@@ -283,7 +288,12 @@ impl DataTable {
             sort: None,
             selected: None,
             hovered: None,
-            list: ListState::new(rows.len(), ListAlignment::Top, px(40.)),
+            // The body is as tall as the rows the list has laid out. On the
+            // first frame the list lays out only as far as its overdraw, so
+            // an overdraw of at least the height limit shows every row that
+            // fits from the frame the table appears in.
+            list: ListState::new(rows.len(), ListAlignment::Top, height.max(MIN_OVERDRAW))
+                .measure_all(),
             columns_scroll: ScrollHandle::new(),
             reveal_scroll: None,
             reveal_pending: Rc::new(Cell::new(false)),
@@ -904,8 +914,9 @@ impl Render for DataTable {
                             this.row(this.order[pos], &widths, &handle, &row_origin, window, cx)
                         })
                     })
+                    .with_sizing_behavior(ListSizingBehavior::Infer)
                     .w_full()
-                    .h(height),
+                    .max_h(height),
                 )
                 .into_any_element()
         });
@@ -1043,6 +1054,161 @@ mod tests {
             w.click("tv2-column-0", cx);
             w.render_frame(cx);
             assert_eq!(w.find("tv2-column-0").bounds(), hdr_before);
+        })
+        .unwrap();
+    }
+
+    fn sized_table(
+        cx: &mut TestAppContext,
+        id: &'static str,
+        rows: usize,
+        height: f32,
+    ) -> gpui_kit::AnyWindowHandle {
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
+                cx.new(move |_| {
+                    DataTable::new(
+                        id,
+                        vec![Column {
+                            label: "Name".into(),
+                            width: px(160.),
+                        }],
+                        (0..rows)
+                            .map(|ix| Row {
+                                cells: vec![SharedString::from(format!("node-{ix}"))],
+                                details: vec![],
+                            })
+                            .collect(),
+                        px(height),
+                    )
+                })
+            })
+        });
+        cx.foreground_executor().block_test(open).unwrap().0
+    }
+
+    /// Like WinUI's TableView, the body ends at its last row: the height a
+    /// page passes is a limit, not a size, so no blank band follows the rows.
+    #[gpui_kit::test]
+    fn body_ends_at_the_last_row_below_its_height_limit(cx: &mut TestAppContext) {
+        let handle = sized_table(cx, "tail", 4, 430.);
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let body = w.find("tail").bounds();
+            let last = w.find(("tail", 3usize)).bounds();
+            assert_eq!(body.bottom(), last.bottom());
+            assert!(body.size.height < px(430.));
+        })
+        .unwrap();
+    }
+
+    /// A polled table gets its rows after it is created, as the nodes page
+    /// does, and appears when its tab is opened. The very frame it appears in
+    /// already shows every row, and the body ends at the last one.
+    #[gpui_kit::test]
+    fn live_table_body_ends_at_its_last_row(cx: &mut TestAppContext) {
+        use crate::kit::layout::{ScrollSize, scroll_viewer_area};
+        struct Page(ScrollHandle, bool);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                if !self.1 {
+                    return div().id("tab-other").child("Overview").into_any_element();
+                }
+                let rows = (0..4usize)
+                    .map(|ix| {
+                        (
+                            SharedString::from(format!("peer-{ix}")),
+                            Row {
+                                cells: vec![
+                                    SharedString::from(format!("node-{ix}")),
+                                    SharedString::from(format!("10.144.144.{}/24", ix + 2)),
+                                ],
+                                details: vec![],
+                            },
+                        )
+                    })
+                    .collect();
+                let styles = (0..4usize)
+                    .map(|ix| RowStyle {
+                        tag: (ix == 0).then(|| SharedString::from("self")),
+                        leaving: None,
+                        numeric: vec![None, None],
+                    })
+                    .collect();
+                let table = LiveTable {
+                    id: "live-tail",
+                    scope: "room".into(),
+                    columns: vec![
+                        Column {
+                            label: "Name".into(),
+                            width: px(200.),
+                        },
+                        Column {
+                            label: "Virtual IPv4".into(),
+                            width: px(160.),
+                        },
+                    ],
+                    rows,
+                    height: px(430.),
+                    presentation: Presentation {
+                        columns: vec!["name", "ipv4"],
+                        rows: styles,
+                        movement: Move::reposition(0),
+                    },
+                    reveal_scroll: None,
+                };
+                scroll_viewer_area(
+                    "tail-page",
+                    ScrollSize::Full,
+                    &self.0,
+                    div()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(div().flex_shrink_0().child(table))
+                        .child(div().flex_shrink_0().h(px(100.))),
+                    cx,
+                )
+                .into_any_element()
+            }
+        }
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Page(ScrollHandle::new(), false))
+            })
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+        cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        cx.update(|cx| {
+            view.update(cx, |page, cx| {
+                page.1 = true;
+                cx.notify();
+            })
+        });
+        cx.update_window(handle, |_, w, cx| {
+            for frame in 0..3 {
+                w.render_frame(cx);
+                let body = w.find("live-tail").bounds();
+                let last = w.find("peer-3").bounds();
+                assert_eq!(body.bottom(), last.bottom(), "frame {frame}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// More rows than fit: the body stops at the limit and scrolls.
+    #[gpui_kit::test]
+    fn body_stops_at_its_height_limit_when_rows_overflow(cx: &mut TestAppContext) {
+        let handle = sized_table(cx, "full", 30, 120.);
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("full").bounds().size.height, px(120.));
         })
         .unwrap();
     }
