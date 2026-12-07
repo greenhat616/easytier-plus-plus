@@ -1152,6 +1152,7 @@ impl Supervisor {
 
     async fn launch(&mut self, epoch: Epoch, stored: StoredGeneration) -> Flow {
         self.waiting = false;
+        self.gave_up = false;
         self.remember_secret(&stored.inputs.spec);
         self.status.epoch = epoch.0;
         self.status.core_version = stored.inputs.core.version.clone();

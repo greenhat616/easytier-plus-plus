@@ -62,6 +62,13 @@ async fn startup_listener_conflict_does_not_spend_restart_budget() {
                 .all(|e| !format!("{:?}", e.payload).contains(&secret))
         );
         assert!(world.open_records("a").await.is_empty());
+        // Applying an automatic-port spec while GaveUp clears the gave-up latch
+        // and starts the new generation cleanly.
+        world.behave(KernelBehaviour::default());
+        let mut auto_config = spec("net");
+        auto_config.listeners = vec!["tcp://0.0.0.0:0".into(), "udp://0.0.0.0:0".into()];
+        h.apply("a", auto_config, Desired::Running).await;
+        h.wait_state("a", S::ReadyFull).await;
     }
 }
 #[tokio::test]
