@@ -10,9 +10,10 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
-    fs, io,
+    fs::{self, OpenOptions},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -279,14 +280,155 @@ fn collect_bundle_files(
     Ok(files)
 }
 
-fn managed_copy_matches(copy_dir: &Path, source: &Path) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManagedCopyStatus {
+    /// Missing or invalid marker, unexpected user file/subdir, or any symlink.
+    NotOwned,
+    /// Verified marker and exact file set matching `source`.
+    Current,
+    /// Verified marker and only shipped files/subdirs present, with outdated content.
+    Outdated,
+}
+
+fn has_valid_managed_marker(copy_dir: &Path) -> bool {
+    let marker = copy_dir.join(COPY_MARKER_FILE);
+    let Ok(meta) = fs::symlink_metadata(&marker) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    fs::read(&marker).is_ok_and(|bytes| bytes == COPY_MARKER_CONTENT.as_bytes())
+}
+
+fn expected_subdirs(expected: &BTreeMap<PathBuf, Vec<u8>>) -> BTreeSet<PathBuf> {
+    let mut dirs = BTreeSet::new();
+    for rel in expected.keys() {
+        let mut cursor = rel.parent();
+        while let Some(dir) = cursor {
+            if dir.as_os_str().is_empty() {
+                break;
+            }
+            dirs.insert(dir.to_path_buf());
+            cursor = dir.parent();
+        }
+    }
+    dirs
+}
+
+/// Inspect `copy_dir` without following symlinks. Any invalid marker,
+/// symlink/reparse entry, unexpected file, or unexpected subdirectory yields
+/// [`ManagedCopyStatus::NotOwned`] so user data is never touched.
+fn inspect_managed_copy(copy_dir: &Path, source: &Path) -> ManagedCopyStatus {
+    if !has_valid_managed_marker(copy_dir) {
+        return ManagedCopyStatus::NotOwned;
+    }
     let Ok(expected) = collect_bundle_files(source, None) else {
-        return false;
+        return ManagedCopyStatus::NotOwned;
     };
-    let Ok(actual) = collect_bundle_files(copy_dir, Some(COPY_MARKER_FILE)) else {
-        return false;
-    };
-    !expected.is_empty() && expected == actual
+    if expected.is_empty() {
+        return ManagedCopyStatus::NotOwned;
+    }
+    let allowed_dirs = expected_subdirs(&expected);
+    let mut actual = BTreeMap::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel_dir) = stack.pop() {
+        let abs_dir = if rel_dir.as_os_str().is_empty() {
+            copy_dir.to_path_buf()
+        } else {
+            copy_dir.join(&rel_dir)
+        };
+        let Ok(entries) = fs::read_dir(&abs_dir) else {
+            return ManagedCopyStatus::NotOwned;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return ManagedCopyStatus::NotOwned;
+            };
+            let name = entry.file_name();
+            if rel_dir.as_os_str().is_empty() && name == OsStr::new(COPY_MARKER_FILE) {
+                continue;
+            }
+            let rel = rel_dir.join(&name);
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                return ManagedCopyStatus::NotOwned;
+            };
+            if meta.file_type().is_dir() {
+                if !allowed_dirs.contains(&rel) {
+                    return ManagedCopyStatus::NotOwned;
+                }
+                stack.push(rel);
+            } else if meta.file_type().is_file() {
+                if !expected.contains_key(&rel) {
+                    return ManagedCopyStatus::NotOwned;
+                }
+                let Ok(bytes) = fs::read(entry.path()) else {
+                    return ManagedCopyStatus::NotOwned;
+                };
+                actual.insert(rel, bytes);
+            } else {
+                return ManagedCopyStatus::NotOwned;
+            }
+        }
+    }
+    if actual == expected {
+        ManagedCopyStatus::Current
+    } else {
+        ManagedCopyStatus::Outdated
+    }
+}
+
+/// Remove only the verified marker, shipped bundle files, and now-empty
+/// bundle directories — never recursively deleting unknown entries.
+fn remove_verified_managed_copy(copy_dir: &Path, source: &Path) -> io::Result<()> {
+    if inspect_managed_copy(copy_dir, source) != ManagedCopyStatus::Outdated {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory is not a verified outdated managed copy",
+        ));
+    }
+    let expected = collect_bundle_files(source, None)?;
+    for rel in expected.keys() {
+        let path = copy_dir.join(rel);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => fs::remove_file(&path)?,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("refusing to remove non-regular entry {}", path.display()),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let marker = copy_dir.join(COPY_MARKER_FILE);
+    if !has_valid_managed_marker(copy_dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "managed copy marker changed before removal",
+        ));
+    }
+    fs::remove_file(&marker)?;
+    // Remove expected subdirectories deepest-first; `remove_dir` refuses any
+    // directory that is not empty.
+    let mut subdirs: Vec<PathBuf> = expected_subdirs(&expected).into_iter().collect();
+    subdirs.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+    for rel in subdirs {
+        let path = copy_dir.join(&rel);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_dir() => fs::remove_dir(&path)?,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("refusing to remove non-directory {}", path.display()),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    fs::remove_dir(copy_dir)
 }
 
 /// Inspect one agent's skill slot relative to `source` and `home`.
@@ -341,14 +483,10 @@ pub fn inspect_agent(
     }
 
     if meta.file_type().is_dir() {
-        let marker = link_path.join(COPY_MARKER_FILE);
-        let is_managed = fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_file());
-        let state = if !is_managed {
-            SkillState::ConflictDir
-        } else if managed_copy_matches(&link_path, source) {
-            SkillState::CopyCurrent
-        } else {
-            SkillState::CopyOutdated
+        let state = match inspect_managed_copy(&link_path, source) {
+            ManagedCopyStatus::NotOwned => SkillState::ConflictDir,
+            ManagedCopyStatus::Current => SkillState::CopyCurrent,
+            ManagedCopyStatus::Outdated => SkillState::CopyOutdated,
         };
         return Ok(AgentStatus {
             agent,
@@ -402,6 +540,14 @@ fn create_platform_link(link_path: &Path, source: &Path) -> io::Result<()> {
     }
 }
 
+fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)
+}
+
+/// Copy the bundled skill files into a brand-new `dest` directory and write
+/// the exact managed marker. On error, never deletes `dest` recursively by
+/// pathname: refuses and reports the failure so no unrelated data is touched.
 fn write_managed_copy(dest: &Path, source: &Path) -> io::Result<()> {
     let files = collect_bundle_files(source, None)?;
     if files.is_empty() {
@@ -411,22 +557,14 @@ fn write_managed_copy(dest: &Path, source: &Path) -> io::Result<()> {
         ));
     }
     fs::create_dir(dest)?;
-    let result = (|| -> io::Result<()> {
-        for (rel, bytes) in files {
-            let target = dest.join(&rel);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&target, bytes)?;
+    for (rel, bytes) in files {
+        let target = dest.join(&rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
         }
-        fs::write(dest.join(COPY_MARKER_FILE), COPY_MARKER_CONTENT)?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let _ = fs::remove_dir_all(dest);
-        return Err(error);
+        write_new_file(&target, &bytes)?;
     }
-    Ok(())
+    write_new_file(&dest.join(COPY_MARKER_FILE), COPY_MARKER_CONTENT.as_bytes())
 }
 
 /// Install, refresh, or repair one agent's skill entry.
@@ -444,12 +582,11 @@ fn install_agent_with(
     source: &Path,
     home: &Path,
     force: bool,
-    linker: impl Fn(&Path, &Path) -> io::Result<()>,
+    mut linker: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<AgentStatus, CtlError> {
     let current = inspect_agent(agent, source, home)?;
     match current.state {
-        SkillState::Linked => return Ok(current),
-        SkillState::CopyCurrent if !force => return Ok(current),
+        SkillState::Linked | SkillState::CopyCurrent => return Ok(current),
         SkillState::ConflictDir => {
             return Err(CtlError::Input(format!(
                 "{} already exists and is not managed by edpp-ctl; refusing to overwrite it",
@@ -475,17 +612,10 @@ fn install_agent_with(
                 ))
             })?;
         }
-        SkillState::CopyOutdated | SkillState::CopyCurrent => {
-            let marker = current.link_path.join(COPY_MARKER_FILE);
-            if !fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_file()) {
-                return Err(CtlError::Input(format!(
-                    "{} is not a managed copy; refusing to remove it",
-                    display_path(&current.link_path)
-                )));
-            }
-            fs::remove_dir_all(&current.link_path).map_err(|error| {
-                CtlError::internal(format!(
-                    "cannot remove previous skill copy {}: {error}",
+        SkillState::CopyOutdated => {
+            remove_verified_managed_copy(&current.link_path, source).map_err(|error| {
+                CtlError::Input(format!(
+                    "refusing to replace {}: {error}",
                     display_path(&current.link_path)
                 ))
             })?;
@@ -789,6 +919,90 @@ mod tests {
         // Refreshing upgrades to a link when linking succeeds.
         let refreshed = install_agent(SkillAgent::Codex, &source, &home, false).unwrap();
         assert_eq!(refreshed.state, SkillState::Linked);
+    }
+
+    #[test]
+    fn invalid_marker_is_treated_as_conflict_and_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let source = make_bundle(root.path(), "v1");
+        let existing = SkillAgent::Claude.skills_dir(&home).join(SKILL_NAME);
+        fs::create_dir_all(existing.join("references")).unwrap();
+        fs::write(existing.join(SKILL_ENTRY_FILE), "v0").unwrap();
+        fs::write(
+            existing.join("references").join("apply-file.md"),
+            "# apply\n",
+        )
+        .unwrap();
+        fs::write(existing.join(COPY_MARKER_FILE), "forged-marker\n").unwrap();
+
+        let status = inspect_agent(SkillAgent::Claude, &source, &home).unwrap();
+        assert_eq!(status.state, SkillState::ConflictDir);
+
+        let err = install_agent(SkillAgent::Claude, &source, &home, true).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(
+            fs::read_to_string(existing.join(COPY_MARKER_FILE)).unwrap(),
+            "forged-marker\n"
+        );
+        assert_eq!(
+            fs::read_to_string(existing.join(SKILL_ENTRY_FILE)).unwrap(),
+            "v0"
+        );
+    }
+
+    #[test]
+    fn extra_user_file_in_managed_copy_is_treated_as_conflict_and_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let source = make_bundle(root.path(), "v1");
+
+        let copied = install_agent_with(SkillAgent::Codex, &source, &home, false, |_, _| {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "simulated"))
+        })
+        .unwrap();
+        assert_eq!(copied.state, SkillState::CopyCurrent);
+
+        // Even if the bundled skill becomes outdated, an added user file makes
+        // the directory a conflict_dir that is never deleted or overwritten.
+        fs::write(source.join(SKILL_ENTRY_FILE), "v2").unwrap();
+        let user_file = copied.link_path.join("my-custom-notes.md");
+        fs::write(&user_file, "keep me").unwrap();
+
+        let status = inspect_agent(SkillAgent::Codex, &source, &home).unwrap();
+        assert_eq!(status.state, SkillState::ConflictDir);
+
+        let err = install_agent(SkillAgent::Codex, &source, &home, true).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(fs::read_to_string(&user_file).unwrap(), "keep me");
+        assert_eq!(
+            fs::read_to_string(copied.link_path.join(SKILL_ENTRY_FILE)).unwrap(),
+            "v1"
+        );
+    }
+
+    #[test]
+    fn copy_current_with_force_is_a_noop() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let source = make_bundle(root.path(), "v1");
+
+        let copied = install_agent_with(SkillAgent::Agents, &source, &home, false, |_, _| {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "simulated"))
+        })
+        .unwrap();
+        assert_eq!(copied.state, SkillState::CopyCurrent);
+
+        let mut linker_called = false;
+        let forced = install_agent_with(SkillAgent::Agents, &source, &home, true, |_, _| {
+            linker_called = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(forced.state, SkillState::CopyCurrent);
+        assert!(!linker_called, "--force must not replace CopyCurrent");
     }
 
     #[test]
