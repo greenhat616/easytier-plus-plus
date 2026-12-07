@@ -61,7 +61,7 @@ set: change them only through an approved change request (see
 | `launcher_user` | `LocalHostLauncher`, service and user-host configuration, spawner. |
 | `profiles_toml` | Versioned TOML profile library with atomic replace and migration. |
 | `ui_prefs` | UI mode, selected simple instance, language, theme, switches and recent room names. |
-| `simple` | Merge displayed fields without changing hidden professional settings; online preset for new rooms only; official and EasytierGame invitation formats. |
+| `simple` | Merge displayed fields without changing hidden professional settings; online preset for new rooms only (TCP/UDP listeners on OS-assigned port 0); official and EasytierGame invitation formats. |
 | `simple::vm` / `simple::tray_model` | Pure simple-mode presentation, other running IDs, hidden-setting count, member availability, tray and exit intent. |
 | `notify` | Peer-id based node list changes, excluding self and ignoring unavailable samples. |
 
