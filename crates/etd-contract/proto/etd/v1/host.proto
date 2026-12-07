@@ -297,6 +297,7 @@ message NetworkFlags {
   bool enable_udp_fec = 34;
   bool enable_udp_fec_kcp = 35;
   bool enable_udp_fec_quic = 36;
+  bool enable_udp_broadcast_relay = 37;
 }
 
 // Message presence distinguishes an absent list from an explicitly empty one.

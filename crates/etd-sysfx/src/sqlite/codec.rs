@@ -336,6 +336,8 @@ pub(super) struct Flags {
     enable_udp_fec_kcp: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     enable_udp_fec_quic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    enable_udp_broadcast_relay: bool,
 }
 impl From<v1::NetworkFlags> for Flags {
     fn from(value: v1::NetworkFlags) -> Self {
@@ -375,6 +377,7 @@ impl From<v1::NetworkFlags> for Flags {
             enable_udp_fec,
             enable_udp_fec_kcp,
             enable_udp_fec_quic,
+            enable_udp_broadcast_relay,
         } = value;
         Self {
             latency_first,
@@ -412,6 +415,7 @@ impl From<v1::NetworkFlags> for Flags {
             enable_udp_fec,
             enable_udp_fec_kcp,
             enable_udp_fec_quic,
+            enable_udp_broadcast_relay,
         }
     }
 }
@@ -453,6 +457,7 @@ impl From<Flags> for v1::NetworkFlags {
             enable_udp_fec,
             enable_udp_fec_kcp,
             enable_udp_fec_quic,
+            enable_udp_broadcast_relay,
         } = value;
         Self {
             latency_first,
@@ -490,6 +495,7 @@ impl From<Flags> for v1::NetworkFlags {
             enable_udp_fec,
             enable_udp_fec_kcp,
             enable_udp_fec_quic,
+            enable_udp_broadcast_relay,
         }
     }
 }
@@ -1624,6 +1630,7 @@ mod extended_config_format {
                 enable_udp_fec: true,
                 enable_udp_fec_kcp: true,
                 enable_udp_fec_quic: true,
+                enable_udp_broadcast_relay: true,
                 ..Default::default()
             }),
             ..Default::default()

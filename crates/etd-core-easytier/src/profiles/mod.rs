@@ -103,6 +103,7 @@ const VERIFIED_ROWS: &[&str] = &[
     capability::CONFIG_DISABLE_KCP_INPUT,
     capability::CONFIG_DISABLE_QUIC_INPUT,
     capability::CONFIG_UDP_FEC,
+    capability::CONFIG_UDP_BROADCAST_RELAY,
     capability::CONFIG_PROXY_NETWORK_MAPPING,
 ];
 

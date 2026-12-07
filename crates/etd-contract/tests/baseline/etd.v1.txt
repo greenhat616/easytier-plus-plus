@@ -420,6 +420,7 @@ field .etd.v1.NetworkFlags.enable_kcp_proxy = 3 single Bool
 field .etd.v1.NetworkFlags.enable_quic_proxy = 4 single Bool
 field .etd.v1.NetworkFlags.enable_relay_foreign_network_kcp = 26 single Bool
 field .etd.v1.NetworkFlags.enable_relay_foreign_network_quic = 27 single Bool
+field .etd.v1.NetworkFlags.enable_udp_broadcast_relay = 37 single Bool
 field .etd.v1.NetworkFlags.enable_udp_fec = 34 single Bool
 field .etd.v1.NetworkFlags.enable_udp_fec_kcp = 35 single Bool
 field .etd.v1.NetworkFlags.enable_udp_fec_quic = 36 single Bool

@@ -1311,6 +1311,7 @@ fn locked_value(spec: &NetworkSpec, id: &str) -> Option<(String, bool)> {
         "enable_udp_fec" => toggle(flags.enable_udp_fec),
         "enable_udp_fec_kcp" => toggle(flags.enable_udp_fec_kcp),
         "enable_udp_fec_quic" => toggle(flags.enable_udp_fec_quic),
+        "udp_broadcast_relay" => toggle(flags.enable_udp_broadcast_relay),
         _ => return None,
     })
 }
@@ -2062,6 +2063,7 @@ mod tests {
             flag!(CONFIG_DISABLE_KCP_INPUT, disable_kcp_input: true),
             flag!(CONFIG_DISABLE_QUIC_INPUT, disable_quic_input: true),
             flag!(CONFIG_UDP_FEC, enable_udp_fec: true),
+            flag!(CONFIG_UDP_BROADCAST_RELAY, enable_udp_broadcast_relay: true),
             spec!(CONFIG_PROXY_NETWORK_MAPPING, proxy_networks: Some(Default::default())),
             spec!(CONFIG_MANUAL_ROUTES, manual_routes: Some(Default::default())),
             spec!(CONFIG_PORT_WHITELIST, tcp_whitelist: vec!["80".into()]),

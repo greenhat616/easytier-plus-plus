@@ -387,6 +387,10 @@ fn network_flags(value: Value, marker: &mut Vec<String>) -> Parsed<NetworkFlags>
                     "enable_udp_fec_quic",
                 ],
             ),
+            (
+                capability::CONFIG_UDP_BROADCAST_RELAY,
+                &["enable_udp_broadcast_relay"],
+            ),
         ],
     );
     let mut off = |key: &str| object.flag(key).map(Option::unwrap_or_default);
@@ -418,6 +422,7 @@ fn network_flags(value: Value, marker: &mut Vec<String>) -> Parsed<NetworkFlags>
         enable_udp_fec: off("enable_udp_fec")?,
         enable_udp_fec_kcp: off("enable_udp_fec_kcp")?,
         enable_udp_fec_quic: off("enable_udp_fec_quic")?,
+        enable_udp_broadcast_relay: off("enable_udp_broadcast_relay")?,
         // Absent preserves the upstream default.
         multi_thread: object.flag("multi_thread")?,
         bind_device: object.flag("bind_device")?,

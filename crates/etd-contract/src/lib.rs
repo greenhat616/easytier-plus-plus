@@ -96,6 +96,7 @@ pub mod capability {
     pub const CONFIG_DISABLE_KCP_INPUT: &str = "config.disable_kcp_input";
     pub const CONFIG_DISABLE_QUIC_INPUT: &str = "config.disable_quic_input";
     pub const CONFIG_UDP_FEC: &str = "config.udp_fec";
+    pub const CONFIG_UDP_BROADCAST_RELAY: &str = "config.udp_broadcast_relay";
     pub const CONFIG_PROXY_NETWORK_MAPPING: &str = "config.proxy_network_mapping";
     pub const CONFIG_MANUAL_ROUTES: &str = "config.manual_routes";
     pub const CONFIG_PORT_WHITELIST: &str = "config.port_whitelist";

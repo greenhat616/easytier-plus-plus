@@ -586,6 +586,7 @@ fn proxy_network_mapping_and_extended_flags_round_trip() {
     flags.enable_udp_fec = true;
     flags.enable_udp_fec_kcp = true;
     flags.enable_udp_fec_quic = true;
+    flags.enable_udp_broadcast_relay = true;
     let launch = plan(&ctx(spec), Platform::Linux);
     let loaded = TomlConfigLoader::new_from_str(&toml_of(&launch)).unwrap();
     let proxies = loaded.get_proxy_cidrs();
@@ -609,6 +610,7 @@ fn proxy_network_mapping_and_extended_flags_round_trip() {
             && flags.enable_udp_fec
             && flags.enable_udp_fec_kcp
             && flags.enable_udp_fec_quic
+            && flags.enable_udp_broadcast_relay
     );
 }
 

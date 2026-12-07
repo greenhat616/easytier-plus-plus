@@ -244,6 +244,7 @@ impl ExtendedEditor {
         texts!(flags; default_protocol, encryption_algorithm, foreign_relay_bps_limit, instance_recv_bps_limit, multi_thread_count);
         macro_rules! load_flags { ($($name:ident),*) => { $(toggles.insert(stringify!($name), flags.$name);)* } }
         flag_fields!(load_flags);
+        toggles.insert("udp_broadcast_relay", flags.enable_udp_broadcast_relay);
         macro_rules! load_lists { ($($name:ident),*) => { $(
             present.insert(stringify!($name), spec.$name.is_some());
             lists.insert(stringify!($name), tokens(concat!("editor-", stringify!($name)), spec.$name.as_ref().map_or(&[], |list| list.values.as_slice()), window, cx));
@@ -354,6 +355,9 @@ impl ExtendedEditor {
         );
         macro_rules! collect_flags { ($($name:ident),*) => { $(if available(stringify!($name), caps) { flags.$name = self.toggles[stringify!($name)]; })* } }
         flag_fields!(collect_flags);
+        if available("udp_broadcast_relay", caps) {
+            flags.enable_udp_broadcast_relay = self.toggles["udp_broadcast_relay"];
+        }
         macro_rules! collect_lists { ($($name:ident),*) => { $(if available(stringify!($name), caps) { spec.$name = self.present[stringify!($name)].then(|| StringList { values: list(stringify!($name)) }); })* } }
         list_fields!(collect_lists);
         macro_rules! collect_repeated { ($($name:ident),*) => { $(if available(stringify!($name), caps) { spec.$name = list(stringify!($name)); })* } }

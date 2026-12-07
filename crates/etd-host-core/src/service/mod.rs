@@ -1889,6 +1889,7 @@ mod digest_tests {
             enable_udp_fec: true => CONFIG_UDP_FEC,
             enable_udp_fec_kcp: true => CONFIG_UDP_FEC,
             enable_udp_fec_quic: true => CONFIG_UDP_FEC,
+            enable_udp_broadcast_relay: true => CONFIG_UDP_BROADCAST_RELAY,
         );
         assert!(etd_contract::configured_capabilities(&NetworkSpec::default()).is_empty());
     }
