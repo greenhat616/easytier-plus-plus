@@ -284,14 +284,15 @@ fn simple_join_launches_chosen_host_and_applies_preset_once_then_quit_stops_that
     };
     assert_eq!(request.instance_id, instance.0);
     assert_eq!(request.desired(), Desired::Running);
-    assert_eq!(
-        request.understood_config_capabilities,
-        [capability::CONFIG_UDP_BROADCAST_RELAY]
-    );
+    // FakeHostClient does not advertise config.udp_broadcast_relay, so new
+    // simple rooms fall back to broadcast relay off instead of failing.
+    assert!(request.understood_config_capabilities.is_empty());
     let mut sent = request.spec.clone().unwrap();
     assert!(sent.network_secret.as_deref() == Some(password.as_str()));
     sent.network_secret = None;
-    let (expected, _) = view.create_spec(None);
+    let mut fallback_view = view.clone();
+    fallback_view.enable_udp_broadcast_relay = false;
+    let (expected, _) = fallback_view.create_spec(None);
     assert_eq!(sent, expected);
     assert_eq!(sent.ipv4, online_preset().ipv4);
     app.wait("secret-free profile saved", |app, _| {
@@ -4727,5 +4728,42 @@ async fn switch_simple_to_auto_port_updates_only_listeners_and_preserves_secret_
     assert_eq!(sent.display_name, "Custom Label");
     assert_eq!(sent.mtu, 1380);
     assert_eq!(sent.stun_servers, spec.stun_servers);
+    app.exit();
+}
+
+#[tokio::test]
+async fn simple_join_enables_broadcast_relay_when_host_advertises_capability() {
+    let instance = InstanceId(id(1));
+    let mut app = App::start(HostMode::Service);
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated
+        .capabilities
+        .push(capability::CONFIG_UDP_BROADCAST_RELAY.into());
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    let view = SimpleView::new_room("factorio-kr2".into(), "desk".into());
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: instance.clone(),
+        view: view.clone(),
+        password: None,
+    });
+    wait_state(&mut app, |s| {
+        s.operations.iter().any(|op| {
+            op.instance.as_ref() == Some(&instance)
+                && matches!(op.status, OperationStatus::Accepted(_))
+        })
+    })
+    .await;
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("expected one Apply, got {calls:?}");
+    };
+    assert_eq!(
+        request.understood_config_capabilities,
+        [capability::CONFIG_UDP_BROADCAST_RELAY]
+    );
+    let sent = request.spec.as_ref().unwrap();
+    assert!(sent.flags.as_ref().unwrap().enable_udp_broadcast_relay);
     app.exit();
 }

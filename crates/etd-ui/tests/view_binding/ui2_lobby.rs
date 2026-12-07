@@ -566,7 +566,11 @@ fn simple_more_options_expose_3_groups_9_options_summary_and_reset(cx: &mut Test
     use etd_app::simple::options::{DataCompression, DirectProtocol, SimplePort, TcpAcceleration};
     let harness = harness(cx);
     harness.push_store(
-        connected_store(&[capability::INSTANCES, capability::TUN]),
+        connected_store(&[
+            capability::INSTANCES,
+            capability::TUN,
+            capability::CONFIG_UDP_BROADCAST_RELAY,
+        ]),
         cx,
     );
     harness.drain_commands();
@@ -653,7 +657,11 @@ fn simple_more_options_expose_3_groups_9_options_summary_and_reset(cx: &mut Test
     {
         use etd_app::{Operation, OperationKind, OperationStatus};
         use etd_contract::{Receipt, RequestId};
-        let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+        let mut store = connected_store(&[
+            capability::INSTANCES,
+            capability::TUN,
+            capability::CONFIG_UDP_BROADCAST_RELAY,
+        ]);
         let request = RequestId(etd_app::new_instance_id().0);
         store.revision = 1;
         store.simple_create = Some((id.clone(), request.clone()));
@@ -708,7 +716,11 @@ fn pro_only_values_render_as_unchanged_and_survive_reset_and_connect(cx: &mut Te
     use etd_app::simple::options::{DataCompression, DirectProtocol, SimplePort, TcpAcceleration};
     let harness = harness(cx);
     let id = etd_app::new_instance_id();
-    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::TUN,
+        capability::CONFIG_UDP_BROADCAST_RELAY,
+    ]);
     let mut room = make_entry(
         id.as_str(),
         "ProRoom",
@@ -831,4 +843,33 @@ fn port_in_use_infobar_offers_auto_port_switch_only_on_fixed_port_rooms(cx: &mut
         assert!(w.find("simple-port-open-logs").visible());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn broadcast_relay_is_hidden_and_defaults_false_when_host_lacks_capability(
+    cx: &mut TestAppContext,
+) {
+    let harness = harness(cx);
+    harness.push_store(
+        connected_store(&[capability::INSTANCES, capability::TUN]),
+        cx,
+    );
+    harness.drain_commands();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("simple-room", cx);
+        w.input("legacy-host-room", cx);
+        assert_eq!(
+            w.find("simple-more-description").label(),
+            Some("Default · Automatic IP")
+        );
+        w.click("simple-more-header", cx);
+        assert!(w.try_find("simple-broadcast-relay").is_none());
+        click_scrolled(w, "simple-scroll-3", "simple-primary", cx);
+    })
+    .unwrap();
+    assert!(harness.drain_commands().iter().any(|cmd| matches!(
+        cmd,
+        UserCommand::ConnectSimple { view, .. }
+            if view.room_name == "legacy-host-room" && !view.enable_udp_broadcast_relay
+    )));
 }

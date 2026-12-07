@@ -1304,14 +1304,17 @@ impl Actor {
             self.record_simple_failure(join.instance, SimpleJoinFailure::RoomIdentityChanged);
             return;
         }
+        let mut view = join.view;
+        if creating
+            && !self
+                .store
+                .has_capability(etd_contract::capability::CONFIG_UDP_BROADCAST_RELAY)
+        {
+            view.enable_udp_broadcast_relay = false;
+        }
         let draft = Box::new(match existing {
-            Some(spec) => {
-                join.view
-                    .apply_draft(join.instance, spec, join.password, Desired::Running)
-            }
-            None => join
-                .view
-                .create_draft(join.instance, join.password, Desired::Running),
+            Some(spec) => view.apply_draft(join.instance, spec, join.password, Desired::Running),
+            None => view.create_draft(join.instance, join.password, Desired::Running),
         });
         let instance = draft.instance_id.clone();
         let request = self.enqueue(Intent::SimpleApply {

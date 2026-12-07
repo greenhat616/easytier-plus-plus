@@ -39,6 +39,7 @@ fn room_store(state: InstanceState) -> StateStore {
         capability::INSTANCES,
         capability::TUN,
         capability::QUERY_NODES,
+        capability::CONFIG_UDP_BROADCAST_RELAY,
     ]);
     let access = if state == InstanceState::ReadyBasic {
         ManagementAccess::Pending

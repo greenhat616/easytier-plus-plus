@@ -644,3 +644,19 @@ fn duplicate_warning_requires_a_verified_current_member_sample() {
     ));
     assert_eq!(vm(&store).duplicate_ipv4, None);
 }
+
+#[test]
+fn broadcast_relay_support_tracks_host_capability_advertisement() {
+    let mut store = store_for(HostMode::Service, &[]);
+    assert!(!vm(&store).supports_udp_broadcast_relay);
+    store
+        .negotiated
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .push(capability::CONFIG_UDP_BROADCAST_RELAY.into());
+    assert!(vm(&store).supports_udp_broadcast_relay);
+    // Before any host has connected, keep the option available in the lobby.
+    store.negotiated = None;
+    assert!(vm(&store).supports_udp_broadcast_relay);
+}

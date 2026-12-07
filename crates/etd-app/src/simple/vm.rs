@@ -115,6 +115,9 @@ pub struct SimpleVm {
     /// Hidden settings which differ from the online preset.
     pub advanced_settings: usize,
     pub members: MembersState,
+    /// Whether the connected host advertises `config.udp_broadcast_relay`
+    /// (assumed supported before any host has connected).
+    pub supports_udp_broadcast_relay: bool,
 }
 
 /// The exact other rooms named in a stop confirmation, bound to the host
@@ -206,6 +209,10 @@ impl SimpleVm {
         let entry = selected.and_then(|id| store.instance(id));
         let spec = entry.and_then(|e| e.desired.as_ref()?.spec.as_ref());
         let (phase, action, banner) = instance_state(entry);
+        let supports_udp_broadcast_relay = store
+            .negotiated
+            .as_ref()
+            .is_none_or(|welcome| welcome.has_capability(capability::CONFIG_UDP_BROADCAST_RELAY));
         let mut vm = Self {
             phase,
             action,
@@ -223,6 +230,7 @@ impl SimpleVm {
             can_stop_other_networks: can_stop_others(store),
             advanced_settings: spec.map_or(0, advanced_setting_count),
             members: members_state(store, entry),
+            supports_udp_broadcast_relay,
         };
         if store.link == HostLink::Connected
             && store.sync == SyncState::Synced

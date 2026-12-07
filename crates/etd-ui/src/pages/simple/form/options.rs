@@ -75,7 +75,7 @@ pub(super) fn header_summary(form: &RoomForm, cx: &App) -> SharedString {
     if form.private_mode {
         changes.push(t!("UI3-editor.private_mode").to_owned());
     }
-    if !form.enable_udp_broadcast_relay {
+    if form.supports_broadcast_relay && !form.enable_udp_broadcast_relay {
         changes.push(t!("UI2-lobby.summary_broadcast_off").to_owned());
     }
     if changes.is_empty() {
@@ -117,7 +117,7 @@ fn has_editable_changes(form: &RoomForm, cx: &App) -> bool {
         || compression_changed
         || address_changed
         || form.private_mode
-        || !form.enable_udp_broadcast_relay
+        || (form.supports_broadcast_relay && !form.enable_udp_broadcast_relay)
 }
 
 /// Section subheading inside the expander, matching `settings_section` typography.
@@ -498,7 +498,7 @@ fn footer_row(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> An
 
 #[inline(never)]
 pub(super) fn render(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyElement {
-    let items = vec![
+    let mut items = vec![
         // Group 1: Connection
         group_heading(
             "simple-group-connection",
@@ -567,7 +567,9 @@ pub(super) fn render(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>
             }),
             cx,
         ),
-        switch_row(
+    ];
+    if form.supports_broadcast_relay {
+        items.push(switch_row(
             SwitchSpec {
                 id: "simple-broadcast-relay",
                 row: "simple-broadcast-relay-row",
@@ -581,9 +583,9 @@ pub(super) fn render(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>
                 cx.notify();
             }),
             cx,
-        ),
-        footer_row(form, disabled, cx),
-    ];
+        ));
+    }
+    items.push(footer_row(form, disabled, cx));
     settings_expander(
         "simple-more",
         None,

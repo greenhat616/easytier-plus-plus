@@ -62,6 +62,7 @@ pub(crate) struct RoomForm {
     compression: DataCompression,
     private_mode: bool,
     enable_udp_broadcast_relay: bool,
+    supports_broadcast_relay: bool,
     open_combo: Option<OpenCombo>,
     expanded: bool,
     editing_identity: bool,
@@ -154,6 +155,7 @@ impl RoomForm {
             compression: defaults.compression,
             private_mode: defaults.private_mode,
             enable_udp_broadcast_relay: defaults.enable_udp_broadcast_relay,
+            supports_broadcast_relay: true,
             open_combo: None,
             expanded: false,
             editing_identity: false,
@@ -197,9 +199,19 @@ impl RoomForm {
         id: Option<InstanceId>,
         snapshot: Option<&SimpleView>,
         identity_refused: bool,
+        supports_broadcast_relay: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.supports_broadcast_relay != supports_broadcast_relay {
+            if snapshot.is_none()
+                && self.enable_udp_broadcast_relay == self.baseline.enable_udp_broadcast_relay
+            {
+                self.enable_udp_broadcast_relay = supports_broadcast_relay;
+                self.baseline.enable_udp_broadcast_relay = supports_broadcast_relay;
+            }
+            self.supports_broadcast_relay = supports_broadcast_relay;
+        }
         let switched = self.selected != id;
         let leaving_room = self.selected.is_some() && switched;
         if switched {
@@ -218,7 +230,11 @@ impl RoomForm {
         }
         // A new id is selected as soon as Connect is pressed, before Apply
         // has produced a snapshot. Keep the join fields in the meantime.
-        let fallback = (snapshot.is_none() && leaving_room).then(fresh_room);
+        let fallback = (snapshot.is_none() && leaving_room).then(|| {
+            let mut room = fresh_room();
+            room.enable_udp_broadcast_relay = supports_broadcast_relay;
+            room
+        });
         // The live snapshot can arrive before an offline join is refused.
         // Restore the attempted fields for the separate confirmation click.
         let refused_join = if identity_refused {
@@ -394,7 +410,7 @@ impl RoomForm {
         }
         self.address.reset_to_default(window, cx);
         self.private_mode = false;
-        self.enable_udp_broadcast_relay = true;
+        self.enable_udp_broadcast_relay = self.supports_broadcast_relay;
     }
 
     fn current_view(&mut self, cx: &App) -> Option<SimpleView> {
