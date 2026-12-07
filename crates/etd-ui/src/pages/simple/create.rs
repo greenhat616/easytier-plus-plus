@@ -6,27 +6,25 @@ use crate::{
     i18n::t,
     kit::{
         navigation::selector_bar,
-        theme_transition::{Arrival, CONTENT_FADE, arrive, leaving_opacity},
         ui::{BtnStyle, action_button},
     },
     shell::MainView,
 };
 use etd_app::simple::vm::SimpleAction;
 use gpui_kit::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _,
+    AnyElement, Context,
     component::{Size, button::ButtonVariant},
-    div,
 };
 
 fn editable(view: &MainView, cx: &gpui_kit::App) -> bool {
     view.controller.model.read(cx).simple_vm().action == SimpleAction::Connect
 }
 
+/// The Join / Create [`selector_bar`] above the room form.
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let creating = view.simple_form.creating;
-    let disabled = !editable(view, cx);
     let entity = cx.entity().downgrade();
-    let tabs = selector_bar(
+    selector_bar(
         "simple-room-tabs",
         &[t!("UI2-lobby.join_tab"), t!("UI2-lobby.create_tab")],
         usize::from(creating),
@@ -39,13 +37,19 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             });
         }),
         cx,
-    );
+    )
+}
+
+/// The secondary action for the Join (`creating == false`) or Create
+/// (`creating == true`) tab, rendered inside the lobby's sliding tab frame.
+pub(crate) fn action(view: &MainView, creating: bool, cx: &mut Context<MainView>) -> AnyElement {
+    let disabled = !editable(view, cx);
     let label = if creating {
         t!("UI2-lobby.regenerate")
     } else {
         t!("UI2-lobby.paste_invite")
     };
-    let action = action_button(
+    action_button(
         if creating {
             "simple-generate-room"
         } else {
@@ -66,45 +70,5 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             }
             cx.notify();
         }),
-    );
-    let mut content = div().relative().child(arrive(
-        if creating {
-            "simple-create-content"
-        } else {
-            "simple-join-content"
-        },
-        Arrival::Content,
-        action,
-    ));
-    if let Some(since) = view.simple_form.tab_changed
-        && !cx.reduce_motion()
-        && let Some(opacity) = leaving_opacity(
-            cx.background_executor()
-                .now()
-                .saturating_duration_since(since),
-            CONTENT_FADE,
-        )
-    {
-        let previous = if creating {
-            t!("UI2-lobby.paste_invite")
-        } else {
-            t!("UI2-lobby.regenerate")
-        };
-        content = content.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .px_2()
-                .opacity(opacity)
-                .child(previous),
-        );
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(tabs)
-        .child(content)
-        .into_any_element()
+    )
 }

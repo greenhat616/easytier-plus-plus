@@ -1650,6 +1650,7 @@ pub fn render_editor(
     let header = render_editor_header(
         title,
         view.editor.host_backed,
+        is_edit,
         local,
         can_apply,
         inset.side,
@@ -1792,9 +1793,13 @@ pub fn render_editor(
         .size_full()
         .overflow_hidden()
         .child(header)
+        // Check changes and TOML transfer act on a saved network, folded into
+        // one CommandBar row directly below the title bar.
+        .children(
+            is_edit
+                .then(|| transfer::toolbar(view, inset.side, runtime::check_command(view, cx), cx)),
+        )
         .children(runtime::render(view, window, cx))
-        // TOML import and export act on a saved network, never on a new draft.
-        .children(is_edit.then(|| transfer::toolbar(view, inset.side, cx)))
         .children(
             view.editor
                 .validation_error
@@ -1896,10 +1901,12 @@ fn group_summary(id: &str, view: &MainView, cx: &App) -> Option<SharedString> {
     Some(text.into())
 }
 
+#[allow(clippy::too_many_arguments, reason = "header bar layout parameters")]
 #[inline(never)]
 fn render_editor_header(
     title: &'static str,
-    is_edit: bool,
+    host_backed: bool,
+    has_toolbar: bool,
     local: bool,
     can_apply: bool,
     side: gpui_kit::Pixels,
@@ -1907,7 +1914,7 @@ fn render_editor_header(
 ) -> AnyElement {
     let border = cx.theme().border;
     let fg = cx.theme().foreground;
-    let save_desired = if is_edit {
+    let save_desired = if host_backed {
         Desired::Unspecified
     } else {
         Desired::Stopped
@@ -1952,7 +1959,7 @@ fn render_editor_header(
         }),
     );
 
-    div()
+    let mut row = div()
         .flex()
         .flex_row()
         .flex_wrap()
@@ -1960,10 +1967,13 @@ fn render_editor_header(
         .items_center()
         .justify_between()
         .px(side)
-        .py_3()
-        .border_b_1()
-        .border_color(border)
-        .child(div().text_lg().font_semibold().text_color(fg).child(title))
+        .pt_3();
+    row = if has_toolbar {
+        row.pb_1()
+    } else {
+        row.pb_3().border_b_1().border_color(border)
+    };
+    row.child(div().text_lg().font_semibold().text_color(fg).child(title))
         .child(
             div()
                 .flex()

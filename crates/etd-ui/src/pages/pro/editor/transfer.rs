@@ -707,15 +707,81 @@ fn availability(view: &MainView, op: TomlOperation, cx: &App) -> Result<(), Toml
     toml_available(&model.store, id, op)
 }
 
+fn retry_capabilities_action(cx: &mut Context<MainView>) -> AnyElement {
+    action_button(
+        "toml-retry-capabilities",
+        t!("CE-ui.retry"),
+        BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+        cx.listener(|view, _, _, cx| {
+            if view.controller.pro_page_visible(Section::Editor, cx) {
+                view.controller.refresh_admin_page(Section::Editor, cx);
+            }
+        }),
+    )
+}
+
 #[inline(never)]
 pub(super) fn toolbar(
     view: &MainView,
     side: gpui_kit::Pixels,
+    check_command: Option<BarCommand>,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let import = availability(view, TomlOperation::Import, cx);
     let export = availability(view, TomlOperation::Export, cx);
     let unsaved = import.is_ok() && view.editor.has_unsaved_changes(cx);
+    let border = cx.theme().border;
+    let mut commands = Vec::with_capacity(4);
+    if let Some(check) = check_command {
+        commands.push(check);
+        commands.push(BarCommand::Separator);
+    }
+    commands.push(match import {
+        Err(reason) => BarCommand::Disabled {
+            id: "editor-toml-import".into(),
+            label: t!("CE-ui.import").into(),
+            icon: "fluent/arrow-download.svg",
+            reason: unavailable(reason).into(),
+            flyout_id: "editor-toml-import-locked",
+            action: (reason == TomlUnavailable::CatalogFailed)
+                .then(|| retry_capabilities_action(cx)),
+        },
+        Ok(()) if unsaved => BarCommand::Disabled {
+            id: "editor-toml-import".into(),
+            label: t!("CE-ui.import").into(),
+            icon: "fluent/arrow-download.svg",
+            reason: t!("CE-ui.save_or_discard").into(),
+            flyout_id: "editor-toml-unsaved",
+            action: None,
+        },
+        Ok(()) => BarCommand::Button {
+            id: "editor-toml-import".into(),
+            label: t!("CE-ui.import").into(),
+            icon: "fluent/arrow-download.svg",
+            toggled: None,
+            disabled: false,
+            on_click: Rc::new(cx.listener(|view, _, _, cx| begin(view, TomlOperation::Import, cx))),
+        },
+    });
+    commands.push(match export {
+        Err(reason) => BarCommand::Disabled {
+            id: "editor-toml-export".into(),
+            label: t!("CE-ui.export").into(),
+            icon: "fluent/arrow-upload.svg",
+            reason: unavailable(reason).into(),
+            flyout_id: "editor-toml-export-locked",
+            action: (reason == TomlUnavailable::CatalogFailed)
+                .then(|| retry_capabilities_action(cx)),
+        },
+        Ok(()) => BarCommand::Button {
+            id: "editor-toml-export".into(),
+            label: t!("CE-ui.export").into(),
+            icon: "fluent/arrow-upload.svg",
+            toggled: None,
+            disabled: false,
+            on_click: Rc::new(cx.listener(|view, _, _, cx| begin(view, TomlOperation::Export, cx))),
+        },
+    });
     let mut bar = div()
         .id("editor-toml-toolbar")
         .test_support()
@@ -723,78 +789,16 @@ pub(super) fn toolbar(
         .flex_col()
         .gap_1()
         .px(side)
-        .py_2()
+        .pb_1()
+        .border_b_1()
+        .border_color(border)
         .child(command_bar(
             "editor-toml-commands",
-            vec![
-                BarCommand::Button {
-                    id: "editor-toml-import".into(),
-                    label: t!("CE-ui.import").into(),
-                    icon: "fluent/arrow-download.svg",
-                    toggled: None,
-                    disabled: import.is_err() || unsaved,
-                    on_click: Rc::new(
-                        cx.listener(|view, _, _, cx| begin(view, TomlOperation::Import, cx)),
-                    ),
-                },
-                BarCommand::Button {
-                    id: "editor-toml-export".into(),
-                    label: t!("CE-ui.export").into(),
-                    icon: "fluent/arrow-upload.svg",
-                    toggled: None,
-                    disabled: export.is_err(),
-                    on_click: Rc::new(
-                        cx.listener(|view, _, _, cx| begin(view, TomlOperation::Export, cx)),
-                    ),
-                },
-            ],
+            commands,
             None,
             true,
             cx,
         ));
-    for (id, label, reason) in [
-        (
-            "editor-toml-import-locked",
-            t!("CE-ui.import"),
-            import.err(),
-        ),
-        (
-            "editor-toml-export-locked",
-            t!("CE-ui.export"),
-            export.err(),
-        ),
-    ] {
-        if let Some(reason) = reason {
-            bar = bar.child(info(
-                id,
-                format!("{label}: {}", unavailable(reason)),
-                InfoSeverity::Informational,
-                cx,
-            ));
-        }
-    }
-    if unsaved {
-        bar = bar.child(info(
-            "editor-toml-unsaved",
-            t!("CE-ui.save_or_discard"),
-            InfoSeverity::Informational,
-            cx,
-        ));
-    }
-    if matches!(import, Err(TomlUnavailable::CatalogFailed))
-        || matches!(export, Err(TomlUnavailable::CatalogFailed))
-    {
-        bar = bar.child(action_button(
-            "toml-retry-capabilities",
-            t!("CE-ui.retry"),
-            BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-            cx.listener(|view, _, _, cx| {
-                if view.controller.pro_page_visible(Section::Editor, cx) {
-                    view.controller.refresh_admin_page(Section::Editor, cx);
-                }
-            }),
-        ));
-    }
     if let Some(message) = view.transfer.notice {
         bar = bar.child(info(
             "editor-toml-notice",

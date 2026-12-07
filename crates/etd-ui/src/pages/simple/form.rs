@@ -21,7 +21,6 @@ use crate::{
     i18n::t,
     kit::{
         controls::{settings_expander, settings_expander_item},
-        theme_transition::{Arrival, arrive},
         ui::{password_field, settings_card_switch, text_field},
     },
     shell::MainView,
@@ -52,7 +51,6 @@ pub(crate) struct RoomForm {
     pub(super) stop_plan: Option<etd_app::simple::vm::StopOtherNetworks>,
     baseline: SimpleView,
     pub(crate) creating: bool,
-    pub(crate) tab_changed: Option<std::time::Instant>,
     pub(crate) recent_index: Option<usize>,
     pub(crate) invite: super::super::invite::InviteState,
     /// Distinguish an imported or generated empty password from an untouched
@@ -131,7 +129,6 @@ impl RoomForm {
             stop_plan: None,
             baseline: defaults,
             creating: false,
-            tab_changed: None,
             recent_index: None,
             invite: Default::default(),
             blank_password: BlankPassword::Keep,
@@ -155,7 +152,6 @@ impl RoomForm {
         self.creating = false;
         self.join_fields = None;
         self.recent_index = None;
-        self.tab_changed = None;
         self.password
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
@@ -359,7 +355,6 @@ impl RoomForm {
             self.blank_password = explicit;
         }
         self.creating = creating;
-        self.tab_changed = Some(cx.background_executor().now());
     }
 
     pub(crate) fn regenerate(&mut self, window: &mut Window, cx: &mut App) {
@@ -474,19 +469,6 @@ pub(super) fn fields(
             cx,
         ))
         .into_any_element();
-    let inputs = if form.tab_changed.is_some() {
-        arrive(
-            if form.creating {
-                "simple-create-fields"
-            } else {
-                "simple-join-fields"
-            },
-            Arrival::Content,
-            inputs,
-        )
-    } else {
-        inputs
-    };
     div()
         .flex()
         .flex_col()

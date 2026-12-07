@@ -90,6 +90,7 @@ pub(super) struct DemoState {
     pub(super) nav_state: Entity<crate::kit::navigation_view::NavigationState>,
     crumbs: usize,
     selector: usize,
+    selector_prev: usize,
     tabs: Vec<usize>,
     tab_selected: usize,
     next_tab: usize,
@@ -156,6 +157,7 @@ impl DemoState {
             nav_state: cx.new(|_| crate::kit::navigation_view::NavigationState::default()),
             crumbs: breadcrumb_labels().len(),
             selector: 0,
+            selector_prev: 0,
             tabs: vec![0, 1, 2],
             tab_selected: 0,
             next_tab: 3,
@@ -1044,13 +1046,13 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
                 cx.notify();
             })),
         },
-        BarCommand::Button {
+        BarCommand::Disabled {
             id: "bar-delete".into(),
             label: t!("sample.remove").into(),
             icon: "fluent/delete.svg",
-            toggled: None,
-            disabled: true,
-            on_click: Rc::new(|_, _, _| {}),
+            reason: t!("sample.remove_disabled_reason").into(),
+            flyout_id: "bar-delete-reason",
+            action: None,
         },
     ];
     let bar = command_bar(
@@ -1494,13 +1496,49 @@ pub(super) fn navigation_page(
         }),
     );
 
-    let selector = selector_bar(
+    let selector_labels = selector();
+    let selector_el = selector_bar(
         "selector",
-        &selector(),
+        &selector_labels,
         demo.selector,
-        index_handler(cx, |this, ix| this.demo.selector = ix),
+        index_handler(cx, |this, ix| {
+            this.demo.selector_prev = this.demo.selector;
+            this.demo.selector = ix;
+        }),
         cx,
     );
+    let selector_transition = if demo.selector >= demo.selector_prev {
+        crate::kit::page_transition::PageTransition::SlideFromRight
+    } else {
+        crate::kit::page_transition::PageTransition::SlideFromLeft
+    };
+    let selector_panel = div()
+        .w(px(200.))
+        .child(crate::kit::page_transition::content_page_frame(
+            "selector-panel",
+            demo.selector,
+            selector_transition,
+            false,
+            move |ix, _, cx| {
+                let label = selector_labels.get(ix).copied().unwrap_or_default();
+                card("selector-panel-card", cx)
+                    .px(px(12.))
+                    .py(px(8.))
+                    .text_size(px(14.))
+                    .text_color(cx.theme().foreground)
+                    .child(label)
+                    .into_any_element()
+            },
+        ));
+    let selector_sample = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(16.))
+        .child(selector_el)
+        .child(selector_panel)
+        .into_any_element();
 
     let tabs: Vec<Tab> = demo
         .tabs
@@ -1591,7 +1629,7 @@ pub(super) fn navigation_page(
             [crumbs, div().flex().child(reset_crumbs).into_any_element()],
             cx,
         ),
-        section(t!("sample.selectorbar"), [selector], cx),
+        section(t!("sample.selectorbar"), [selector_sample], cx),
         section(t!("sample.tabview"), [tab_view], cx),
         section(t!("kit.toc"), [toc_sample(view, window, cx)], cx),
     ]

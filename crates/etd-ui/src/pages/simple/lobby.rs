@@ -31,6 +31,7 @@ use crate::{
         connected::{ConnectedConfig, connected, prepare},
         dialogs::{DialogButtons, DialogResult, content_dialog},
         feedback::{Status, status_badge},
+        page_transition::{PageTransition, content_page_frame},
         theme_transition::{Arrival, arrive},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, progress_ring},
     },
@@ -281,34 +282,72 @@ pub(crate) fn render(
                 .filter(|_| view.simple_form.preserving_password(fields.as_ref(), cx))
                 .or_else(|| recent.map(|_| t!("UI2-lobby.recent_password_hint")))
         };
-        content = content.child(entrance(
-            "simple-fields-entrance",
-            1,
-            form::fields(view, vm.action != SimpleAction::Connect, password_hint, cx),
-        ));
-    } else if connected_now {
-        content = content.child(
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .child(status_badge(
-                    "simple-connected",
-                    Status::Success,
-                    t!("UI2-lobby.connected"),
-                    cx,
-                ))
-                .children(
-                    vm.address_mode
-                        .map(|mode| div().text_sm().child(super::address_mode_label(mode))),
-                ),
+        let creating = view.simple_form.creating;
+        let disabled = vm.action != SimpleAction::Connect;
+        let entity = cx.entity();
+        // WinUI Gallery `SelectorBarPage.xaml.cs`: slide the panel below a
+        // SelectorBar using `SlideNavigationTransitionInfo` (`FromRight` when
+        // moving right, `FromLeft` when moving left).
+        let tab_panel = content_page_frame(
+            "simple-room-tab-frame",
+            usize::from(creating),
+            if creating {
+                PageTransition::SlideFromRight
+            } else {
+                PageTransition::SlideFromLeft
+            },
+            false,
+            move |tab, _, cx| {
+                let tab_creating = tab == 1;
+                entity.update(cx, |view, cx| {
+                    let vm = view.controller.model.read(cx).simple_vm();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(super::create::action(view, tab_creating, cx))
+                        .child(form::fields(
+                            view,
+                            disabled,
+                            if tab_creating { None } else { password_hint },
+                            cx,
+                        ))
+                        .child(primary(&vm, view, tab_creating, cx))
+                        .into_any_element()
+                })
+            },
         );
+        content = content.child(entrance("simple-fields-entrance", 1, tab_panel));
+    } else if connected_now {
+        content = content
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(status_badge(
+                        "simple-connected",
+                        Status::Success,
+                        t!("UI2-lobby.connected"),
+                        cx,
+                    ))
+                    .children(
+                        vm.address_mode
+                            .map(|mode| div().text_sm().child(super::address_mode_label(mode))),
+                    ),
+            )
+            .child(entrance(
+                "simple-action-entrance",
+                2,
+                primary(&vm, view, view.simple_form.creating, cx),
+            ));
+    } else {
+        content = content.child(entrance(
+            "simple-action-entrance",
+            2,
+            primary(&vm, view, view.simple_form.creating, cx),
+        ));
     }
-    content = content.child(entrance(
-        "simple-action-entrance",
-        2,
-        primary(&vm, view, cx),
-    ));
     if show_form {
         content = content.child(entrance(
             "simple-identity-entrance",
@@ -376,7 +415,12 @@ fn fresh_confirmation(vm: &SimpleVm) -> bool {
 }
 
 #[inline(never)]
-fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+fn primary(
+    vm: &SimpleVm,
+    view: &MainView,
+    creating: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let model = view.controller.model.read(cx);
     let id = model.simple_instance.clone();
     let host = model.simple_host();
@@ -384,7 +428,7 @@ fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyEle
     let fresh = fresh_confirmation(vm);
     let label = match &action {
         SimpleAction::Connect if fresh => t!("UI2-lobby.confirm_new"),
-        SimpleAction::Connect if view.simple_form.creating => t!("UI2-lobby.create_connect"),
+        SimpleAction::Connect if creating => t!("UI2-lobby.create_connect"),
         SimpleAction::Connect
             if matches!(
                 vm.banner,
