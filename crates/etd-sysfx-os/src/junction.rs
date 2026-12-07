@@ -1,8 +1,9 @@
-//! Unprivileged NTFS directory junctions (Windows only).
+//! Current-user, unprivileged NTFS directory junctions (Windows only).
 //!
-//! Used by `edpp-ctl skill` to link an agent's skill directory to the
-//! packaged skill bundle without requiring administrator rights or Windows
-//! Developer Mode.
+//! Used exclusively by `edpp-ctl skill` in the signed-in user's own profile
+//! directories so agent skills link to the packaged bundle without requiring
+//! administrator rights or Windows Developer Mode. Never called by privileged
+//! host code on user-controlled paths.
 
 use std::{
     io,
@@ -45,9 +46,12 @@ pub fn read_target(path: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
-/// Atomically verify that `link` is an NTFS directory junction and remove the
-/// junction itself without modifying its target directory.
+/// Verify on the open reparse-point handle that `link` is an NTFS directory
+/// junction (`IO_REPARSE_TAG_MOUNT_POINT`) and remove the junction itself
+/// without following or modifying its target directory.
 ///
+/// Ancestor path components still resolve via ordinary user-space path lookup;
+/// this helper is intended only for unprivileged current-user directories.
 /// Fails with `ErrorKind::InvalidInput` if `link` is not an NTFS directory
 /// junction. On non-Windows platforms returns `ErrorKind::Unsupported`.
 pub fn remove(link: &Path) -> io::Result<()> {

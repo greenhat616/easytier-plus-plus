@@ -1,8 +1,12 @@
-//! Windows NTFS directory junction (`IO_REPARSE_TAG_MOUNT_POINT`) helpers.
+//! Windows NTFS directory junction (`IO_REPARSE_TAG_MOUNT_POINT`) helpers
+//! for unprivileged current-user CLI operations.
 //!
-//! All reparse-point reads and removals operate on a handle opened with
-//! `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`, so an
-//! ordinary directory or another reparse point is never followed or deleted.
+//! Reparse-point reads, writes, and removals operate on a handle opened with
+//! `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`, verifying
+//! attributes/tags on that open handle before modifying or deleting it and
+//! never following the junction target. Parent directory lookup remains normal
+//! user-space path resolution, so this module must not be used by privileged
+//! host code on untrusted directories.
 
 use std::{
     ffi::OsString,
@@ -18,10 +22,12 @@ use ::windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_NOT_A_REPARSE_POINT, HANDLE},
         Storage::FileSystem::{
-            CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            FILE_WRITE_ATTRIBUTES, FileDispositionInfo, OPEN_EXISTING, SetFileInformationByHandle,
+            BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE,
+            FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+            FileDispositionInfo, GetFileInformationByHandle, OPEN_EXISTING,
+            SetFileInformationByHandle,
         },
         System::{
             IO::DeviceIoControl,
@@ -67,9 +73,12 @@ fn wide_nul(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-fn open_reparse_dir(path: &Path, desired_access: u32) -> io::Result<OwnedHandle> {
+fn open_reparse_dir(
+    path: &Path,
+    desired_access: u32,
+    share: FILE_SHARE_MODE,
+) -> io::Result<OwnedHandle> {
     let wide = wide_nul(path)?;
-    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
     // SAFETY: `wide` is NUL-terminated and remains alive across `CreateFileW`.
     let handle = unsafe {
@@ -85,6 +94,30 @@ fn open_reparse_dir(path: &Path, desired_access: u32) -> io::Result<OwnedHandle>
     }
     .map_err(win_to_io)?;
     Ok(OwnedHandle(handle))
+}
+
+fn mark_handle_for_deletion(handle: HANDLE) -> io::Result<()> {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: `handle` is open with `DELETE` access, and `disposition` is a
+    // valid `FILE_DISPOSITION_INFO` struct for the duration of the call.
+    unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfo,
+            (&raw const disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(win_to_io)
+}
+
+fn handle_is_plain_directory(handle: HANDLE) -> io::Result<bool> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `handle` is an open handle with `FILE_READ_ATTRIBUTES`, and
+    // `info` is a valid mutable `BY_HANDLE_FILE_INFORMATION`.
+    unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(win_to_io)?;
+    let attrs = info.dwFileAttributes;
+    Ok((attrs & FILE_ATTRIBUTE_DIRECTORY.0) != 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0)
 }
 
 fn win_to_io(error: ::windows::core::Error) -> io::Error {
@@ -323,29 +356,40 @@ fn read_reparse_handle(handle: HANDLE) -> io::Result<Option<PathBuf>> {
 pub(crate) fn create(link: &Path, target: &Path) -> io::Result<()> {
     let buf = build_mount_point_buffer(target)?;
     fs::create_dir(link)?;
-    let set_result = (|| -> io::Result<()> {
-        let handle = open_reparse_dir(link, FILE_WRITE_ATTRIBUTES.0)?;
-        let mut returned = 0u32;
-        // SAFETY: `handle.0` is an open empty directory handle, `buf` is a
-        // valid `REPARSE_DATA_BUFFER` of `buf.len()` bytes, and `returned` is
-        // a valid stack `u32`.
-        unsafe {
-            DeviceIoControl(
-                handle.0,
-                FSCTL_SET_REPARSE_POINT,
-                Some(buf.as_ptr().cast()),
-                buf.len() as u32,
-                None,
-                0,
-                Some(&mut returned),
-                None,
-            )
-        }
-        .map_err(win_to_io)?;
-        Ok(())
-    })();
-    if let Err(error) = set_result {
-        let _ = fs::remove_dir(link);
+    // Open exclusively with no write/delete sharing. If opening fails before we
+    // hold a verified handle, refuse without deleting anything by pathname.
+    let handle = open_reparse_dir(
+        link,
+        FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0 | DELETE.0,
+        FILE_SHARE_NONE,
+    )?;
+    if !handle_is_plain_directory(handle.0)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "path identity changed before setting junction reparse point",
+        ));
+    }
+    let mut returned = 0u32;
+    // SAFETY: `handle.0` is an exclusively opened plain directory handle,
+    // `buf` is a valid `REPARSE_DATA_BUFFER` of `buf.len()` bytes, and
+    // `returned` is a valid stack `u32`.
+    let set = unsafe {
+        DeviceIoControl(
+            handle.0,
+            FSCTL_SET_REPARSE_POINT,
+            Some(buf.as_ptr().cast()),
+            buf.len() as u32,
+            None,
+            0,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .map_err(win_to_io);
+    if let Err(error) = set {
+        // Delete only this exact verified handle (fails safely if non-empty),
+        // never deleting by pathname.
+        let _ = mark_handle_for_deletion(handle.0);
         return Err(error);
     }
     Ok(())
@@ -359,7 +403,11 @@ pub(crate) fn read_target(path: &Path) -> io::Result<Option<PathBuf>> {
     if !is_reparse_dir {
         return Ok(None);
     }
-    let handle = open_reparse_dir(path, FILE_READ_ATTRIBUTES.0)?;
+    let handle = open_reparse_dir(
+        path,
+        FILE_READ_ATTRIBUTES.0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )?;
     read_reparse_handle(handle.0)
 }
 
@@ -367,6 +415,7 @@ pub(crate) fn remove(link: &Path) -> io::Result<()> {
     let handle = open_reparse_dir(
         link,
         FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0 | DELETE.0,
+        FILE_SHARE_NONE,
     )?;
     // Verify on this exact handle that the path is an NTFS directory junction
     // before stripping its reparse tag and marking it for deletion.
@@ -395,19 +444,7 @@ pub(crate) fn remove(link: &Path) -> io::Result<()> {
         )
     }
     .map_err(win_to_io)?;
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-    // SAFETY: `handle.0` is open with `DELETE` access, and `disposition` is a
-    // valid `FILE_DISPOSITION_INFO` struct for the duration of the call.
-    unsafe {
-        SetFileInformationByHandle(
-            handle.0,
-            FileDispositionInfo,
-            (&raw const disposition).cast(),
-            size_of::<FILE_DISPOSITION_INFO>() as u32,
-        )
-    }
-    .map_err(win_to_io)?;
-    Ok(())
+    mark_handle_for_deletion(handle.0)
 }
 
 #[cfg(test)]
