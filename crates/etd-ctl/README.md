@@ -185,7 +185,8 @@ to intentionally clear a row. All fields in a grouped row are replaced together.
   `disable_upnp`, `disable_relay_data`, `prefer_peer_relay`, `disable_relay_kcp`,
   `disable_relay_quic`, `enable_relay_foreign_network_kcp`,
   `enable_relay_foreign_network_quic`, `disable_kcp_input`, `disable_quic_input`,
-  `enable_udp_fec`, `enable_udp_fec_kcp`, `enable_udp_fec_quic`.
+  `enable_udp_fec`, `enable_udp_fec_kcp`, `enable_udp_fec_quic`,
+  `enable_udp_broadcast_relay`.
 - Optional rate limits in `flags`: `foreign_relay_bps_limit` and
   `instance_recv_bps_limit`, in bytes per second. Supply a decimal string for
   values above 2^53−1; zero is a real limit and `null` means unlimited.

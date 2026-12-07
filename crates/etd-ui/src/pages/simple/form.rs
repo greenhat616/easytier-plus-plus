@@ -2,17 +2,26 @@
 //! password goes to the command, never into a model, spec or preference.
 #[path = "form/address.rs"]
 pub(crate) mod address;
+#[path = "form/options.rs"]
+mod options;
 
 use std::rc::Rc;
 
 use etd_app::{
     Secret,
-    simple::{ShareError, SimpleView, address::RoomAddress, room::RoomDraft},
+    simple::{
+        ShareError, SimpleView,
+        address::RoomAddress,
+        options::{
+            DEFAULT_FIXED_PORT, DataCompression, DirectProtocol, SimplePort, TcpAcceleration,
+        },
+        room::RoomDraft,
+    },
 };
 use etd_contract::InstanceId;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Window,
+    Styled as _, Window,
     component::input::{InputEvent, InputState},
     div,
 };
@@ -20,11 +29,17 @@ use gpui_kit::{
 use crate::{
     i18n::t,
     kit::{
-        controls::{settings_expander, settings_expander_item},
-        ui::{password_field, settings_card_switch, text_field},
+        controls::settings_expander,
+        ui::{password_field, text_field},
     },
     shell::MainView,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenCombo {
+    DirectProtocol,
+    Compression,
+}
 
 /// Non-secret fields come from the selected instance or the new-room preset.
 /// Keep the last projection so an unrelated snapshot cannot erase active edits.
@@ -38,9 +53,17 @@ pub(crate) struct RoomForm {
     pub(crate) servers: Vec<String>,
     pub(in crate::pages::simple) server_dialog: Option<super::super::server_list::ServerDialog>,
     pub(in crate::pages::simple) server_menu: Option<usize>,
-    latency_first: bool,
+    port_mode: SimplePort,
+    fixed_port: Entity<InputState>,
     disable_p2p: bool,
+    direct_protocol: DirectProtocol,
+    latency_first: bool,
+    tcp_acceleration: TcpAcceleration,
+    compression: DataCompression,
     private_mode: bool,
+    enable_udp_broadcast_relay: bool,
+    supports_broadcast_relay: bool,
+    open_combo: Option<OpenCombo>,
     expanded: bool,
     editing_identity: bool,
     pub(in crate::pages::simple) public_nodes_open: bool,
@@ -108,6 +131,13 @@ impl RoomForm {
             }
         })
         .detach();
+        let fixed_port = field(&DEFAULT_FIXED_PORT.to_string(), false, window, cx);
+        cx.subscribe(&fixed_port, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             room: field("", false, window, cx),
             password,
@@ -116,9 +146,17 @@ impl RoomForm {
             servers: defaults.servers.clone(),
             server_dialog: None,
             server_menu: None,
-            latency_first: false,
-            disable_p2p: false,
-            private_mode: false,
+            port_mode: defaults.local_port,
+            fixed_port,
+            disable_p2p: defaults.disable_p2p,
+            direct_protocol: defaults.direct_protocol,
+            latency_first: defaults.latency_first,
+            tcp_acceleration: defaults.tcp_acceleration,
+            compression: defaults.compression,
+            private_mode: defaults.private_mode,
+            enable_udp_broadcast_relay: defaults.enable_udp_broadcast_relay,
+            supports_broadcast_relay: true,
+            open_combo: None,
             expanded: false,
             editing_identity: false,
             public_nodes_open: false,
@@ -161,9 +199,19 @@ impl RoomForm {
         id: Option<InstanceId>,
         snapshot: Option<&SimpleView>,
         identity_refused: bool,
+        supports_broadcast_relay: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.supports_broadcast_relay != supports_broadcast_relay {
+            if snapshot.is_none()
+                && self.enable_udp_broadcast_relay == self.baseline.enable_udp_broadcast_relay
+            {
+                self.enable_udp_broadcast_relay = supports_broadcast_relay;
+                self.baseline.enable_udp_broadcast_relay = supports_broadcast_relay;
+            }
+            self.supports_broadcast_relay = supports_broadcast_relay;
+        }
         let switched = self.selected != id;
         let leaving_room = self.selected.is_some() && switched;
         if switched {
@@ -172,6 +220,7 @@ impl RoomForm {
             self.stop_plan = None;
             self.dismissed_notice = None;
             self.expanded = false;
+            self.close_all_combos();
             self.editing_identity = false;
             self.selected = id.clone();
         }
@@ -181,7 +230,11 @@ impl RoomForm {
         }
         // A new id is selected as soon as Connect is pressed, before Apply
         // has produced a snapshot. Keep the join fields in the meantime.
-        let fallback = (snapshot.is_none() && leaving_room).then(fresh_room);
+        let fallback = (snapshot.is_none() && leaving_room).then(|| {
+            let mut room = fresh_room();
+            room.enable_udp_broadcast_relay = supports_broadcast_relay;
+            room
+        });
         // The live snapshot can arrive before an offline join is refused.
         // Restore the attempted fields for the separate confirmation click.
         let refused_join = if identity_refused {
@@ -229,19 +282,135 @@ impl RoomForm {
             self.server_dialog = None;
             self.server_menu = None;
         }
-        if switched || self.latency_first == self.baseline.latency_first {
-            self.latency_first = next.latency_first;
+        if switched || self.port_matches(&self.baseline.local_port, cx) {
+            self.load_port(next.local_port, window, cx);
         }
         if switched || self.disable_p2p == self.baseline.disable_p2p {
             self.disable_p2p = next.disable_p2p;
         }
+        if switched || self.direct_protocol == self.baseline.direct_protocol {
+            self.direct_protocol = next.direct_protocol;
+        }
+        if switched || self.latency_first == self.baseline.latency_first {
+            self.latency_first = next.latency_first;
+        }
+        if switched || self.tcp_acceleration == self.baseline.tcp_acceleration {
+            self.tcp_acceleration = next.tcp_acceleration;
+        }
+        if switched || self.compression == self.baseline.compression {
+            self.compression = next.compression;
+        }
         if switched || self.private_mode == self.baseline.private_mode {
             self.private_mode = next.private_mode;
+        }
+        if switched || self.enable_udp_broadcast_relay == self.baseline.enable_udp_broadcast_relay {
+            self.enable_udp_broadcast_relay = next.enable_udp_broadcast_relay;
         }
         if switched || self.address.matches(&self.baseline.address, cx) {
             self.address.load(&next.address, window, cx);
         }
         self.baseline = next.clone();
+    }
+
+    pub(super) fn toggle_combo(&mut self, combo: OpenCombo) {
+        self.address.close_menu();
+        self.open_combo = if self.open_combo == Some(combo) {
+            None
+        } else {
+            Some(combo)
+        };
+    }
+
+    pub(super) fn close_other_combos(&mut self, keep: Option<OpenCombo>) {
+        if self.open_combo != keep {
+            self.open_combo = None;
+        }
+    }
+
+    pub(super) fn close_all_combos(&mut self) {
+        self.open_combo = None;
+        self.address.close_menu();
+    }
+
+    pub(super) fn select_port_mode(&mut self, index: usize, window: &mut Window, cx: &mut App) {
+        if self.port_mode.is_pro() {
+            return;
+        }
+        match index {
+            0 => self.port_mode = SimplePort::Auto,
+            1 => {
+                let port = SimplePort::parse_fixed_port(&self.fixed_port.read(cx).value())
+                    .unwrap_or(DEFAULT_FIXED_PORT);
+                if self.fixed_port.read(cx).value().trim().is_empty() {
+                    self.fixed_port.update(cx, |input, cx| {
+                        input.set_value(port.to_string(), window, cx);
+                    });
+                }
+                self.port_mode = SimplePort::Fixed(port);
+            }
+            _ => self.port_mode = SimplePort::None,
+        }
+    }
+
+    fn load_port(&mut self, port: SimplePort, window: &mut Window, cx: &mut App) {
+        self.port_mode = port;
+        if let SimplePort::Fixed(number) = port {
+            self.fixed_port.update(cx, |input, cx| {
+                input.set_value(number.to_string(), window, cx);
+            });
+        }
+    }
+
+    fn port_matches(&self, baseline: &SimplePort, cx: &App) -> bool {
+        match (self.port_mode, *baseline) {
+            (SimplePort::Fixed(_), SimplePort::Fixed(port)) => {
+                self.fixed_port.read(cx).value().trim() == port.to_string()
+            }
+            (a, b) => a == b,
+        }
+    }
+
+    pub(super) fn current_port_for_summary(&self, cx: &App) -> SimplePort {
+        match self.port_mode {
+            SimplePort::Fixed(fallback) => {
+                let port = SimplePort::parse_fixed_port(&self.fixed_port.read(cx).value())
+                    .unwrap_or(fallback);
+                SimplePort::Fixed(port)
+            }
+            other => other,
+        }
+    }
+
+    fn current_port(&self, cx: &App) -> Option<SimplePort> {
+        match self.port_mode {
+            SimplePort::Fixed(_) => SimplePort::parse_fixed_port(&self.fixed_port.read(cx).value())
+                .map(SimplePort::Fixed),
+            other => Some(other),
+        }
+    }
+
+    pub(super) fn reset_options_to_defaults(&mut self, window: &mut Window, cx: &mut App) {
+        self.close_all_combos();
+        if !self.port_mode.is_pro() {
+            self.port_mode = SimplePort::Auto;
+            self.fixed_port.update(cx, |input, cx| {
+                input.set_value(DEFAULT_FIXED_PORT.to_string(), window, cx);
+            });
+        }
+        self.disable_p2p = false;
+        if !self.direct_protocol.is_pro() {
+            self.direct_protocol = DirectProtocol::Tcp;
+        }
+        self.latency_first = false;
+        if !self.tcp_acceleration.is_pro() {
+            self.tcp_acceleration = TcpAcceleration::Kcp;
+        }
+        if !self.compression.is_pro() {
+            self.compression = DataCompression::None;
+        }
+        self.address.reset_to_default(window, cx);
+        self.private_mode = false;
+        self.enable_udp_broadcast_relay = self.supports_broadcast_relay;
     }
 
     fn current_view(&mut self, cx: &App) -> Option<SimpleView> {
@@ -256,6 +425,10 @@ impl RoomForm {
                 value.trim().to_owned()
             }
         };
+        let Some(local_port) = self.current_port(cx) else {
+            self.expanded = true;
+            return None;
+        };
         let address = match self.address.value(&self.baseline.address, cx) {
             Ok(address) => address,
             Err(_) => {
@@ -267,10 +440,15 @@ impl RoomForm {
             room_name: visible_name(&room_name, &self.baseline.room_name),
             hostname: visible_name(&hostname, &self.baseline.hostname),
             servers: self.servers.clone(),
-            latency_first: self.latency_first,
+            local_port,
             disable_p2p: self.disable_p2p,
-            private_mode: self.private_mode,
+            direct_protocol: self.direct_protocol,
+            latency_first: self.latency_first,
+            tcp_acceleration: self.tcp_acceleration,
+            compression: self.compression,
             address,
+            private_mode: self.private_mode,
+            enable_udp_broadcast_relay: self.enable_udp_broadcast_relay,
         };
         Some(fields)
     }
@@ -321,9 +499,15 @@ impl RoomForm {
         self.servers = fields.servers.clone();
         self.server_dialog = None;
         self.server_menu = None;
-        self.latency_first = fields.latency_first;
+        self.load_port(fields.local_port, window, cx);
         self.disable_p2p = fields.disable_p2p;
+        self.direct_protocol = fields.direct_protocol;
+        self.latency_first = fields.latency_first;
+        self.tcp_acceleration = fields.tcp_acceleration;
+        self.compression = fields.compression;
         self.private_mode = fields.private_mode;
+        self.enable_udp_broadcast_relay = fields.enable_udp_broadcast_relay;
+        self.close_all_combos();
         self.address.load(&fields.address, window, cx);
         self.baseline = fields.clone();
         self.error = None;
@@ -383,9 +567,14 @@ impl RoomForm {
         // server text must not prevent importing a usable invitation.
         let current = SimpleView {
             hostname: self.hostname.read(cx).value().to_string(),
-            latency_first: self.latency_first,
+            local_port: self.current_port_for_summary(cx),
             disable_p2p: self.disable_p2p,
+            direct_protocol: self.direct_protocol,
+            latency_first: self.latency_first,
+            tcp_acceleration: self.tcp_acceleration,
+            compression: self.compression,
             private_mode: self.private_mode,
+            enable_udp_broadcast_relay: self.enable_udp_broadcast_relay,
             ..self.baseline.clone()
         };
         match RoomDraft::import(text.trim(), &current) {
@@ -474,7 +663,7 @@ pub(super) fn fields(
         .flex_col()
         .gap_3()
         .child(inputs)
-        .child(options(form, disabled, cx))
+        .child(options::render(form, disabled, cx))
         .into_any_element()
 }
 
@@ -531,87 +720,6 @@ pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainVie
                 .children(fields)
                 .into_any_element(),
         ],
-        cx,
-    )
-}
-
-/// A switch as a SettingsExpander item: its name at the start, the switch
-/// at the end.
-fn option(
-    disabled: bool,
-    id: &'static str,
-    row: &'static str,
-    label: SharedString,
-    checked: bool,
-    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    settings_expander_item(
-        row,
-        label.clone(),
-        None,
-        Some(settings_card_switch(
-            id, label, checked, disabled, on_change,
-        )),
-        cx,
-    )
-}
-
-#[inline(never)]
-fn options(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyElement {
-    let options = [
-        option(
-            disabled,
-            "simple-latency-first",
-            "simple-latency-first-row",
-            t!("UI2-lobby.latency_first").into(),
-            form.latency_first,
-            cx.listener(|view, value, _, cx| {
-                view.simple_form.latency_first = *value;
-                cx.notify();
-            }),
-            cx,
-        ),
-        option(
-            disabled,
-            "simple-disable-p2p",
-            "simple-disable-p2p-row",
-            t!("UI2-lobby.relay_only").into(),
-            form.disable_p2p,
-            cx.listener(|view, value, _, cx| {
-                view.simple_form.disable_p2p = *value;
-                cx.notify();
-            }),
-            cx,
-        ),
-        option(
-            disabled,
-            "simple-private-mode",
-            "simple-private-mode-row",
-            t!("UI3-editor.private_mode").into(),
-            form.private_mode,
-            cx.listener(|view, value, _, cx| {
-                view.simple_form.private_mode = *value;
-                cx.notify();
-            }),
-            cx,
-        ),
-    ];
-    settings_expander(
-        "simple-more",
-        None,
-        t!("UI2-lobby.more"),
-        Some(address::mode_label(&form.address)),
-        address::summary(form, cx),
-        form.expanded,
-        Rc::new(cx.listener(|view, _, _, cx| {
-            view.simple_form.expanded = !view.simple_form.expanded;
-            cx.notify();
-        })),
-        options
-            .into_iter()
-            .chain([address::render(form, disabled, cx)])
-            .collect(),
         cx,
     )
 }

@@ -78,6 +78,7 @@ pub(crate) fn render(
         instance,
         fields.as_ref(),
         fresh_confirmation(&vm),
+        vm.supports_udp_broadcast_relay,
         window,
         cx,
     );

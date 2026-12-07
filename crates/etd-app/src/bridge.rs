@@ -151,14 +151,28 @@ impl SecretFreeSpec {
         true
     }
 
-    /// Used by simple-mode construction after preserving the full
-    /// configuration from the snapshot. The professional editor declares
-    /// the capabilities it actually understands explicitly.
+    /// Used by tests that construct a simple-mode snapshot directly.
+    #[cfg(test)]
     pub(crate) fn from_preserved_spec(spec: NetworkSpec) -> Self {
-        let understood = etd_contract::configured_capabilities(&spec)
+        Self::from_simple_edit(None, spec)
+    }
+
+    /// Simple-mode create or edit: declares every configuration capability
+    /// active in the incoming spec and (on edit) in the stored spec so that
+    /// clearing a simple-visible 1.1+ field (such as `default_protocol` or
+    /// `enable_udp_broadcast_relay`) is accepted by the host.
+    pub(crate) fn from_simple_edit(existing: Option<&NetworkSpec>, spec: NetworkSpec) -> Self {
+        let mut understood: Vec<String> = etd_contract::configured_capabilities(&spec)
             .into_iter()
             .map(str::to_owned)
             .collect();
+        if let Some(existing) = existing {
+            for cap in etd_contract::configured_capabilities(existing) {
+                if !understood.iter().any(|item| item == cap) {
+                    understood.push(cap.to_owned());
+                }
+            }
+        }
         let mut result = Self::new(spec);
         result.1 = understood;
         result
@@ -278,6 +292,10 @@ pub enum UserCommand {
         view: SimpleView,
         password: Option<Secret>,
     },
+    /// Switch a fixed-port room that gave up on a bind conflict to automatic
+    /// port assignment (`:0`), preserving every other setting and secret, and
+    /// reconnect immediately.
+    SwitchSimpleToAutoPort(InstanceId),
     /// App-start reconnect of a verified, existing stopped room. Unlike
     /// ConnectSimple, this never builds an Apply or creates a room.
     StartRememberedRoom {
@@ -990,6 +1008,9 @@ impl Actor {
                     password,
                 });
             }
+            UserCommand::SwitchSimpleToAutoPort(instance) => {
+                self.switch_simple_to_auto_port(instance);
+            }
             UserCommand::StartRememberedRoom { host, instance } => {
                 if crate::ui_prefs::check_startup_room(&self.store, &instance, host).is_ok() {
                     self.enqueue(Intent::StartRememberedRoom(instance, host));
@@ -1283,30 +1304,67 @@ impl Actor {
             self.record_simple_failure(join.instance, SimpleJoinFailure::RoomIdentityChanged);
             return;
         }
+        let mut view = join.view;
+        if creating
+            && !self
+                .store
+                .has_capability(etd_contract::capability::CONFIG_UDP_BROADCAST_RELAY)
+        {
+            view.enable_udp_broadcast_relay = false;
+        }
         let draft = Box::new(match existing {
-            Some(spec) => {
-                join.view
-                    .apply_draft(join.instance, spec, join.password, Desired::Running)
-            }
-            None => {
-                let (spec, secret) = join.view.create_spec(join.password);
-                ApplyDraft {
-                    instance_id: join.instance,
-                    spec: SecretFreeSpec::new(spec),
-                    secret,
-                    extended_secrets: ExtendedSecretInputs::default(),
-                    desired: Desired::Running,
-                }
-            }
+            Some(spec) => view.apply_draft(join.instance, spec, join.password, Desired::Running),
+            None => view.create_draft(join.instance, join.password, Desired::Running),
         });
         let instance = draft.instance_id.clone();
         let request = self.enqueue(Intent::SimpleApply {
             draft,
             creating,
             explicitly_passwordless,
+            switch_auto_port: false,
         });
         self.store.simple_create = creating.then_some((instance, request));
         self.dirty = true;
+    }
+
+    fn switch_simple_to_auto_port(&mut self, instance: InstanceId) {
+        if self.store.link != HostLink::Connected
+            || self.store.sync != SyncState::Synced
+            || self.store.phase != HostPhase::Serving
+            || self.store.unverified_host.is_some()
+            || !can_control(&self.store)
+            || !self
+                .store
+                .negotiated
+                .as_ref()
+                .is_some_and(|n| privileged_host(n.host_mode))
+        {
+            return;
+        }
+        let Some(entry) = self.store.instance(&instance) else {
+            return;
+        };
+        if entry.condition() != crate::InstanceCondition::GaveUp {
+            return;
+        }
+        let Some(existing) = entry.desired.as_ref().and_then(|d| d.spec.as_ref()) else {
+            return;
+        };
+        if !matches!(
+            crate::simple::options::SimplePort::from_spec(existing),
+            crate::simple::options::SimplePort::Fixed(_)
+        ) {
+            return;
+        }
+        let mut view = SimpleView::from_spec(existing);
+        view.local_port = crate::simple::options::SimplePort::Auto;
+        let draft = Box::new(view.apply_draft(instance, existing, None, Desired::Running));
+        self.enqueue(Intent::SimpleApply {
+            draft,
+            creating: false,
+            explicitly_passwordless: false,
+            switch_auto_port: true,
+        });
     }
 
     /// The queue may have waited behind another mutation. Confirm that the
@@ -1317,6 +1375,7 @@ impl Actor {
         draft: &mut ApplyDraft,
         creating: bool,
         explicitly_passwordless: bool,
+        switch_auto_port: bool,
     ) -> Result<(), SimpleJoinFailure> {
         use SimpleJoinFailure::{HostOrRoleMismatch, RoomAlreadyActive, RoomIdentityChanged};
         if !can_control(&self.store)
@@ -1339,6 +1398,26 @@ impl Actor {
             };
         }
         let entry = entry.ok_or(RoomIdentityChanged)?;
+        if switch_auto_port {
+            if entry.condition() != crate::InstanceCondition::GaveUp {
+                return Err(RoomAlreadyActive);
+            }
+            let existing = entry
+                .desired
+                .as_ref()
+                .and_then(|d| d.spec.as_ref())
+                .ok_or(RoomIdentityChanged)?;
+            if !matches!(
+                crate::simple::options::SimplePort::from_spec(existing),
+                crate::simple::options::SimplePort::Fixed(_)
+            ) {
+                return Err(RoomIdentityChanged);
+            }
+            let mut view = SimpleView::from_spec(existing);
+            view.local_port = crate::simple::options::SimplePort::Auto;
+            *draft = view.apply_draft(draft.instance_id.clone(), existing, None, Desired::Running);
+            return Ok(());
+        }
         if entry.condition() != crate::InstanceCondition::Stopped
             || entry.desired_state() == Desired::Running
         {
@@ -1758,10 +1837,14 @@ impl Actor {
                     mut draft,
                     creating,
                     explicitly_passwordless,
+                    switch_auto_port,
                 }) => {
-                    if let Err(reason) =
-                        self.revalidate_simple_apply(&mut draft, creating, explicitly_passwordless)
-                    {
+                    if let Err(reason) = self.revalidate_simple_apply(
+                        &mut draft,
+                        creating,
+                        explicitly_passwordless,
+                        switch_auto_port,
+                    ) {
                         self.store.operations.retain(|op| op.request_id != job.id);
                         if self
                             .store

@@ -130,6 +130,7 @@ field or nonempty configuration marker on Apply with `FEATURE_REJECTED`.
 | `config.disable_kcp_input` | `flags.disable_kcp_input` |
 | `config.disable_quic_input` | `flags.disable_quic_input` |
 | `config.udp_fec` | `flags.enable_udp_fec`, `enable_udp_fec_kcp`, `enable_udp_fec_quic` |
+| `config.udp_broadcast_relay` | `flags.enable_udp_broadcast_relay` |
 | `config.proxy_network_mapping` | `proxy_networks` |
 | `config.manual_routes` | `manual_routes` |
 | `config.port_whitelist` | `tcp_whitelist`, `udp_whitelist` |

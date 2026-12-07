@@ -102,6 +102,7 @@ fn spec() -> NetworkSpec {
             enable_udp_fec: true,
             enable_udp_fec_kcp: true,
             enable_udp_fec_quic: true,
+            enable_udp_broadcast_relay: true,
             ..Default::default()
         }),
         secure_mode: Some(SecureMode {

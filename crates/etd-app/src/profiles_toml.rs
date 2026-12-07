@@ -433,6 +433,8 @@ struct StoredFlags {
     enable_udp_fec_kcp: bool,
     #[serde(skip_serializing_if = "is_false")]
     enable_udp_fec_quic: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    enable_udp_broadcast_relay: bool,
 }
 
 // The conversions below name every contract field, without `..`, so that a
@@ -680,6 +682,7 @@ macro_rules! convert_flags {
                     enable_udp_fec,
                     enable_udp_fec_kcp,
                     enable_udp_fec_quic,
+                    enable_udp_broadcast_relay,
                 } = flags;
                 Self {
                     latency_first,
@@ -717,6 +720,7 @@ macro_rules! convert_flags {
                     enable_udp_fec,
                     enable_udp_fec_kcp,
                     enable_udp_fec_quic,
+                    enable_udp_broadcast_relay,
                 }
             }
         }

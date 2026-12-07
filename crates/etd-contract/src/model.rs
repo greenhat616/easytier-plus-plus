@@ -178,6 +178,10 @@ pub fn configured_capabilities(spec: &crate::NetworkSpec) -> Vec<&'static str> {
             flags.enable_udp_fec || flags.enable_udp_fec_kcp || flags.enable_udp_fec_quic,
         ),
         (
+            capability::CONFIG_UDP_BROADCAST_RELAY,
+            flags.enable_udp_broadcast_relay,
+        ),
+        (
             capability::CONFIG_PROXY_NETWORK_MAPPING,
             spec.proxy_networks.is_some(),
         ),

@@ -224,7 +224,11 @@ pub const FIELDS: &[FieldRow] = &[
     row!(Routes, "enable_exit_node", Base),
     row!(Services, "socks5_port", Base),
     row!(Services, "port_forwards", Base),
-    row!(Services, "udp_broadcast_relay", Locked),
+    row!(
+        Services,
+        "udp_broadcast_relay",
+        Core(CONFIG_UDP_BROADCAST_RELAY)
+    ),
     row!(MagicDns, "magic_dns", Base),
     row!(MagicDns, "magic_dns_domain", Core(CONFIG_DNS)),
     row!(MagicDns, "magic_dns_records", Core(CONFIG_DNS)),

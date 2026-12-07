@@ -114,6 +114,8 @@ pub(super) struct ExtraFlags {
     enable_udp_fec_kcp: bool,
     #[serde(skip_serializing_if = "is_false")]
     enable_udp_fec_quic: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    enable_udp_broadcast_relay: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     relay_network_whitelist: Option<String>,
 }
@@ -606,6 +608,7 @@ impl ExtraFlags {
             enable_udp_fec: flags.enable_udp_fec,
             enable_udp_fec_kcp: flags.enable_udp_fec_kcp,
             enable_udp_fec_quic: flags.enable_udp_fec_quic,
+            enable_udp_broadcast_relay: flags.enable_udp_broadcast_relay,
             relay_network_whitelist,
         })
     }
