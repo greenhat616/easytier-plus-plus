@@ -739,17 +739,17 @@ fn pro_only_values_render_as_unchanged_and_survive_reset_and_connect(cx: &mut Te
         w.click("simple-more-header", cx);
         assert_eq!(
             w.find("simple-port-pro").value(),
-            Some("Pro setting (unchanged)")
+            Some("Pro setting (kept)")
         );
         assert_eq!(
             w.find("simple-direct-protocol").value(),
-            Some("Pro setting (unchanged)")
+            Some("Pro setting (kept)")
         );
         scroll_into_view(w, "simple-scroll-3", "simple-tcp-accel-pro", cx);
         assert!(w.find("simple-tcp-accel-pro").visible());
         assert_eq!(
             w.find("simple-compression").value(),
-            Some("Pro setting (unchanged)")
+            Some("Pro setting (kept)")
         );
         // Resetting defaults only resets editable flags (broadcast relay -> true)
         // and leaves all 4 Pro-classified options untouched.
