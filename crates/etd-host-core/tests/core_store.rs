@@ -147,9 +147,21 @@ async fn service_only_rows_filtered_on_list_and_portable_verification() {
             store.list().await.unwrap().remove(0),
             store.verified(None).await.unwrap().1,
         ] {
-            assert!(entry.operation_capabilities.iter().all(|row| {
-                row != capability::PORTAL_CLAIM_CLIENT && row != capability::PORTAL_REGENERATE_KEY
-            }));
+            let toml_rows: &[&str] = if mode == HostMode::Unspecified {
+                &[]
+            } else {
+                &[
+                    capability::TOML_IMPORT,
+                    capability::TOML_COMMIT,
+                    capability::TOML_EXPORT,
+                ]
+            };
+            assert_eq!(entry.operation_capabilities.len(), toml_rows.len());
+            assert!(
+                toml_rows
+                    .iter()
+                    .all(|row| entry.operation_capabilities.iter().any(|cap| cap == *row))
+            );
         }
     }
 }

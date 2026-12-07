@@ -73,6 +73,42 @@ impl CoreStore for Profile {
         unreachable!()
     }
 }
+
+struct Catalog(CoreEntry);
+
+#[async_trait::async_trait]
+impl CoreStore for Catalog {
+    async fn list(&self) -> Result<Vec<CoreEntry>, StoreError> {
+        Ok(vec![self.0.clone()])
+    }
+    async fn resolve(
+        &self,
+        _: &CoreSelector,
+    ) -> Result<crate::core_store::VerifiedCore, StoreError> {
+        unreachable!()
+    }
+    async fn default_version(&self) -> Result<Option<String>, StoreError> {
+        Ok(Some(self.0.version.clone()))
+    }
+    async fn remove(&self, _: &str) -> Result<(), StoreError> {
+        unreachable!()
+    }
+}
+
+#[async_trait::async_trait]
+impl PortableProfiles for Catalog {
+    async fn verified(
+        &self,
+        _: Option<String>,
+    ) -> Result<(crate::core_store::VerifiedCore, CoreEntry), StoreError> {
+        if self.0.support() != CoreSupport::Profiled {
+            return Err(StoreError::NoProfile {
+                version: self.0.version.clone(),
+            });
+        }
+        Ok((fixture_profile(false).0, self.0.clone()))
+    }
+}
 struct Codec;
 impl PortableToml for Codec {
     fn parse(&self, source: &str) -> Result<TomlPatch, PortableProblem> {
@@ -125,6 +161,110 @@ fn request<T>(b: T, r: Role) -> Request<T> {
 fn error(s: Status) -> ErrorCode {
     ErrorDetail::decode(s.details()).unwrap().code()
 }
+
+#[tokio::test]
+async fn toml_is_advertised_for_profiled_cores_on_all_host_forms() {
+    for mode in [HostMode::Service, HostMode::User, HostMode::ElevatedSession] {
+        for (support, codec) in [
+            (CoreSupport::Profiled, true),
+            (CoreSupport::Profiled, false),
+            (CoreSupport::LifecycleOnly, true),
+            (CoreSupport::Rejected, true),
+        ] {
+            let available = support == CoreSupport::Profiled && codec;
+            // A different descriptor/digest from the release proof: TOML is
+            // enabled, but diagnostics and event rows must remain closed.
+            let catalog = Arc::new(Catalog(operations::for_entry(
+                mode,
+                CoreEntry {
+                    version: "fixture".into(),
+                    support: support as i32,
+                    ..Default::default()
+                },
+            )));
+            let owner = Role::Control as u32;
+            let auth = Arc::new(
+                AllowListAuthorizer::new(mode, Some(OsUserId::UnixUid(owner)))
+                    .with_session(Some(1)),
+            );
+            auth.replace(vec![AllowEntry {
+                principal: Some(OsPrincipal {
+                    id: Some(os_principal::Id::UnixUid(owner)),
+                }),
+                role: Role::Control as i32,
+                ..Default::default()
+            }]);
+            let (handle, _port) = orchestrator_channel(
+                8,
+                HostView {
+                    seq: 0,
+                    snapshot: HostSnapshot::default(),
+                },
+            );
+            let mut svc = ContractService::new(
+                mode,
+                Arc::new(MemoryLedger::default()),
+                InstallKey([1; 32]),
+                auth,
+                catalog.clone(),
+                handle,
+                vec![capability::ADMIN_CORES.into()],
+                8,
+            );
+            if codec {
+                svc = svc.with_portable_codec(Arc::new(Codec), catalog);
+            }
+            let svc = svc.with_verified_operations().await;
+            let mut hello = request(
+                Hello {
+                    major: VERSION_MAJOR,
+                    minor: VERSION_MINOR,
+                    ..Default::default()
+                },
+                Role::Control,
+            );
+            hello
+                .extensions_mut()
+                .get_mut::<PeerIdentity>()
+                .unwrap()
+                .session = Some(1);
+            let welcome = svc.handshake(hello).await.unwrap().into_inner();
+            let mut list = request(ListCoresRequest::default(), Role::Control);
+            list.extensions_mut()
+                .get_mut::<PeerIdentity>()
+                .unwrap()
+                .session = Some(1);
+            let cores = svc.list_cores(list).await.unwrap().into_inner();
+            let expected = if available {
+                operations::TOML_ROWS
+            } else {
+                &[]
+            };
+            assert_eq!(cores.cores[0].operation_capabilities.len(), expected.len());
+            for row in operations::TOML_ROWS {
+                assert_eq!(
+                    cores.cores[0]
+                        .operation_capabilities
+                        .iter()
+                        .any(|cap| cap == *row),
+                    available
+                );
+                assert_eq!(
+                    welcome.capabilities.iter().any(|cap| cap == *row),
+                    available
+                );
+                assert_eq!(svc.selected_operation_profile(row).await.is_ok(), available);
+            }
+            assert!(
+                welcome
+                    .capabilities
+                    .iter()
+                    .all(|cap| !operations::ROWS.contains(&cap.as_str()))
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch() {
     let db = Arc::new(MemoryLedger::default());

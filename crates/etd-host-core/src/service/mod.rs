@@ -238,25 +238,33 @@ impl ContractService {
         inner.portable_profiles = Some(profiles);
         self
     }
-    /// Configure the installed service before any supervisors start. A missing
+    /// Configure the host before any supervisors start. A missing
     /// or unverified bundle leaves its operation rows closed.
     pub async fn with_verified_operations(mut self) -> Self {
-        if !operations::supported_host(self.inner.mode) || self.inner.portable_codec.is_none() {
+        if self.inner.portable_codec.is_none() {
             return self;
         }
-        if self.inner.store.list().await.is_ok_and(|entries| {
-            entries
+        if let Ok(entries) = self.inner.store.list().await {
+            let toml = entries
                 .iter()
-                .any(|e| operations::eligible(self.inner.mode, e))
-        }) {
+                .any(|e| operations::toml_eligible(self.inner.mode, e));
+            let proven = entries
+                .iter()
+                .any(|e| operations::eligible(self.inner.mode, e));
             let inner = Arc::get_mut(&mut self.inner)
                 .expect("configure before cloning the contract service");
-            for row in operations::ROWS {
-                if !inner.capabilities.iter().any(|present| present == *row) {
-                    inner.capabilities.push((*row).to_owned());
+            for (available, rows) in [(toml, operations::TOML_ROWS), (proven, operations::ROWS)] {
+                if available {
+                    for row in rows {
+                        if !inner.capabilities.iter().any(|present| present == *row) {
+                            inner.capabilities.push((*row).to_owned());
+                        }
+                    }
                 }
             }
-            inner.handle.timeline.enable();
+            if proven {
+                inner.handle.timeline.enable();
+            }
         }
         self
     }
@@ -1298,7 +1306,8 @@ impl HostService for ContractService {
                     diagnostics::hide_unproved_capabilities(&mut entry.config_capabilities);
                     entry.config_capabilities.extend(
                         entry.operation_capabilities.into_iter().filter(|row| {
-                            operations::ROWS.contains(&row.as_str())
+                            (operations::ROWS.contains(&row.as_str())
+                                || operations::TOML_ROWS.contains(&row.as_str()))
                                 && self.inner.capabilities.contains(row)
                         }),
                     );
@@ -1663,11 +1672,18 @@ impl HostService for ContractService {
             operations::restrict_release_rows(self.inner.mode, core);
             portal::hide_unproved_capabilities(&mut core.config_capabilities, self.inner.mode);
             portable::hide_unproved(&mut core.config_capabilities);
-            let available =
+            let proven =
                 operations::eligible(self.inner.mode, core) && self.inner.portable_codec.is_some();
+            let toml = operations::toml_eligible(self.inner.mode, core)
+                && self.inner.portable_codec.is_some();
             core.operation_capabilities.retain(|r| {
-                !operations::ROWS.contains(&r.as_str())
-                    || (available && self.inner.capabilities.contains(r))
+                if operations::TOML_ROWS.contains(&r.as_str()) {
+                    toml && self.inner.capabilities.contains(r)
+                } else if operations::ROWS.contains(&r.as_str()) {
+                    proven && self.inner.capabilities.contains(r)
+                } else {
+                    true
+                }
             });
             runtime::hide_unproved_capabilities(&mut core.config_capabilities);
             portal::hide_unproved_capabilities(&mut core.operation_capabilities, self.inner.mode);

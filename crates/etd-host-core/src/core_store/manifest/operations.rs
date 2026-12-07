@@ -1,4 +1,4 @@
-//! Field-proven operation rows shared by catalog, selected and running profiles.
+//! Operation rows shared by catalog, selected and running profiles.
 use etd_contract::{
     HostMode, capability,
     v1::{CoreEntry, CoreSupport},
@@ -11,10 +11,14 @@ pub(crate) const ROWS: &[&str] = &[
     capability::QUERY_LOCAL_NODE,
     capability::QUERY_CONNECTIONS,
     capability::QUERY_PROXY_SESSIONS,
+    capability::EVENTS_KERNEL,
+];
+/// In-memory portable configuration is available on every host form with a
+/// verified adapter profile, independently of the runtime-operation proof.
+pub(crate) const TOML_ROWS: &[&str] = &[
     capability::TOML_IMPORT,
     capability::TOML_COMMIT,
     capability::TOML_EXPORT,
-    capability::EVENTS_KERNEL,
 ];
 /// Configuration rows proven only for an exact release binary on the service
 /// host. The catalog and the running profile use the same per-target grant.
@@ -76,12 +80,19 @@ pub(crate) const KEY_ROWS: &[&str] = &[
     capability::CONFIG_MANAGED_CREDENTIALS,
 ];
 
-pub(crate) fn supported_host(mode: HostMode) -> bool {
+fn supported_host(mode: HostMode) -> bool {
     cfg!(all(target_os = "linux", target_arch = "x86_64")) && mode == HostMode::Service
 }
 
 pub(crate) fn eligible(mode: HostMode, entry: &CoreEntry) -> bool {
     supported_host(mode) && profiled_release(entry, RELEASE_SHA256)
+}
+
+pub(crate) fn toml_eligible(mode: HostMode, entry: &CoreEntry) -> bool {
+    matches!(
+        mode,
+        HostMode::Service | HostMode::User | HostMode::ElevatedSession
+    ) && entry.support() == CoreSupport::Profiled
 }
 
 fn profiled_release(entry: &CoreEntry, sha256: &str) -> bool {
@@ -137,6 +148,11 @@ pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
             .config_capabilities
             .retain(|row| !KEY_ROWS.contains(&row.as_str()));
     }
+    if toml_eligible(mode, &entry) {
+        entry
+            .operation_capabilities
+            .extend(TOML_ROWS.iter().map(|s| (*s).to_owned()));
+    }
     if eligible(mode, &entry) {
         entry
             .operation_capabilities
@@ -159,6 +175,19 @@ pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    fn assert_operation_rows(entry: &CoreEntry, expected: &[&str]) {
+        assert_eq!(entry.operation_capabilities.len(), expected.len());
+        assert_eq!(
+            entry
+                .operation_capabilities
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            expected.iter().copied().collect::<BTreeSet<_>>()
+        );
+    }
 
     #[test]
     fn proven_windows_key_digest_matches_the_bundled_executable() {
@@ -240,28 +269,10 @@ mod tests {
                 service.config_capabilities,
                 [capability::CONFIG_CONSOLE_LOG_LEVEL]
             );
-            let expected = [
-                capability::TOML_IMPORT,
-                capability::TOML_COMMIT,
-                capability::TOML_EXPORT,
-                capability::EVENTS_KERNEL,
-                capability::QUERY_NODES,
-                capability::QUERY_ROUTES,
-                capability::QUERY_TRAFFIC,
-                capability::QUERY_LOCAL_NODE,
-                capability::QUERY_CONNECTIONS,
-                capability::QUERY_PROXY_SESSIONS,
-            ];
-            assert_eq!(service.operation_capabilities.len(), expected.len());
-            assert!(expected.iter().all(|row| {
-                service
-                    .operation_capabilities
-                    .iter()
-                    .any(|actual| actual == *row)
-            }));
+            assert_operation_rows(&service, &[TOML_ROWS, ROWS].concat());
         } else {
             assert!(service.config_capabilities.is_empty());
-            assert!(service.operation_capabilities.is_empty());
+            assert_operation_rows(&service, TOML_ROWS);
         }
         for mode in [
             HostMode::User,
@@ -270,7 +281,14 @@ mod tests {
         ] {
             let entry = for_entry(mode, release.clone());
             assert!(entry.config_capabilities.is_empty());
-            assert!(entry.operation_capabilities.is_empty());
+            assert_operation_rows(
+                &entry,
+                if mode == HostMode::Unspecified {
+                    &[]
+                } else {
+                    TOML_ROWS
+                },
+            );
         }
         for entry in [
             CoreEntry {
@@ -290,9 +308,44 @@ mod tests {
                 ..release
             },
         ] {
+            let profiled = entry.support() == CoreSupport::Profiled;
             let entry = for_entry(HostMode::Service, entry);
             assert!(entry.config_capabilities.is_empty());
-            assert!(entry.operation_capabilities.is_empty());
+            assert_operation_rows(&entry, if profiled { TOML_ROWS } else { &[] });
+        }
+    }
+
+    #[test]
+    fn toml_rows_require_profiled_support_on_every_host_form() {
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            for support in [
+                CoreSupport::Profiled,
+                CoreSupport::LifecycleOnly,
+                CoreSupport::Rejected,
+                CoreSupport::Unspecified,
+            ] {
+                let entry = for_entry(
+                    mode,
+                    CoreEntry {
+                        version: "fixture".into(),
+                        support: support as i32,
+                        ..Default::default()
+                    },
+                );
+                assert_operation_rows(
+                    &entry,
+                    if mode != HostMode::Unspecified && support == CoreSupport::Profiled {
+                        TOML_ROWS
+                    } else {
+                        &[]
+                    },
+                );
+            }
         }
     }
 
@@ -350,7 +403,7 @@ mod tests {
         ] {
             let entry = for_entry(mode, entry);
             assert!(entry.config_capabilities.is_empty());
-            assert!(entry.operation_capabilities.is_empty());
+            assert_operation_rows(&entry, TOML_ROWS);
         }
     }
     #[test]
@@ -377,11 +430,10 @@ mod tests {
                     capability::CONFIG_PORT_WHITELIST
                 ]
             );
-            assert_eq!(service.operation_capabilities, PORTAL_ROWS);
+            assert_operation_rows(&service, &[TOML_ROWS, PORTAL_ROWS].concat());
         } else {
-            assert!(
-                service.config_capabilities.is_empty() && service.operation_capabilities.is_empty()
-            );
+            assert!(service.config_capabilities.is_empty());
+            assert_operation_rows(&service, TOML_ROWS);
         }
         for (mode, entry) in [
             (HostMode::User, core.clone()),
@@ -408,10 +460,10 @@ mod tests {
                 },
             ),
         ] {
+            let profiled = entry.support() == CoreSupport::Profiled;
             let gated = for_entry(mode, entry);
-            assert!(
-                gated.config_capabilities.is_empty() && gated.operation_capabilities.is_empty()
-            );
+            assert!(gated.config_capabilities.is_empty());
+            assert_operation_rows(&gated, if profiled { TOML_ROWS } else { &[] });
         }
     }
 
@@ -440,16 +492,16 @@ mod tests {
                     capability::CONFIG_PORT_WHITELIST
                 ]
             );
-            // Portal operations only: no diagnostics, TOML or kernel events.
-            assert_eq!(service.operation_capabilities, PORTAL_ROWS);
+            // No diagnostic queries or kernel events beyond the portal rows.
+            assert_operation_rows(&service, &[TOML_ROWS, PORTAL_ROWS].concat());
         } else {
             assert!(service.config_capabilities.is_empty());
-            assert!(service.operation_capabilities.is_empty());
+            assert_operation_rows(&service, TOML_ROWS);
         }
         for mode in [HostMode::ElevatedSession, HostMode::User] {
             let entry = for_entry(mode, release.clone());
             assert!(entry.config_capabilities.is_empty());
-            assert!(entry.operation_capabilities.is_empty());
+            assert_operation_rows(&entry, TOML_ROWS);
         }
     }
 }
