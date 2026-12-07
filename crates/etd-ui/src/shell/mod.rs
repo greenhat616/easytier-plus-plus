@@ -349,13 +349,18 @@ fn section_body(
             scroll_viewer_area("pro-settings-page", ScrollSize::Full, &handle, page, cx)
                 .into_any_element()
         }
-        Section::HostLogs => system_page(
-            t!("UI3-shell.host_logs"),
-            crate::kit::layout::page_body(window)
-                .child(pro::host_logs::render(view, cx))
-                .into_any_element(),
-            window,
-        ),
+        Section::HostLogs => {
+            let handle = scroll_handle("pro-host-logs-page", window, cx);
+            let body = scroll_viewer_area(
+                "pro-host-logs-page",
+                ScrollSize::Fill,
+                &handle,
+                crate::kit::layout::page_body(window).child(pro::host_logs::render(view, cx)),
+                cx,
+            )
+            .into_any_element();
+            system_page(t!("UI3-shell.host_logs"), body, window)
+        }
         Section::Cores => {
             let page = pro::cores::render(view, window, cx);
             system_page(t!("UI3-shell.cores"), page, window)

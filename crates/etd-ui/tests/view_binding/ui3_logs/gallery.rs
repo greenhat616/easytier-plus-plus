@@ -184,6 +184,87 @@ fn exercise(output: Option<&Path>) {
                         .unwrap();
                 }
             }
+            // Also verify and capture 2D scrolling (vertical + horizontal scrollbars).
+            app.update(|cx| {
+                page.update(cx, |p, cx| {
+                    p.target = LogTarget::Host;
+                    let mut store = snapshot(&p.target);
+                    let long_lines = (0..24)
+                        .map(|i| {
+                            let mut entry = line(
+                                "",
+                                0,
+                                LogSource::Host,
+                                &format!(
+                                    "entry {i:02} peer=10.126.126.{i} route=192.168.100.0/24 relay=tcp://relay-west.easytier.example:11010/session-long-diagnostic-payload-{i:02}"
+                                ),
+                            );
+                            entry.at_unix_ms = START + i as i64 * 1000;
+                            entry
+                        })
+                        .collect();
+                    store.logs = Some(LogBuffer {
+                        target: LogTarget::Host,
+                        lines: long_lines,
+                        error: None,
+                    });
+                    p.model.update(cx, |m, cx| {
+                        m.apply_store(store);
+                        cx.notify();
+                    });
+                    cx.notify();
+                });
+            });
+            app.run_until_parked();
+            app.update_window(window, |_, w, cx| {
+                w.click("logs-view-logs", cx);
+                w.render_frame(cx);
+                w.render_frame(cx);
+                use gpui_kit::InputEvent as _;
+                let pos = w.find("log-viewport").bounds().center();
+                let _ = w.dispatch_event(
+                    gpui_kit::MouseMoveEvent {
+                        position: pos,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                let _ = w.dispatch_event(
+                    gpui_kit::ScrollEvent {
+                        position: pos,
+                        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 4.)),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                w.render_frame(cx);
+                let _ = w.dispatch_event(
+                    gpui_kit::ScrollEvent {
+                        position: pos,
+                        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -6.)),
+                        modifiers: gpui_kit::Modifiers {
+                            control: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                w.render_frame(cx);
+                assert!(w.find("log-v-bar").visible());
+                assert!(w.find("log-h-bar").visible());
+                assert_eq!(w.find("log-follow").checked(), Some(false));
+            })
+            .unwrap();
+            if let Some(folder) = output {
+                app.capture_screenshot(window)
+                    .unwrap()
+                    .save(folder.join(format!("pro-logs-scroll-{locale}-{theme}.png")))
+                    .unwrap();
+            }
         }
     }
 }
