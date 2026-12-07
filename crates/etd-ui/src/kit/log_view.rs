@@ -589,12 +589,11 @@ mod tests {
     ) {
         use gpui_kit::{Bounds, WindowBounds, WindowOptions, size, test::TestWindowExt as _};
 
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(true);
-            let mut entity = None;
-            let handle = gpui_kit::open_window(
+            gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Default::default(),
@@ -604,7 +603,7 @@ mod tests {
                 },
                 cx,
                 |window, cx| {
-                    let v = cx.new(|cx| {
+                    cx.new(|cx| {
                         let mut logs = LogView::new(window, cx);
                         let lines = (0..30).map(|i| {
                             let text = if i == 25 {
@@ -627,15 +626,11 @@ mod tests {
                         });
                         logs.append(lines, cx);
                         logs
-                    });
-                    entity = Some(v.clone());
-                    v
+                    })
                 },
             )
-            .unwrap()
-            .0;
-            (handle, entity.unwrap())
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
 
         let offsets = |cx: &mut gpui_kit::TestAppContext| {
             view.read_with(cx, |v, _| {
@@ -745,12 +740,11 @@ mod tests {
     ) {
         use gpui_kit::{Bounds, WindowBounds, WindowOptions, size, test::TestWindowExt as _};
 
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(true);
-            let mut entity = None;
-            let handle = gpui_kit::open_window(
+            gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Default::default(),
@@ -760,7 +754,7 @@ mod tests {
                 },
                 cx,
                 |window, cx| {
-                    let v = cx.new(|cx| {
+                    cx.new(|cx| {
                         let mut logs = LogView::new(window, cx);
                         logs.append(
                             (0..30).map(|i| {
@@ -778,15 +772,11 @@ mod tests {
                             cx,
                         );
                         logs
-                    });
-                    entity = Some(v.clone());
-                    v
+                    })
                 },
             )
-            .unwrap()
-            .0;
-            (handle, entity.unwrap())
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
 
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);

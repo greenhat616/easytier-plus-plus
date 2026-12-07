@@ -98,6 +98,7 @@ pub(super) struct DemoState {
     mode_choice: usize,
     /// The room pop-out, while it is open; one at a time.
     pub(super) popout: Option<gpui_kit::AnyWindowHandle>,
+    pending_popout: Option<gpui_kit::Task<()>>,
     stack_horizontal: bool,
     stack_spacing: Entity<SliderState>,
     grid_columns: Entity<SliderState>,
@@ -164,6 +165,7 @@ impl DemoState {
             layout_open: [true, false],
             mode_choice: 0,
             popout: None,
+            pending_popout: None,
             stack_horizontal: false,
             stack_spacing,
             grid_columns,
@@ -2461,6 +2463,9 @@ impl gpui_kit::Render for RoomPopOut {
 impl Gallery {
     /// Opens the room pop-out, or brings the open one forward: one per room.
     pub(super) fn open_popout(&mut self, cx: &mut Context<Self>) {
+        if self.demo.pending_popout.is_some() {
+            return;
+        }
         if let Some(handle) = self.demo.popout
             && handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -2475,12 +2480,17 @@ impl Gallery {
             gpui_kit::size(px(320.), px(240.)),
             cx,
         );
-        self.demo.popout = gpui_kit::open_window(options, cx, |window, cx| {
+        let open = gpui_kit::open_window(options, cx, |window, cx| {
             crate::kit::popout::pin(window);
             cx.new(|_| RoomPopOut)
-        })
-        .ok()
-        .map(|(handle, _)| handle);
+        });
+        self.demo.pending_popout = Some(cx.spawn(async move |this, cx| {
+            let result = open.await;
+            let _ = this.update(cx, |gallery, _| {
+                gallery.demo.pending_popout.take();
+                gallery.demo.popout = result.ok().map(|(handle, _)| handle);
+            });
+        }));
     }
 }
 

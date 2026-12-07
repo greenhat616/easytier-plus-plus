@@ -35,7 +35,7 @@ fn captures(folder: Option<&Path>) {
             };
             let (commands, _receiver) = async_channel::unbounded();
             let (_sender, states) = async_channel::bounded(1);
-            let (handle, _) = app.update(|cx| {
+            let open = app.update(|cx| {
                 gpui_kit::init(cx);
                 etd_ui::theme::install_palette(cx);
                 etd_ui::i18n::init(Some(locale));
@@ -74,8 +74,8 @@ fn captures(folder: Option<&Path>) {
                     cx,
                     |window, cx| cx.new(|cx| MainView::new(controller, window, cx)),
                 )
-                .unwrap()
             });
+            let (handle, _) = app.foreground_executor().block_test(open).unwrap();
             app.run_until_parked();
             app.update_window(handle, |_, w, cx| {
                 w.render_frame(cx);

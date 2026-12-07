@@ -976,7 +976,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn table_view_selection_outline_and_row_metrics(cx: &mut TestAppContext) {
-        let (handle, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
@@ -1007,8 +1007,8 @@ mod tests {
                     )
                 })
             })
-            .unwrap()
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             // WinUI TableView starts with no row selected (SelectedIndex -1).
@@ -1051,7 +1051,7 @@ mod tests {
     /// pressing Escape clears both the selection and the details pane.
     #[gpui_kit::test]
     fn details_pane_follows_selection_and_clears_on_reselect_or_escape(cx: &mut TestAppContext) {
-        let (handle, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
@@ -1082,8 +1082,8 @@ mod tests {
                     )
                 })
             })
-            .unwrap()
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             assert!(w.try_find("dt-selection").is_none());
@@ -1152,7 +1152,7 @@ mod tests {
             }
         }
 
-        let (handle, host) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             gpui_kit::open_window(
@@ -1188,8 +1188,8 @@ mod tests {
                     cx.new(|_| ScrollHost { scroll, table })
                 },
             )
-            .unwrap()
         });
+        let (handle, host) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             w.click(("rev", 0usize), cx);
@@ -1372,7 +1372,7 @@ mod tests {
             }
         }
 
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -1387,8 +1387,8 @@ mod tests {
                 cx,
                 |_, cx| cx.new(|_| TablePage::new()),
             )
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
 
         let wheel = |w: &mut Window,
                      id: &'static str,

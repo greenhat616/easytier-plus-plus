@@ -324,7 +324,7 @@ pub(super) fn capture_dns_screenshots() {
             let (_state_tx, state_rx) = async_channel::bounded(1);
             let (tray, _, _) = FakeTray::available();
             let (installer, _) = FakeInstaller::ok();
-            let handle = cx.update(|cx| {
+            let open = cx.update(|cx| {
                 gpui_kit::init(cx);
                 etd_ui::i18n::init(Some(locale));
                 etd_ui::theme::install_palette(cx);
@@ -342,7 +342,7 @@ pub(super) fn capture_dns_screenshots() {
                 );
                 controller.apply_store(store(true, true, Some(sample_dns())), cx);
                 cx.set_reduce_motion(true);
-                let (handle, _) = gpui_kit::open_window(
+                gpui_kit::open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Default::default(),
@@ -355,9 +355,8 @@ pub(super) fn capture_dns_screenshots() {
                     cx,
                     |window, cx| cx.new(|cx| MainView::new(controller, window, cx)),
                 )
-                .unwrap();
-                handle
             });
+            let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
             cx.update_window(handle, |_, w, cx| {
                 w.render_frame(cx);
                 w.click("pro-settings", cx);

@@ -311,7 +311,9 @@ fn apply_accent(config: &mut ThemeConfig, ramp: AccentRamp, dark: bool) {
     c.list_active_border = base();
     c.list_highlight_foreground = base();
     c.table_active_border = base();
-    c.selection = Some(format!("#{:06X}4D", ramp.base).into());
+    // Kit 0.13 honors the specified selection alpha without clamping it.
+    // On dark cards the lighter tint must leave room for AA text contrast.
+    c.selection = Some(format!("#{:06X}{}", ramp.base, if dark { "40" } else { "4D" }).into());
     c.progress_bar = base();
     c.slider_bar = base();
 }
@@ -830,12 +832,13 @@ mod tests {
         let path = directory.path().join("ui-preferences.json");
         fs::write(&path, "bad json").unwrap();
         let store = UiPreferencesStore::new(&path);
-        let (handle, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             install_palette(cx);
             load_preferences(Some(store.clone()), cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Banner)).unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Banner))
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("btn-reset-preferences", cx);

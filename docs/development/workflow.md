@@ -33,10 +33,10 @@ macOS; on Linux, the native build, graphics and windowing libraries listed in th
 
 ## Build and run
 
-Initialize the pinned dependency submodule before running Cargo in a new checkout.
+If a patched dependency is pinned as a submodule (see `vendor/README.md`),
+initialize it before running Cargo in a new checkout.
 
 ```sh
-git submodule update --init
 cargo build --workspace --locked
 cargo run -p etd-ui                        # desktop app
 cargo run -p etd-host -- run --mode user   # user host in the foreground

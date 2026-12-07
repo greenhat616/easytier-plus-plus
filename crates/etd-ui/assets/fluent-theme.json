@@ -289,7 +289,7 @@
         "secondary.background": "#3B3B3B",
         "secondary.foreground": "#F3F3F3",
         "secondary.hover.background": "#474747",
-        "selection.background": "#60CDFF4D",
+        "selection.background": "#60CDFF40",
         "sidebar.accent.background": "#60CDFF1A",
         "sidebar.accent.foreground": "#F3F3F3",
         "sidebar.background": "#202020",

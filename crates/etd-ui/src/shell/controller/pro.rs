@@ -211,7 +211,7 @@ impl UiController {
             (m.mode == Some(UiMode::Pro)
                 && !m.choosing_privilege
                 && !window.is_exiting()
-                && self.members_window().is_some()
+                && self.members_open_or_opening()
                 && m.store.instance(id).is_some()
                 && m.store
                     .has_capability(etd_contract::capability::QUERY_NODES))

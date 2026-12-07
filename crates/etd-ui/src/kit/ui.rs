@@ -1309,11 +1309,12 @@ mod tests {
                     ))
             }
         }
-        let (handle, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Rings)).unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Rings))
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         let mut normal_size = None;
         for reduced in [false, true, false] {
             cx.update_window(handle, |_, window, cx| {
@@ -1408,7 +1409,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn fluent_controls_preserve_click_checked_focus_loading_and_close(cx: &mut TestAppContext) {
-        let (window, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
@@ -1418,8 +1419,8 @@ mod tests {
                     closed: false,
                 })
             })
-            .unwrap()
         });
+        let (window, view) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("demo-switch").role(), Some(Role::Switch));

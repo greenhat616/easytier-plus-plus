@@ -295,6 +295,7 @@ fn member_window_tracks_live_rows_and_stops_watching_when_the_last_view_closes(
         window.click("simple-open-members", cx);
     })
     .unwrap();
+    cx.run_until_parked();
     let popout = harness
         .controller
         .members_window()
@@ -656,6 +657,7 @@ fn members_copy_checks_the_room_and_connection_again_on_release(cx: &mut TestApp
         window.click("simple-open-members", cx)
     })
     .unwrap();
+    cx.run_until_parked();
     let popout = harness.controller.members_window().unwrap();
     // Both rooms deliberately have the same IP. Matching the string alone is insufficient.
     for (link, sync, selected, allowed) in [
@@ -888,6 +890,7 @@ fn empty_members_hint_waits_for_fifteen_seconds_and_resets_when_a_friend_joins(
         w.click("simple-open-members", cx);
     })
     .unwrap();
+    cx.run_until_parked();
     let popout = harness.controller.members_window().unwrap();
     cx.update_window(popout, |_, w, cx| {
         w.render_frame(cx);

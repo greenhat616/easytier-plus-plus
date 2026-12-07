@@ -167,7 +167,7 @@ impl TestHarness {
             commands: cmd_tx,
             states: state_rx,
         };
-        let (controller, window, view) = cx.update(|cx| {
+        let (controller, open) = cx.update(|cx| {
             let controller = UiController::new_for_window(
                 bridge,
                 None,
@@ -182,17 +182,20 @@ impl TestHarness {
                 origin: Point::default(),
                 size: size(px(1200.), px(900.)),
             };
-            let (window, view) = gpui_kit::open_window(
+            let open = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
                 },
                 cx,
                 |window, cx| cx.new(|cx| MainView::new(ctrl, window, cx)),
-            )
-            .expect("open test window");
-            (controller, window, view)
+            );
+            (controller, open)
         });
+        let (window, view) = cx
+            .foreground_executor()
+            .block_test(open)
+            .expect("open test window");
         Self {
             window,
             view,

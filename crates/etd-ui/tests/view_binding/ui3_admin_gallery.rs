@@ -254,7 +254,7 @@ fn exercise(output: Option<&Path>) {
             let (_states_tx, states) = async_channel::bounded(1);
             let (tray, _, _) = FakeTray::available();
             let (installer, installs) = FakeInstaller::ok();
-            let main = app.update(|cx| {
+            let open = app.update(|cx| {
                 gpui_kit::init(cx);
                 etd_ui::theme::install_palette(cx);
                 cx.set_reduce_motion(true);
@@ -288,9 +288,8 @@ fn exercise(output: Option<&Path>) {
                     cx,
                     |w, cx| cx.new(|cx| MainView::new(controller, w, cx)),
                 )
-                .unwrap()
-                .0
             });
+            let main = app.foreground_executor().block_test(open).unwrap().0;
 
             for (page, destination, marker) in [
                 ("kernels", "nav-cores", "core-select-2.7.0"),

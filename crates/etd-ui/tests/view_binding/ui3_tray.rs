@@ -495,14 +495,15 @@ fn professional_tray_shows_why_a_command_could_not_be_sent(cx: &mut TestAppConte
         .lock()
         .unwrap()
         .push_back(TrayEvent::Menu(id.clone()));
-    let window = cx.update(|cx| {
+    cx.update(|cx| {
         ctrl.poll_tray(cx);
         assert_eq!(
             ctrl.window_tray_snapshot().visibility(),
             etd_app::window_tray::Visibility::Shown
         );
-        cx.windows()[0]
     });
+    cx.run_until_parked();
+    let window = cx.windows()[0];
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         let error = w.find("background-stopped");
