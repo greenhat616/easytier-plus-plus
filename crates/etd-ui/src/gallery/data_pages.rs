@@ -222,7 +222,7 @@ mod tests {
         test::TestWindowExt as _,
     };
     fn open_gallery(cx: &mut TestAppContext) -> AnyWindowHandle {
-        cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(true);
@@ -237,9 +237,8 @@ mod tests {
                 cx,
                 |w, c| c.new(|cx| Gallery::new(w, cx)),
             )
-            .unwrap()
-            .0
-        })
+        });
+        cx.foreground_executor().block_test(open).unwrap().0
     }
     fn open(id: &'static str, w: &mut Window, cx: &mut App) {
         w.click("gallery-nav-data", cx);

@@ -1,7 +1,7 @@
 # etd-ui
 
 The desktop UI of EasyTier Desktop (UI side; binary `etd-ui` plus a library). It is built
-on GPUI through `gpui-kit` 0.12 (features `component`, `assets`, `x11`, `gpui-fast`) with
+on GPUI through `gpui-kit` 0.13 (features `component`, `assets`, `x11`, `gpui-fast`) with
 a native tray from `tray-icon` + `muda`. All views bind to `etd_app::StateStore` and send
 `etd_app::UserCommand`s through `etd_app::AppBridge`; the UI never talks to the host
 itself and never starts a kernel. Visual design is in progress: this README describes
@@ -99,7 +99,7 @@ an "Open log folder" entry in S4 that opens this directory in the desktop file m
 | `pages/pro/editor/` | Eleven registry-driven editor groups. Suggested listeners come from `etd_app::SUGGESTED_LISTENERS` (port 11010 set, no `faketcp`). |
 | `shell/mod.rs`, `shell/navigation.rs` | Root routing, responsive professional navigation pane and page transitions. |
 | `pages/onboarding.rs`, `pages/simple/` | Mode and privilege choices, room form, connected members and settings. The lobby and the pop-out share the members panel. |
-| `shell/controller/gpu.rs` | Windows: once no window is open, asks GPUI to go headless so the DirectX device, the driver and its threads are released (the patched `gpui-fast-windows` in `vendor/`); every window opens after asking for windowing again. macOS and Linux keep their windowing. |
+| `shell/controller/gpu.rs` | Windows: once no window is open or opening, asks GPUI to go headless so the DirectX device, the driver and its threads are released (upstream `gpui-fast-windows` 0.1.22 and `gpui-fast-d3d11`); every window opens after asking for windowing again. macOS and Linux keep their windowing. |
 | `shell/controller/{simple,pro,notify}.rs` | Simple room commands and subscriptions, professional navigation and member notifications. |
 | `shell/banners.rs` | Header and banners: host reconnecting, "cut, unconfirmed" with retry, not installed (offer install), elevated user-host refusal, upgrade required, unverified host, keep-window notice, operations bar. |
 | `pages/pro/{network,overview,nodes,routes,traffic}.rs` | Network controls and capability-gated detail tabs with status cards, measured throughput, nodes, routes and per-peer traffic. |

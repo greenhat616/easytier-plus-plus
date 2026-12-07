@@ -157,7 +157,7 @@ impl<'a> Capture<'a> {
         let (fake_tray, _, _) = FakeTray::available();
         let tray = fake_tray.menu.clone();
         let (installer, _) = FakeInstaller::ok();
-        let (controller, main) = app.update(|cx| {
+        let (controller, open) = app.update(|cx| {
             gpui_kit::init(cx);
             etd_ui::theme::install_palette(cx);
             cx.set_reduce_motion(true);
@@ -178,12 +178,13 @@ impl<'a> Capture<'a> {
                 m.ui_elevation = Some(UiElevation::Limited);
             });
             controller.apply_store(no_host(), cx);
-            let (main, _) = gpui_kit::open_window(window_options(360., 620.), cx, |window, cx| {
-                cx.new(|cx| MainView::new(controller.clone(), window, cx))
-            })
-            .unwrap();
-            (controller, main)
+            let view_controller = controller.clone();
+            let open = gpui_kit::open_window(window_options(360., 620.), cx, move |window, cx| {
+                cx.new(|cx| MainView::new(view_controller, window, cx))
+            });
+            (controller, open)
         });
+        let (main, _) = app.foreground_executor().block_test(open).unwrap();
         Self {
             app,
             main,
@@ -267,12 +268,12 @@ impl<'a> Capture<'a> {
         let disconnect = menu.items.iter().find(|i| i.id == DISCONNECT_ID).unwrap();
         assert_eq!(disconnect.enabled, connected);
         let height = (menu.items.len() * 40 + 8) as f32;
-        let (handle, _) = self.app.update(|cx| {
+        let open = self.app.update(|cx| {
             gpui_kit::open_window(window_options(340., height), cx, |_, cx| {
                 cx.new(|_| TrayPreview(menu))
             })
-            .unwrap()
         });
+        let (handle, _) = self.app.foreground_executor().block_test(open).unwrap();
         self.save(handle, name, "simple-gallery-tray");
         self.app
             .update_window(handle, |_, window, _| window.remove_window())

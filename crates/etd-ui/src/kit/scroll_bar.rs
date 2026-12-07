@@ -850,7 +850,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn arrow_clicks_scroll_one_line_and_hover_expands_thumb(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -870,8 +870,8 @@ mod tests {
                     })
                 },
             )
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         let rest_thumb = cx
             .update_window(handle, |_, w, cx| {
                 w.render_frame(cx);

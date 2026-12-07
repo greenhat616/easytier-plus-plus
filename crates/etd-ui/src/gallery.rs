@@ -49,7 +49,7 @@ pub fn run() {
                 std::env::args().find_map(|arg| arg.strip_prefix("--locale=").map(str::to_owned));
             crate::i18n::init(locale.as_deref());
             theme::init_gallery(preference, cx);
-            let (handle, _) = gpui_kit::open_window(
+            let open = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                         None,
@@ -65,11 +65,16 @@ pub fn run() {
                 },
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
-            )
-            .expect("open Fluent gallery");
-            handle
-                .update(cx, |_, window, cx| theme::bind_window(window, cx))
-                .expect("bind gallery appearance");
+            );
+            cx.spawn(async move |cx| {
+                let (handle, _) = open.await.expect("open Fluent gallery");
+                cx.update(|cx| {
+                    handle
+                        .update(cx, |_, window, cx| theme::bind_window(window, cx))
+                        .expect("bind gallery appearance");
+                });
+            })
+            .detach();
         });
 }
 
@@ -889,14 +894,14 @@ mod tests {
 
     #[gpui_kit::test]
     fn expanded_navigation_labels_fit_their_rendered_bounds(cx: &mut TestAppContext) {
-        let (window, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Gallery::new(window, cx))
             })
-            .unwrap()
         });
+        let (window, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.click("gallery-pseudo", cx);
@@ -957,7 +962,7 @@ mod tests {
     /// button closes it.
     #[gpui_kit::test]
     fn gallery_pops_out_one_room_window(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             cx.set_reduce_motion(true);
@@ -972,8 +977,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("gallery-nav-feedback", cx);
@@ -1042,7 +1047,7 @@ mod tests {
     #[gpui_kit::test]
     fn gallery_feedback_controls(cx: &mut TestAppContext) {
         use std::time::Duration;
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             cx.set_reduce_motion(true);
@@ -1057,8 +1062,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         let step = |cx: &mut TestAppContext, ms: u64| {
             cx.executor().advance_clock(Duration::from_millis(ms));
             cx.run_until_parked();
@@ -1126,7 +1131,7 @@ mod tests {
     #[gpui_kit::test]
     fn gallery_connected_animation_flies_between_pages(cx: &mut TestAppContext) {
         use std::time::Duration;
-        let (handle, _view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -1141,8 +1146,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, _view) = cx.foreground_executor().block_test(open).unwrap();
         let step = |cx: &mut TestAppContext, ms: u64| {
             for _ in 0..(ms / 25) {
                 cx.executor().advance_clock(Duration::from_millis(25));
@@ -1219,7 +1224,7 @@ mod tests {
     #[gpui_kit::test]
     fn gallery_theme_transitions_follow_winui_timing(cx: &mut TestAppContext) {
         use std::time::Duration;
-        let (handle, _view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -1234,8 +1239,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, _view) = cx.foreground_executor().block_test(open).unwrap();
         let step = |cx: &mut TestAppContext, ms: u64| {
             for _ in 0..(ms / 50) {
                 cx.executor().advance_clock(Duration::from_millis(50));
@@ -1412,7 +1417,7 @@ mod tests {
     #[gpui_kit::test]
     fn gallery_page_transitions_and_easings_follow_winui_timing(cx: &mut TestAppContext) {
         use std::time::Duration;
-        let (handle, _view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -1427,8 +1432,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, _view) = cx.foreground_executor().block_test(open).unwrap();
         let step = |cx: &mut TestAppContext, ms: u64| {
             cx.executor().advance_clock(Duration::from_millis(ms));
             cx.run_until_parked();
@@ -1522,7 +1527,7 @@ mod tests {
     #[gpui_kit::test]
     fn navigation_view_modes_toggle_and_close_like_winui(cx: &mut TestAppContext) {
         use std::time::Duration;
-        let (handle, _view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -1537,8 +1542,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, _view) = cx.foreground_executor().block_test(open).unwrap();
         let step = |cx: &mut TestAppContext, ms: u64| {
             cx.executor().advance_clock(Duration::from_millis(ms));
             cx.run_until_parked();
@@ -1652,7 +1657,7 @@ mod tests {
     #[gpui_kit::test]
     fn gallery_motion_follows_winui_timing(cx: &mut TestAppContext) {
         use std::time::Duration;
-        let (handle, _view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -1667,8 +1672,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, _view) = cx.foreground_executor().block_test(open).unwrap();
         let step = |cx: &mut TestAppContext, ms: u64| {
             cx.executor().advance_clock(Duration::from_millis(ms));
             cx.run_until_parked();
@@ -1838,14 +1843,14 @@ mod tests {
     /// The PasswordBox reveal button unmasks only while held down.
     #[gpui_kit::test]
     fn password_reveal_button_unmasks_only_while_held(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Gallery::new(window, cx))
             })
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         let reveal = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -1921,14 +1926,14 @@ mod tests {
     /// between rows, Enter invokes, and Tab leaves the list from any row.
     #[gpui_kit::test]
     fn invoke_list_has_one_tab_stop_and_arrow_keys_move_between_rows(cx: &mut TestAppContext) {
-        let (handle, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Gallery::new(window, cx))
             })
-            .unwrap()
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("gallery-nav-kit", cx);
@@ -1973,14 +1978,14 @@ mod tests {
 
     #[gpui_kit::test]
     fn shell_and_data_specimens_support_keyboard_navigation(cx: &mut TestAppContext) {
-        let (handle, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Gallery::new(window, cx))
             })
-            .unwrap()
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let open = |window: &mut Window, cx: &mut App, page| {
@@ -2036,7 +2041,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn expanded_shell_and_data_labels_fit(cx: &mut TestAppContext) {
-        let (handle, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             gpui_kit::open_window(
@@ -2050,8 +2055,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("gallery-pseudo", cx);
@@ -2136,7 +2141,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn gallery_exercises_controls_without_host(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
             // Popups and expanders settle at once, as with Windows' animation
@@ -2153,8 +2158,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| Gallery::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
@@ -2551,7 +2556,7 @@ mod tests {
                 Arc::new(FluentAssets),
                 current_headless_renderer,
             );
-            let (handle, _) = cx.update(|cx| {
+            let open = cx.update(|cx| {
                 gpui_kit::init(cx);
                 theme::install_palette(cx);
                 // Popups and expanders settle at once, as with Windows' animation
@@ -2570,8 +2575,8 @@ mod tests {
                     cx,
                     |window, cx| cx.new(|cx| Gallery::new(window, cx)),
                 )
-                .unwrap()
             });
+            let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
             cx.update_window(handle, |_, window, cx| {
                 theme::set_preference(preference, window, cx);
                 window.render_frame(cx);

@@ -55,6 +55,7 @@ fn fixture(cx: &mut TestAppContext) -> (TestHarness, StateStore) {
         w.click("pro-open-members", cx);
     })
     .unwrap();
+    cx.run_until_parked();
     (harness, store)
 }
 

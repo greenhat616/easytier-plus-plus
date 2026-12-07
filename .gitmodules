@@ -1,4 +1,0 @@
-[submodule "vendor/gpui-fast"]
-	path = vendor/gpui-fast
-	url = https://github.com/greenhat616/gpui-fast.git
-	branch = etd/v0.1.20-release

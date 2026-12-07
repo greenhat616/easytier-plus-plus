@@ -876,7 +876,7 @@ pub(super) fn capture_ce_screenshots() {
             let (_state_tx, state_rx) = async_channel::bounded(1);
             let (tray, _, _) = FakeTray::available();
             let (installer, _) = FakeInstaller::ok();
-            let (handle, controller) = cx.update(|cx| {
+            let (open, controller) = cx.update(|cx| {
                 gpui_kit::init(cx);
                 etd_ui::i18n::init(Some(locale));
                 etd_ui::theme::install_palette(cx);
@@ -895,7 +895,7 @@ pub(super) fn capture_ce_screenshots() {
                 controller.apply_store(f.baseline.clone(), cx);
                 cx.set_reduce_motion(true);
                 let ctrl = controller.clone();
-                let (handle, _) = gpui_kit::open_window(
+                let open = gpui_kit::open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Default::default(),
@@ -907,10 +907,10 @@ pub(super) fn capture_ce_screenshots() {
                     },
                     cx,
                     |window, cx| cx.new(|cx| MainView::new(ctrl, window, cx)),
-                )
-                .unwrap();
-                (handle, controller)
+                );
+                (open, controller)
             });
+            let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
             cx.update_window(handle, |_, w, cx| {
                 w.render_frame(cx);
                 w.click("pro-settings", cx);

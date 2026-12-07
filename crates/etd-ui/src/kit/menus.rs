@@ -674,7 +674,7 @@ mod tests {
             }
         }
 
-        let handle = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
             crate::theme::init_gallery(crate::preferences::ThemePreference::Light, cx);
@@ -689,9 +689,8 @@ mod tests {
                 cx,
                 |_, cx| cx.new(|_| BarView),
             )
-            .unwrap()
-            .0
         });
+        let handle = cx.foreground_executor().block_test(open).unwrap().0;
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             assert_eq!(w.find("cmd-disabled").disabled(), Some(true));

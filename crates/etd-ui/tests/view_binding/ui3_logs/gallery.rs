@@ -119,7 +119,7 @@ fn exercise(output: Option<&Path>) {
             } else {
                 HeadlessAppContext::with_asset_source(Arc::new(gpui_kit::NoopTextSystem), assets)
             };
-            let (window, page) = app.update(|cx| {
+            let open = app.update(|cx| {
                 gpui_kit::init(cx);
                 etd_ui::theme::install_palette(cx);
                 cx.set_reduce_motion(true);
@@ -144,8 +144,8 @@ fn exercise(output: Option<&Path>) {
                     cx,
                     |_, cx| cx.new(|_| PageWindow { model, target }),
                 )
-                .unwrap()
             });
+            let (window, page) = app.foreground_executor().block_test(open).unwrap();
             for name in ["network", "host", "events"] {
                 if name == "host" {
                     app.update(|cx| {

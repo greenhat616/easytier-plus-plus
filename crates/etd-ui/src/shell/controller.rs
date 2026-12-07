@@ -96,7 +96,11 @@ pub struct UiController {
     window_tray: Rc<RefCell<WindowTray>>,
     tray_driver: Rc<RefCell<TrayDriver<BoxedTray>>>,
     active_window: Rc<RefCell<Option<(u64, AnyWindowHandle)>>>,
+    pending_window: Rc<Cell<Option<u64>>>,
+    pending_invitation: Rc<RefCell<Option<String>>>,
     members_window: Rc<RefCell<Option<AnyWindowHandle>>>,
+    pending_members: Rc<Cell<Option<u64>>>,
+    members_generation: Rc<Cell<u64>>,
     rooms: Rc<RefCell<rooms::RoomSession>>,
     member_close_subscription: Rc<RefCell<Option<gpui_kit::Subscription>>>,
     watched_members: Rc<RefCell<Option<InstanceId>>>,
@@ -205,7 +209,11 @@ impl UiController {
             window_tray: Rc::new(RefCell::new(window_tray)),
             tray_driver: Rc::new(RefCell::new(tray_driver)),
             active_window: Rc::new(RefCell::new(None)),
+            pending_window: Default::default(),
+            pending_invitation: Default::default(),
             members_window: Default::default(),
+            pending_members: Default::default(),
+            members_generation: Default::default(),
             rooms: Default::default(),
             member_close_subscription: Default::default(),
             watched_members: Default::default(),
@@ -316,7 +324,11 @@ impl UiController {
             window_tray: Rc::new(RefCell::new(window_tray)),
             tray_driver: Rc::new(RefCell::new(tray_driver)),
             active_window: Rc::new(RefCell::new(None)),
+            pending_window: Default::default(),
+            pending_invitation: Default::default(),
             members_window: Default::default(),
+            pending_members: Default::default(),
+            members_generation: Default::default(),
             rooms: Default::default(),
             member_close_subscription: Default::default(),
             watched_members: Default::default(),
@@ -517,6 +529,9 @@ impl UiController {
     /// Feeds a [`WindowInput`] into the [`WindowTray`] state table and performs the
     /// resulting [`WindowAction`], returning the action taken.
     pub fn handle_window_input(&self, input: WindowInput, cx: &mut App) -> Option<WindowAction> {
+        if let WindowInput::WindowGone { generation } = &input {
+            self.cancel_window_open(*generation);
+        }
         if let WindowInput::TrayAvailability(available) = input {
             self.model.update(cx, |m, cx| {
                 m.tray_available = available;
@@ -540,6 +555,8 @@ impl UiController {
     fn next_window_action(&self, input: WindowInput, cx: &mut App) -> Option<WindowAction> {
         let action = self.window_tray.borrow_mut().handle(input);
         if matches!(action, Some(WindowAction::BeginExit(_))) {
+            self.pending_window.set(None);
+            self.pending_invitation.borrow_mut().take();
             self.prepare_simple_exit(cx);
         }
         action
@@ -566,6 +583,7 @@ impl UiController {
                 Ok(())
             }
             WindowAction::CloseWindow { generation } => {
+                self.cancel_window_open(generation);
                 let handle = {
                     let mut slot = self.active_window.borrow_mut();
                     if slot.is_some_and(|(active_gen, _)| active_gen == generation) {
@@ -578,6 +596,8 @@ impl UiController {
                     let _ = handle.update(cx, |_, window, _| {
                         window.remove_window();
                     });
+                } else {
+                    self.release_gpu_when_idle(cx);
                 }
                 Ok(())
             }
@@ -600,6 +620,9 @@ impl UiController {
     }
 
     fn open_window(&self, generation: u64, cx: &mut App) -> Result<()> {
+        if self.pending_window.get() == Some(generation) {
+            return Ok(());
+        }
         let existing = self.active_window.borrow().map(|(_, h)| h);
         if let Some(handle) = existing {
             if handle
@@ -645,69 +668,137 @@ impl UiController {
             ..Default::default()
         };
 
-        let (handle, _view) = gpui_kit::open_window(options, cx, |window, cx| {
-            let close_ctrl = ctrl.clone();
-            window.on_window_should_close(cx, move |_window, cx| {
-                // Do not call `handle.update(.. window.remove_window())` re-entrantly
-                // while inside `on_window_should_close`: returning `true` lets GPUI
-                // close the native window cleanly under `QuitMode::Explicit`.
-                let action = close_ctrl
-                    .window_tray
-                    .borrow_mut()
-                    .handle(WindowInput::CloseRequested);
-                match action {
-                    Some(WindowAction::KeepWindow) => {
-                        close_ctrl.model.update(cx, |m, cx| {
-                            m.keep_window_notice = true;
-                            cx.notify();
-                        });
-                        false
+        // Kit's open wraps a separately scheduled platform task. Dropping
+        // the wrapper is not a synchronous cancellation of native creation.
+        // Check the generation before scheduling, inside the builder, and
+        // after completion; a stale open must never replace the current one.
+        self.pending_window.set(Some(generation));
+        cx.spawn(async move |cx| {
+            let open = cx.update(|cx| {
+                if ctrl.pending_window.get() != Some(generation) {
+                    return None;
+                }
+                let ctrl = ctrl.clone();
+                Some(gpui_kit::open_window(options, cx, move |window, cx| {
+                    if ctrl.pending_window.get() != Some(generation) {
+                        window.remove_window();
+                        return cx.new(|cx| MainView::new(ctrl, window, cx));
                     }
-                    Some(WindowAction::CloseWindow {
-                        generation: closed_gen,
-                    }) => {
-                        let is_this = close_ctrl
+                    // Record the handle during construction: closing or exiting may
+                    // cancel the task after the native window has already opened.
+                    *ctrl.active_window.borrow_mut() = Some((generation, window.window_handle()));
+                    let close_ctrl = ctrl.clone();
+                    window.on_window_should_close(cx, move |_window, cx| {
+                        if !close_ctrl
                             .active_window
                             .borrow()
-                            .is_some_and(|(active_gen, _)| active_gen == closed_gen);
-                        if is_this {
-                            *close_ctrl.active_window.borrow_mut() = None;
-                            close_ctrl.sync_pro_watches(cx);
-                            close_ctrl.sync_members(cx);
+                            .is_some_and(|(active, _)| active == generation)
+                        {
+                            return true;
                         }
-                        true
+                        // Do not call `handle.update(.. window.remove_window())` re-entrantly
+                        // while inside `on_window_should_close`: returning `true` lets GPUI
+                        // close the native window cleanly under `QuitMode::Explicit`.
+                        let action = close_ctrl
+                            .window_tray
+                            .borrow_mut()
+                            .handle(WindowInput::CloseRequested);
+                        match action {
+                            Some(WindowAction::KeepWindow) => {
+                                close_ctrl.model.update(cx, |m, cx| {
+                                    m.keep_window_notice = true;
+                                    cx.notify();
+                                });
+                                false
+                            }
+                            Some(WindowAction::CloseWindow {
+                                generation: closed_gen,
+                            }) => {
+                                let is_this = close_ctrl
+                                    .active_window
+                                    .borrow()
+                                    .is_some_and(|(active_gen, _)| active_gen == closed_gen);
+                                if is_this {
+                                    close_ctrl.cancel_window_open(closed_gen);
+                                    *close_ctrl.active_window.borrow_mut() = None;
+                                    close_ctrl.sync_pro_watches(cx);
+                                    close_ctrl.sync_members(cx);
+                                }
+                                true
+                            }
+                            _ => true,
+                        }
+                    });
+
+                    let gone_ctrl = ctrl.clone();
+                    cx.on_window_closed(move |cx, closed_id| {
+                        let matches =
+                            gone_ctrl
+                                .active_window
+                                .borrow()
+                                .is_some_and(|(active_gen, handle)| {
+                                    active_gen == generation && handle.window_id() == closed_id
+                                });
+                        if matches {
+                            crate::composition::clear_prompt_owner();
+                            gone_ctrl.cancel_window_open(generation);
+                            *gone_ctrl.active_window.borrow_mut() = None;
+                            gone_ctrl
+                                .handle_window_input(WindowInput::WindowGone { generation }, cx);
+                        }
+                    })
+                    .detach();
+
+                    cx.new(|cx| MainView::new(ctrl.clone(), window, cx))
+                }))
+            });
+            let Some(open) = open else {
+                return;
+            };
+            let result = open.await;
+            cx.update(|cx| {
+                if ctrl.pending_window.get() != Some(generation) {
+                    if let Ok((handle, _)) = result {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
-                    _ => true,
+                    return;
+                }
+                ctrl.pending_window.set(None);
+                match result {
+                    Ok((handle, _)) => {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            crate::theme::bind_window(window, cx);
+                            crate::composition::set_prompt_owner(window);
+                            window.activate_window();
+                        });
+                        ctrl.apply_pending_invitation(cx);
+                    }
+                    Err(error) => {
+                        ctrl.pending_invitation.borrow_mut().take();
+                        tracing::warn!(%error, "could not open the main window");
+                        ctrl.report_window_unavailable(&error, cx);
+                        if ctrl.window_tray.borrow().tray_available() {
+                            ctrl.handle_window_input(WindowInput::WindowGone { generation }, cx);
+                            ctrl.release_gpu_when_idle(cx);
+                        } else {
+                            ctrl.handle_window_input(
+                                WindowInput::ExitRequested(ExitReason::AppMenu),
+                                cx,
+                            );
+                        }
+                    }
                 }
             });
-
-            let gone_ctrl = ctrl.clone();
-            cx.on_window_closed(move |cx, closed_id| {
-                let matches =
-                    gone_ctrl
-                        .active_window
-                        .borrow()
-                        .is_some_and(|(active_gen, handle)| {
-                            active_gen == generation && handle.window_id() == closed_id
-                        });
-                if matches {
-                    crate::composition::clear_prompt_owner();
-                    *gone_ctrl.active_window.borrow_mut() = None;
-                    gone_ctrl.handle_window_input(WindowInput::WindowGone { generation }, cx);
-                }
-            })
-            .detach();
-
-            cx.new(|cx| MainView::new(ctrl.clone(), window, cx))
-        })?;
-
-        *self.active_window.borrow_mut() = Some((generation, handle));
-        let _ = handle.update(cx, |_, window, cx| {
-            crate::theme::bind_window(window, cx);
-            crate::composition::set_prompt_owner(window);
-            window.activate_window();
-        });
+        })
+        .detach();
         Ok(())
+    }
+
+    fn cancel_window_open(&self, generation: u64) {
+        if self.pending_window.get() == Some(generation) {
+            self.pending_window.set(None);
+            self.pending_invitation.borrow_mut().take();
+        }
     }
 
     /// Runs [`ExitGate`] for [`ExitReason::SessionEnd`]: GPUI is already quitting

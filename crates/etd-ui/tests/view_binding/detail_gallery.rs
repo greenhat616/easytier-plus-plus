@@ -282,10 +282,10 @@ pub(super) fn capture(
             if page == "nodes" {
                 app.update_window(main, |_, w, cx| w.click("pro-open-members", cx))
                     .unwrap();
+                app.run_until_parked();
                 let popup = controller
                     .members_window()
                     .expect("professional nodes window opened");
-                app.run_until_parked();
                 app.update_window(popup, |_, w, cx| {
                     w.render_frame(cx);
                     let title = w.find("pro-members-window");

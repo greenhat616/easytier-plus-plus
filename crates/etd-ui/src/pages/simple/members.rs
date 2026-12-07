@@ -4,9 +4,9 @@ use std::{collections::BTreeSet, rc::Rc, time::Instant};
 use etd_app::simple::vm::MembersState;
 use etd_contract::v1::{ManagementAccess, Node};
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::{ActiveTheme as _, StyledExt as _},
     div, px, size,
 };
@@ -35,7 +35,8 @@ pub(crate) fn open(
     controller: UiController,
     columns: Columns,
     cx: &mut App,
-) -> anyhow::Result<AnyWindowHandle> {
+    opened: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> gpui_kit::Task<anyhow::Result<()>> {
     let initial_title = title(controller.model.read(cx), columns);
     let options = popout::window_options(
         &initial_title,
@@ -48,9 +49,10 @@ pub(crate) fn open(
         size(px(320.), px(240.)),
         cx,
     );
-    let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
         crate::theme::bind_window(window, cx);
         popout::pin(window);
+        opened(window, cx);
         cx.new(|cx| {
             cx.observe(&controller.model, |_, _, cx| cx.notify())
                 .detach();
@@ -60,8 +62,8 @@ pub(crate) fn open(
                 title: initial_title,
             }
         })
-    })?;
-    Ok(handle)
+    });
+    cx.spawn(async move |_| task.await.map(|_| ()))
 }
 
 struct MembersWindow {
@@ -630,15 +632,15 @@ mod tests {
 
     #[gpui_kit::test]
     fn departed_peer_fades_before_neighbors_close_the_gap(cx: &mut TestAppContext) {
-        let (handle, room) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(false);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| Room(vec![1, 2]))
             })
-            .unwrap()
         });
+        let (handle, room) = cx.foreground_executor().block_test(open).unwrap();
         let step = |cx: &mut TestAppContext, millis: u64| {
             for _ in 0..millis / 50 {
                 cx.executor().advance_clock(Duration::from_millis(50));
@@ -756,7 +758,7 @@ mod tests {
             }
         }
 
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -776,8 +778,8 @@ mod tests {
                     })
                 },
             )
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
 
         let rest_gap = cx
             .update_window(handle, |_, w, cx| {

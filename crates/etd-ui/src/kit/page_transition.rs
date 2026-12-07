@@ -356,10 +356,9 @@ mod tests {
             }
         }
 
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
-            let mut entity = None;
-            let handle = gpui_kit::open_window(
+            gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Default::default(),
@@ -368,16 +367,10 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |_, cx| {
-                    let v = cx.new(|_| Switcher { page: 0 });
-                    entity = Some(v.clone());
-                    v
-                },
+                |_, cx| cx.new(|_| Switcher { page: 0 }),
             )
-            .unwrap()
-            .0;
-            (handle, entity.unwrap())
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             let rest_x = f32::from(w.find("panel-0").bounds().origin.x);

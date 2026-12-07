@@ -1644,7 +1644,7 @@ mod tests {
                 )
             }
         }
-        let (handle, pane) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -1655,8 +1655,8 @@ mod tests {
                     to: 3,
                 })
             })
-            .unwrap()
         });
+        let (handle, pane) = cx.foreground_executor().block_test(open).unwrap();
         let mut render = |shown, from, to, reduced| {
             cx.update_window(handle, |_, w, cx| {
                 cx.set_reduce_motion(reduced);
@@ -1785,7 +1785,7 @@ mod tests {
             }
         }
 
-        let handle = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init_gallery(crate::preferences::ThemePreference::Light, cx);
             gpui_kit::open_window(
@@ -1799,9 +1799,8 @@ mod tests {
                 cx,
                 |_, cx| cx.new(|_| Tabs { selected: 0 }),
             )
-            .unwrap()
-            .0
         });
+        let handle = cx.foreground_executor().block_test(open).unwrap().0;
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             let start = w.find("sel-indicator").bounds();
@@ -1868,7 +1867,7 @@ mod tests {
                     .child(super::navigation_pane("p3-pane", parts, window, cx))
             }
         }
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(false);
@@ -1890,8 +1889,8 @@ mod tests {
                     })
                 },
             )
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, w, cx| w.render_frame(cx))
             .unwrap();
         // Body → Footer: outgoing stays in body viewport, incoming stays in footer.
@@ -2038,7 +2037,7 @@ mod tests {
             }
         }
         let clicks = Rc::new(Cell::new(0));
-        let (handle, pane) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             let clicks = clicks.clone();
@@ -2048,8 +2047,8 @@ mod tests {
                     clicks,
                 })
             })
-            .unwrap()
         });
+        let (handle, pane) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             assert_eq!(w.find("new").disabled(), Some(true));

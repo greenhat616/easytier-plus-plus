@@ -410,7 +410,7 @@ pub(super) fn capture_screenshots(
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(super) fn capture_narrow_date(cx: &mut gpui_kit::HeadlessAppContext, output: &std::path::Path) {
     use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size, test::TestWindowExt as _};
-    let (handle, _) = cx.update(|cx| {
+    let open = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -424,8 +424,8 @@ pub(super) fn capture_narrow_date(cx: &mut gpui_kit::HeadlessAppContext, output:
             cx,
             |_, cx| cx.new(|_| expiry_picker()),
         )
-        .unwrap()
     });
+    let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
     cx.update_window(handle, |_, w, cx| {
         crate::theme::set_preference(crate::preferences::ThemePreference::Light, w, cx);
         w.render_frame(cx);
@@ -475,7 +475,7 @@ mod tests {
         }
     }
     fn gallery(cx: &mut TestAppContext) -> GalleryTest<'_> {
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             cx.set_reduce_motion(true);
@@ -490,8 +490,8 @@ mod tests {
                 cx,
                 |w, c| c.new(|c| Gallery::new(w, c)),
             )
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         GalleryTest { cx, handle, view }
     }
     fn open(id: &'static str, w: &mut Window, cx: &mut App) {

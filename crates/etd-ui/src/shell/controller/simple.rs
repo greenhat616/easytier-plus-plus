@@ -306,6 +306,9 @@ impl UiController {
     }
 
     fn open_members_window(&self, columns: members::Columns, cx: &mut App) {
+        if self.pending_members.get().is_some() {
+            return;
+        }
         if let Some(h) = *self.members_window.borrow()
             && h.update(cx, |_, w, _| w.activate_window()).is_ok()
         {
@@ -315,36 +318,82 @@ impl UiController {
             tracing::warn!(%error, "cannot open the members window");
             return;
         }
-        if let Ok(handle) = members::open(self.clone(), columns, cx) {
-            *self.members_window.borrow_mut() = Some(handle);
-            let ctrl = self.clone();
-            let subscription = cx.on_window_closed(move |cx, id| {
-                if ctrl
-                    .members_window
-                    .borrow()
-                    .is_some_and(|h| h.window_id() == id)
-                {
-                    ctrl.members_window.borrow_mut().take();
-                    ctrl.member_close_subscription.borrow_mut().take();
-                    ctrl.sync_pro_watches(cx);
-                    ctrl.sync_members(cx);
+        let generation = self.members_generation.get().wrapping_add(1);
+        self.members_generation.set(generation);
+        self.pending_members.set(Some(generation));
+        let ctrl = self.clone();
+        cx.spawn(async move |cx| {
+            let open = cx.update(|cx| {
+                if ctrl.pending_members.get() != Some(generation) {
+                    return None;
                 }
+                let opened_ctrl = ctrl.clone();
+                Some(members::open(
+                    ctrl.clone(),
+                    columns,
+                    cx,
+                    move |window, cx| {
+                        if opened_ctrl.pending_members.get() != Some(generation) {
+                            window.remove_window();
+                            return;
+                        }
+                        *opened_ctrl.members_window.borrow_mut() = Some(window.window_handle());
+                        let close_ctrl = opened_ctrl.clone();
+                        let subscription = cx.on_window_closed(move |cx, id| {
+                            if close_ctrl
+                                .members_window
+                                .borrow()
+                                .is_some_and(|h| h.window_id() == id)
+                            {
+                                close_ctrl.pending_members.set(None);
+                                close_ctrl.members_window.borrow_mut().take();
+                                close_ctrl.member_close_subscription.borrow_mut().take();
+                                close_ctrl.sync_pro_watches(cx);
+                                close_ctrl.sync_members(cx);
+                            }
+                        });
+                        *opened_ctrl.member_close_subscription.borrow_mut() = Some(subscription);
+                    },
+                ))
             });
-            *self.member_close_subscription.borrow_mut() = Some(subscription);
-            self.sync_pro_watches(cx);
-            self.sync_members(cx);
-        }
+            let Some(open) = open else {
+                return;
+            };
+            let result = open.await;
+            cx.update(|cx| {
+                if ctrl.pending_members.get() != Some(generation) {
+                    return;
+                }
+                ctrl.pending_members.set(None);
+                if let Err(error) = result {
+                    tracing::warn!(%error, "cannot open the members window");
+                    ctrl.release_gpu_when_idle(cx);
+                }
+                ctrl.sync_pro_watches(cx);
+                ctrl.sync_members(cx);
+            });
+        })
+        .detach();
+        self.sync_pro_watches(cx);
+        self.sync_members(cx);
     }
 
     pub fn members_window(&self) -> Option<AnyWindowHandle> {
         *self.members_window.borrow()
     }
 
+    pub(super) fn members_open_or_opening(&self) -> bool {
+        self.members_window().is_some() || self.pending_members.get().is_some()
+    }
+
     pub(super) fn close_members(&self, cx: &mut App) {
+        self.pending_members.set(None);
         self.member_close_subscription.borrow_mut().take();
         let handle = self.members_window.borrow_mut().take();
         if let Some(handle) = handle {
             let _ = handle.update(cx, |_, w, _| w.remove_window());
+        } else {
+            self.release_gpu_when_idle(cx);
         }
     }
 
@@ -355,7 +404,7 @@ impl UiController {
         let active = m.mode == Some(UiMode::Simple)
             && !m.choosing_privilege
             && !self.window_tray.borrow().is_exiting()
-            && (lobby_visible || self.members_window().is_some() || self.notifications_enabled(cx));
+            && (lobby_visible || self.members_open_or_opening() || self.notifications_enabled(cx));
         let next = if active {
             m.simple_instance.clone()
         } else {

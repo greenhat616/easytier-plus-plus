@@ -721,7 +721,7 @@ mod tests {
     /// alone does not move on Ctrl+wheel.
     #[gpui_kit::test]
     fn one_wheel_event_scrolls_one_axis(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
@@ -732,8 +732,8 @@ mod tests {
                     covered: false,
                 })
             })
-            .unwrap()
         });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
         // Which of the three viewers have moved from the start.
         let moved = |cx: &mut TestAppContext| {
             view.read_with(cx, |v, _| {
@@ -850,7 +850,7 @@ mod tests {
     /// header fixed while scrolling.
     #[gpui_kit::test]
     fn page_scroll_keeps_header_fixed_and_bar_on_pane_edge(cx: &mut TestAppContext) {
-        let (handle, _) = cx.update(|cx| {
+        let open = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install_palette(cx);
             gpui_kit::open_window(
@@ -864,8 +864,8 @@ mod tests {
                 cx,
                 |_, cx| cx.new(|_| PageScrollView),
             )
-            .unwrap()
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             let pane = w.find("ps-pane").bounds();

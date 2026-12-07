@@ -40,7 +40,7 @@ fn open(
     store: StateStore,
     target: LogTarget,
 ) -> (AnyWindowHandle, Entity<PageWindow>) {
-    cx.update(|cx| {
+    let open = cx.update(|cx| {
         gpui_kit::init(cx);
         etd_ui::theme::install_palette(cx);
         cx.set_reduce_motion(true);
@@ -60,8 +60,8 @@ fn open(
             cx,
             |_, cx| cx.new(|_| PageWindow { model, target }),
         )
-        .unwrap()
-    })
+    });
+    cx.foreground_executor().block_test(open).unwrap()
 }
 
 fn network(id: &str) -> LogTarget {

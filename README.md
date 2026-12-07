@@ -187,11 +187,9 @@ Prerequisites:
   needs (the `check` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
   lists the Debian packages).
 
-Initialize the pinned dependency submodule after cloning (or clone with
-`git clone --recurse-submodules`):
+Build from the pinned workspace dependencies:
 
 ```sh
-git submodule update --init
 cargo build --workspace --locked
 cargo run -p etd-ui                       # desktop app
 cargo run -p etd-host -- run --mode user  # a user host in the foreground

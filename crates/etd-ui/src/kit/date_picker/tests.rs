@@ -54,7 +54,7 @@ fn calendar_math_handles_leap_years_week_starts_and_bounds() {
 fn keyboard_pointer_and_dismissal_share_the_bounded_selection(cx: &mut TestAppContext) {
     let jan = date(2024, 1, 31);
     let end = date(2024, 3, 2);
-    let (handle, picker) = cx.update(|cx| {
+    let open = cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::install_palette(cx);
         cx.set_reduce_motion(true);
@@ -67,12 +67,12 @@ fn keyboard_pointer_and_dismissal_share_the_bounded_selection(cx: &mut TestAppCo
                 ..Default::default()
             },
             cx,
-            |_, cx| {
+            move |_, cx| {
                 cx.new(|_| DatePicker::new("expiry", "Expiry", Some(jan), Some(jan), Some(end)))
             },
         )
-        .unwrap()
     });
+    let (handle, picker) = cx.foreground_executor().block_test(open).unwrap();
     let changes = Rc::new(RefCell::new(Vec::new()));
     let received = changes.clone();
     let _subscription = cx.update(|cx| {

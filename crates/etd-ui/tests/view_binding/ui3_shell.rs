@@ -51,6 +51,10 @@ fn hosted_mode_switches_handoff_the_selected_room_and_its_watch(cx: &mut TestApp
         // Keep the members view visible while opening Settings so the switch
         // itself must release an active members-only subscription.
         w.click("simple-open-members", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(harness.window, |_, w, cx| {
         w.click("simple-settings", cx);
         assert!(harness.controller.members_window().is_some());
         assert!(harness.drain_commands().is_empty());
@@ -903,7 +907,7 @@ fn capture_product_layout_screenshots() {
         };
         let (tray, _, _) = FakeTray::available();
         let (installer, _) = FakeInstaller::ok();
-        let (handle, controller) = cx.update(|cx| {
+        let (open, controller) = cx.update(|cx| {
             gpui_kit::init(cx);
             etd_ui::theme::install_palette(cx);
             let controller = UiController::new_for_window(
@@ -923,7 +927,8 @@ fn capture_product_layout_screenshots() {
                 cx,
             );
             cx.set_reduce_motion(true);
-            let (handle, _) = gpui_kit::open_window(
+            let view_controller = controller.clone();
+            let open = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Default::default(),
@@ -934,11 +939,11 @@ fn capture_product_layout_screenshots() {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| MainView::new(controller.clone(), window, cx)),
-            )
-            .unwrap();
-            (handle, controller)
+                move |window, cx| cx.new(|cx| MainView::new(view_controller, window, cx)),
+            );
+            (open, controller)
         });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("pro-settings", cx);
