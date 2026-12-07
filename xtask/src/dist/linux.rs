@@ -18,6 +18,10 @@ use super::{Payload, placeholders};
 const TEMPLATE: &str = "packaging/linux/nfpm.yaml.tmpl";
 const SCRIPT: &str = "packaging/linux/scripts/maintainer.sh";
 const ICONS: &str = "packaging/assets/icons/hicolor";
+const SKILL_FILES: [&str; 2] = [
+    "skills/edpp-ctl/SKILL.md",
+    "skills/edpp-ctl/references/apply-file.md",
+];
 const ICON_SIZES: [&str; 7] = [
     "16x16", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256",
 ];
@@ -340,6 +344,10 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<V
         let icon = root.join(ICONS).join(size).join("apps/easytierpp.png");
         ensure!(icon.is_file(), "missing icon {}", icon.display());
     }
+    for skill in SKILL_FILES {
+        let path = root.join(skill);
+        ensure!(path.is_file(), "missing skill file {}", path.display());
+    }
     let template = fs::read_to_string(root.join(TEMPLATE))
         .context(TEMPLATE)?
         .replace("\r\n", "\n");
@@ -451,6 +459,10 @@ mod tests {
             "/usr/lib/easytierpp\n",
             "/usr/lib/easytierpp/cores\n",
             "\"/usr/lib/easytierpp/cores/2.7.1\"\n",
+            "/usr/share/easytierpp\n",
+            "/usr/share/easytierpp/skills\n",
+            "/usr/share/easytierpp/skills/edpp-ctl\n",
+            "/usr/share/easytierpp/skills/edpp-ctl/references\n",
         ] {
             assert!(
                 text.contains(&format!(
@@ -459,6 +471,10 @@ mod tests {
                 "{dir}"
             );
         }
+        assert!(text.contains("dst: /usr/share/easytierpp/skills/edpp-ctl/SKILL.md"));
+        assert!(
+            text.contains("dst: /usr/share/easytierpp/skills/edpp-ctl/references/apply-file.md")
+        );
         assert!(text.contains("dst: /usr/bin/edpp-ctl\n    type: symlink"));
         assert!(text.contains("dst: /usr/share/applications/easytierpp.desktop"));
         for size in ICON_SIZES {

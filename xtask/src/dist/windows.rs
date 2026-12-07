@@ -19,6 +19,9 @@ use std::process::Command;
 const TEMPLATE: &str = "packaging/windows/Product.wxs.tmpl";
 /// The product icon (Add/Remove Programs), relative to the workspace root.
 const ICON: &str = "packaging/assets/icons/app.ico";
+/// Bundled AI agent skill files, relative to the workspace root.
+const SKILLS: &str = "skills";
+const SKILL_FILES: [&str; 2] = ["edpp-ctl/SKILL.md", "edpp-ctl/references/apply-file.md"];
 /// The pinned WiX release; CI installs exactly this version.
 pub(crate) const WIX_VERSION: &str = "7.0.1";
 const WIX_EULA: &str = "wix7";
@@ -85,7 +88,13 @@ fn identifier(name: &str) -> String {
     format!("Core_{body}")
 }
 
-fn render(template: &str, payload: &Payload, payload_dir: &str, icon: &str) -> Result<String> {
+fn render(
+    template: &str,
+    payload: &Payload,
+    payload_dir: &str,
+    icon: &str,
+    skills: &str,
+) -> Result<String> {
     let mut components = String::new();
     let mut ids = BTreeSet::new();
     for name in &payload.core_files {
@@ -107,6 +116,7 @@ fn render(template: &str, payload: &Payload, payload_dir: &str, icon: &str) -> R
         ("@CORE_VERSION@", escape(&payload.core_version)),
         ("@CORE_COMPONENTS@", components.trim_end().to_owned()),
         ("@ICON@", escape(icon)),
+        ("@SKILLS@", escape(skills)),
     ];
     // Check the template's placeholders before filling any in: a value
     // (such as a payload path) may itself contain an at sign.
@@ -180,9 +190,15 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
         "{ICON} is not a Windows icon file"
     );
     let icon = icon.to_str().context("icon path is not UTF-8")?;
+    let skills = std::path::absolute(root.join(SKILLS))?;
+    for file in SKILL_FILES {
+        let path = skills.join(file);
+        ensure!(path.is_file(), "missing skill file {}", path.display());
+    }
+    let skills = skills.to_str().context("skills path is not UTF-8")?;
     let template = fs::read_to_string(root.join(TEMPLATE)).context(TEMPLATE)?;
     let source = payload.out.join("Product.wxs");
-    fs::write(&source, render(&template, payload, dir, icon)?)?;
+    fs::write(&source, render(&template, payload, dir, icon, skills)?)?;
     println!("rendered {}", source.display());
     if dry_run {
         return Ok(None);
@@ -323,6 +339,7 @@ mod tests {
             &payload(),
             r"C:\b & c\payload",
             r"C:\r\app.ico",
+            r"C:\r\skills",
         )
         .unwrap();
         assert!(text.contains(r#"<Icon Id="ProductIcon" SourceFile="C:\r\app.ico" />"#));
@@ -330,6 +347,8 @@ mod tests {
         assert!(text.contains(r#"Version="0.2.3""#), "{text}");
         assert!(text.contains(r#"Name="2.7.1""#));
         assert!(text.contains(r#"Source="C:\b &amp; c\payload\edpp-host.exe""#));
+        assert!(text.contains(r#"Source="C:\r\skills\edpp-ctl\SKILL.md""#));
+        assert!(text.contains(r#"Source="C:\r\skills\edpp-ctl\references\apply-file.md""#));
         for name in &payload().core_files {
             let id = identifier(name);
             assert!(
@@ -340,6 +359,17 @@ mod tests {
             );
         }
         assert!(!text.contains('@'));
+    }
+
+    #[test]
+    fn the_ctl_component_manages_machine_path() {
+        let text = template();
+        let ctl = &text[text.find(r#"<Component Id="EtdCtl">"#).unwrap()..];
+        let ctl = &ctl[..ctl.find("</Component>").unwrap()];
+        assert!(
+            ctl.contains(r#"<Environment Id="EdppCtlPath" Name="PATH" Value="[INSTALLFOLDER]""#)
+        );
+        assert!(ctl.contains(r#"Permanent="no" Part="last" Action="set" System="yes""#));
     }
 
     #[test]
@@ -528,11 +558,12 @@ mod tests {
             &payload(),
             r"C:\Users\me@example\payload",
             "i@c.ico",
+            r"C:\Users\me@example\skills",
         )
         .unwrap();
         assert!(text.contains(r"C:\Users\me@example\payload\edpp-host.exe"));
         let broken = template().replace("@CORE_VERSION@", "@CORE_VERSIONS@");
-        assert!(render(&broken, &payload(), "C:\\p", "i.ico").is_err());
+        assert!(render(&broken, &payload(), "C:\\p", "i.ico", "C:\\s").is_err());
     }
 
     #[test]
@@ -562,6 +593,6 @@ mod tests {
     fn colliding_bundle_identifiers_are_refused() {
         let mut payload = payload();
         payload.core_files = vec!["a-b.dll".into(), "a_b.dll".into()];
-        assert!(render(&template(), &payload, "C:\\p", "i.ico").is_err());
+        assert!(render(&template(), &payload, "C:\\p", "i.ico", "C:\\s").is_err());
     }
 }
