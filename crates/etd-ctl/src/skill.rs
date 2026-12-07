@@ -200,6 +200,22 @@ enum LinkKind {
     Junction(PathBuf),
 }
 
+impl LinkKind {
+    fn into_target(self) -> PathBuf {
+        #[cfg(windows)]
+        {
+            match self {
+                Self::Symlink(target) | Self::Junction(target) => target,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let Self::Symlink(target) = self;
+            target
+        }
+    }
+}
+
 fn inspect_link(path: &Path) -> io::Result<Option<LinkKind>> {
     #[cfg(windows)]
     if let Some(target) = etd_sysfx_os::junction::read_target(path)? {
@@ -306,11 +322,7 @@ pub fn inspect_agent(
             display_path(&link_path)
         ))
     })? {
-        let raw_target = match kind {
-            LinkKind::Symlink(target) => target,
-            #[cfg(windows)]
-            LinkKind::Junction(target) => target,
-        };
+        let raw_target = kind.into_target();
         let resolved = resolve_link_target(&link_path, &raw_target);
         let state = if !is_valid_skill_bundle(&resolved) {
             SkillState::BrokenLink
@@ -543,11 +555,12 @@ pub fn check_path_in_dirs(exe: &Path, dirs: impl IntoIterator<Item = PathBuf>) -
 }
 
 fn current_path_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|val| std::env::split_paths(&val).collect())
         .unwrap_or_default();
     #[cfg(windows)]
-    {
+    let dirs = {
+        let mut dirs = dirs;
         // Also inspect live Windows registry PATH values so a user who just
         // installed or edited System Environment Variables sees the change
         // without restarting the desktop app.
@@ -559,7 +572,8 @@ fn current_path_dirs() -> Vec<PathBuf> {
                 dirs.push(dir);
             }
         }
-    }
+        dirs
+    };
     dirs
 }
 
