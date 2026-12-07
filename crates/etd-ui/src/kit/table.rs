@@ -3,7 +3,7 @@
 use crate::{
     kit::{
         layout::scroll_viewer_horizontal,
-        theme_transition::{self, DELETE_FADE, Move},
+        theme_transition::{self, DELETE_FADE, Move, RepositionOrigin},
         ui::keyboard_focus,
     },
     theme,
@@ -268,6 +268,9 @@ pub struct DataTable {
     /// Optional ancestor page scroller used to reveal the details pane on selection.
     reveal_scroll: Option<ScrollHandle>,
     reveal_pending: Rc<Cell<bool>>,
+    /// Increments only when visible row order or membership changes, so
+    /// page transitions and scrolling never trigger row reposition slides.
+    layout_generation: u64,
     height: Pixels,
 }
 
@@ -288,6 +291,7 @@ impl DataTable {
             row_ids: vec![],
             added_at: HashMap::new(),
             presentation: None,
+            layout_generation: 0,
             height,
         }
     }
@@ -322,9 +326,13 @@ impl DataTable {
     }
 
     fn sort_column(&mut self, col: usize) {
+        let previous = self.order.clone();
         let descending = self.sort == Some((col, false));
         self.sort = Some((col, descending));
         self.apply_sort();
+        if self.order != previous {
+            self.layout_generation = self.layout_generation.wrapping_add(1);
+        }
         self.list.remeasure();
         if let Some(pos) = self.order.iter().position(|ix| Some(*ix) == self.selected) {
             self.list.scroll_to_reveal_item(pos);
@@ -417,6 +425,7 @@ impl DataTable {
         row: usize,
         widths: &[Pixels],
         focus: &gpui_kit::FocusHandle,
+        origin: &RepositionOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -591,7 +600,14 @@ impl DataTable {
             } else {
                 (item, self.added_at.get(&key).copied())
             };
-            return theme_transition::reposition_row(key, presentation.movement, item, added_at);
+            return theme_transition::reposition_row(
+                key,
+                presentation.movement,
+                origin,
+                self.layout_generation,
+                item,
+                added_at,
+            );
         }
         item.into_any_element()
     }
@@ -751,6 +767,15 @@ impl RenderOnce for LiveTable {
                             .map(|col| (col, descending))
                     });
                 }
+                let had_presentation = t.presentation.is_some();
+                let previous_order: Vec<SharedString> = if had_presentation {
+                    t.order
+                        .iter()
+                        .filter_map(|&i| t.row_ids.get(i).cloned())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 t.update_arrivals(&ids, cx.background_executor().now(), reduced);
                 t.presentation = presentation;
                 if t.rows.len() != rows.len() {
@@ -764,6 +789,18 @@ impl RenderOnce for LiveTable {
                 t.rows = rows;
                 t.row_ids = ids;
                 t.apply_sort();
+                if had_presentation {
+                    let next_order: Vec<&SharedString> =
+                        t.order.iter().filter_map(|&i| t.row_ids.get(i)).collect();
+                    if previous_order.len() != next_order.len()
+                        || previous_order
+                            .iter()
+                            .zip(next_order)
+                            .any(|(prev, next)| prev != next)
+                    {
+                        t.layout_generation = t.layout_generation.wrapping_add(1);
+                    }
+                }
                 cx.notify();
             });
         }
@@ -846,20 +883,25 @@ impl Render for DataTable {
         let view = cx.entity();
         let state = self.list.clone();
         let height = self.height;
+        let origin = RepositionOrigin::new();
+        let row_origin = origin.clone();
         let key_down = cx.listener(Self::key_down);
         let body = keyboard_focus(id, move |focus| {
             let handle = focus.clone();
             div()
                 .id(id)
                 .test_support()
+                .relative()
                 .w_full()
                 .min_w(total_width)
                 .track_focus(focus)
                 .on_key_down(key_down)
+                .child(origin.probe())
                 .child(
                     list(state, move |pos, window, cx| {
+                        let row_origin = row_origin.clone();
                         view.update(cx, |this, cx| {
-                            this.row(this.order[pos], &widths, &handle, window, cx)
+                            this.row(this.order[pos], &widths, &handle, &row_origin, window, cx)
                         })
                     })
                     .w_full()
@@ -1196,5 +1238,418 @@ mod tests {
             snapshot(&["a"], later, false).get(&SharedString::from("a")),
             Some(&later)
         );
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_and_reentering_page_start_no_row_reposition_animation(cx: &mut TestAppContext) {
+        use crate::kit::{
+            layout::{ScrollSize, scroll_viewer_area},
+            page_transition::{PageTransition, page_frame},
+        };
+        use gpui_kit::{
+            Bounds, InputEvent as _, Modifiers, MouseMoveEvent, ScrollDelta, ScrollEvent,
+            WindowBounds, size,
+        };
+
+        struct TablePage {
+            page: usize,
+            scroll: ScrollHandle,
+            rows: Vec<(SharedString, Row)>,
+            styles: Vec<RowStyle>,
+        }
+        impl TablePage {
+            fn new() -> Self {
+                let mut rows = Vec::new();
+                let mut styles = Vec::new();
+                for ix in 0..8usize {
+                    rows.push((
+                        SharedString::from(format!("live-row-{ix}")),
+                        Row {
+                            cells: vec![
+                                SharedString::from(format!("node-{ix:02}")),
+                                SharedString::from(format!("10.0.0.{}", ix + 1)),
+                                SharedString::from("UDP"),
+                            ],
+                            details: vec![],
+                        },
+                    ));
+                    styles.push(RowStyle {
+                        tag: None,
+                        leaving: None,
+                        numeric: vec![None, None, None],
+                    });
+                }
+                Self {
+                    page: 0,
+                    scroll: ScrollHandle::new(),
+                    rows,
+                    styles,
+                }
+            }
+        }
+        impl Render for TablePage {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let entity = cx.entity();
+                page_frame(
+                    "test-table-page-frame",
+                    self.page,
+                    PageTransition::SlideFromRight,
+                    false,
+                    move |page, _, cx| {
+                        if page != 0 {
+                            return div()
+                                .id("other-page")
+                                .test_support()
+                                .size_full()
+                                .child("Other")
+                                .into_any_element();
+                        }
+                        let this = entity.read(cx);
+                        let rows = this
+                            .rows
+                            .iter()
+                            .map(|(id, row)| {
+                                (
+                                    id.clone(),
+                                    Row {
+                                        cells: row.cells.clone(),
+                                        details: row.details.clone(),
+                                    },
+                                )
+                            })
+                            .collect();
+                        let styles = this
+                            .styles
+                            .iter()
+                            .map(|s| RowStyle {
+                                tag: s.tag.clone(),
+                                leaving: s.leaving,
+                                numeric: s.numeric.clone(),
+                            })
+                            .collect();
+                        let table = LiveTable {
+                            id: "live-nodes",
+                            scope: "room-a".into(),
+                            columns: vec![
+                                Column {
+                                    label: "Name".into(),
+                                    width: px(220.),
+                                },
+                                Column {
+                                    label: "IP".into(),
+                                    width: px(220.),
+                                },
+                                Column {
+                                    label: "Protocol".into(),
+                                    width: px(220.),
+                                },
+                            ],
+                            rows,
+                            height: px(160.),
+                            presentation: Presentation {
+                                columns: vec!["name", "ip", "protocol"],
+                                rows: styles,
+                                movement: Move::reposition(0),
+                            },
+                            reveal_scroll: None,
+                        };
+                        scroll_viewer_area(
+                            "outer-page-scroll",
+                            ScrollSize::Full,
+                            &this.scroll,
+                            div()
+                                .p_4()
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .child(div().flex_shrink_0().child(table))
+                                .child(div().flex_shrink_0().h(px(400.))),
+                            cx,
+                        )
+                        .into_any_element()
+                    },
+                )
+            }
+        }
+
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(false);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(480.), px(320.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| TablePage::new()),
+            )
+            .unwrap()
+        });
+
+        let wheel = |w: &mut Window,
+                     id: &'static str,
+                     delta: gpui_kit::Point<f32>,
+                     control: bool,
+                     cx: &mut App| {
+            let pos = w.find(id).bounds().center();
+            let _ = w.dispatch_event(
+                MouseMoveEvent {
+                    position: pos,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            let _ = w.dispatch_event(
+                ScrollEvent {
+                    position: pos,
+                    delta: ScrollDelta::Lines(delta),
+                    modifiers: Modifiers {
+                        control,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.render_frame(cx);
+        };
+
+        // Initial settle.
+        let (rest_gap_y, rest_row_pitch) = cx
+            .update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                w.render_frame(cx);
+                let hdr = w.find("live-nodes-header-name").bounds();
+                let r0 = w.find("live-row-0").bounds();
+                let r1 = w.find("live-row-1").bounds();
+                assert!((r0.left() - hdr.left()).abs() < px(1.));
+                (r0.top() - hdr.bottom(), r1.top() - r0.top())
+            })
+            .unwrap();
+
+        // 1. Leave page -> re-enter via SlideFromRight: rows stay locked to header on every frame.
+        cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.page = 1;
+                cx.notify();
+            });
+        });
+        for _ in 0..10 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+                .unwrap();
+        }
+        cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.page = 0;
+                cx.notify();
+            });
+        });
+        cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        for step_ix in 1..=25 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                if let (Some(hdr), Some(r0)) = (
+                    w.try_find("live-nodes-header-name"),
+                    w.try_find("live-row-0"),
+                ) {
+                    let dx = (r0.bounds().left() - hdr.bounds().left()).abs();
+                    let dy = ((r0.bounds().top() - hdr.bounds().bottom()) - rest_gap_y).abs();
+                    assert!(
+                        dx < px(1.) && dy < px(1.),
+                        "page re-entry frame {step_ix}: row drifted from header (dx={dx:?}, dy={dy:?})"
+                    );
+                }
+            })
+            .unwrap();
+        }
+
+        // 2. Outer page vertical wheel scroll: rows stay locked to header, no lag/slide.
+        // Dispatch at the bottom of the outer scroller (below the 160 px table)
+        // so the outer page scrolls rather than the inner table list.
+        let hdr_top_before_outer = cx
+            .update_window(handle, |_, w, _| {
+                w.find("live-nodes-header-name").bounds().top()
+            })
+            .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            let bounds = w.find("outer-page-scroll").bounds();
+            let pos = point(bounds.center().x, bounds.bottom() - px(12.));
+            let _ = w.dispatch_event(
+                MouseMoveEvent {
+                    position: pos,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            let _ = w.dispatch_event(
+                ScrollEvent {
+                    position: pos,
+                    delta: ScrollDelta::Lines(point(0., -3.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.render_frame(cx);
+        })
+        .unwrap();
+        let hdr_top_after_outer = cx
+            .update_window(handle, |_, w, _| {
+                w.find("live-nodes-header-name").bounds().top()
+            })
+            .unwrap();
+        assert!(
+            hdr_top_after_outer < hdr_top_before_outer,
+            "outer page scroll should move table upward: {hdr_top_before_outer:?} -> {hdr_top_after_outer:?}"
+        );
+        for step_ix in 1..=6 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                let hdr = w.find("live-nodes-header-name").bounds();
+                let r0 = w.find("live-row-0").bounds();
+                let dy = ((r0.top() - hdr.bottom()) - rest_gap_y).abs();
+                assert!(
+                    dy < px(1.),
+                    "outer page scroll frame {step_ix}: row drifted from header (dy={dy:?})"
+                );
+            })
+            .unwrap();
+        }
+        // Scroll outer page back to top so the header stays in view for the next checks.
+        cx.update(|cx| {
+            view.read(cx).scroll.set_offset(point(px(0.), px(0.)));
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+
+        // 3. Horizontal table Ctrl+wheel scroll: rows stay locked horizontally to header.
+        let hdr_left_before_h = cx
+            .update_window(handle, |_, w, _| {
+                w.find("live-nodes-header-name").bounds().left()
+            })
+            .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            wheel(w, "live-nodes", point(0., -3.), true, cx);
+        })
+        .unwrap();
+        let hdr_left_after_h = cx
+            .update_window(handle, |_, w, _| {
+                w.find("live-nodes-header-name").bounds().left()
+            })
+            .unwrap();
+        assert!(
+            hdr_left_after_h < hdr_left_before_h,
+            "Ctrl+wheel should scroll table horizontally: {hdr_left_before_h:?} -> {hdr_left_after_h:?}"
+        );
+        for step_ix in 1..=6 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                let hdr = w.find("live-nodes-header-name").bounds();
+                let r0 = w.find("live-row-0").bounds();
+                let dx = (r0.left() - hdr.left()).abs();
+                assert!(
+                    dx < px(1.),
+                    "horizontal scroll frame {step_ix}: row drifted from header (dx={dx:?})"
+                );
+            })
+            .unwrap();
+        }
+        // Scroll horizontally back to 0 so the first column header is clickable.
+        cx.update_window(handle, |_, w, cx| {
+            wheel(w, "live-nodes", point(0., 6.), true, cx);
+        })
+        .unwrap();
+
+        // 4. Vertical table wheel scroll: rows settle immediately with no post-scroll drift.
+        let (top_before_v, top_after_scroll) = cx
+            .update_window(handle, |_, w, cx| {
+                let before = w.find("live-row-2").bounds().top();
+                wheel(w, "live-nodes", point(0., -2.), false, cx);
+                (before, w.find("live-row-2").bounds().top())
+            })
+            .unwrap();
+        assert!(
+            top_after_scroll < top_before_v,
+            "plain wheel on table should scroll vertically: {top_before_v:?} -> {top_after_scroll:?}"
+        );
+        for step_ix in 1..=6 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                let cur = w.find("live-row-2").bounds().top();
+                let dy = (cur - top_after_scroll).abs();
+                assert!(
+                    dy < px(1.),
+                    "vertical table scroll frame {step_ix}: row drifted after scroll (dy={dy:?})"
+                );
+            })
+            .unwrap();
+        }
+        // Scroll table back to top before testing a real structural sort.
+        cx.update_window(handle, |_, w, cx| {
+            wheel(w, "live-nodes", point(0., 4.), false, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+
+        // 5. Real structural change (sorting reverse) DOES animate rows smoothly.
+        let r2_before = cx
+            .update_window(handle, |_, w, cx| {
+                w.click("live-nodes-header-name", cx);
+                w.render_frame(cx);
+                let top = w.find("live-row-2").bounds().top();
+                // Second click reverses order (row 2 moves from slot 2 to slot 5).
+                w.click("live-nodes-header-name", cx);
+                w.render_frame(cx);
+                top
+            })
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(60));
+        cx.run_until_parked();
+        let mid_sort = cx
+            .update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                w.try_find("live-row-4").map(|n| n.bounds().top())
+            })
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(450));
+        cx.run_until_parked();
+        let settled_sort = cx
+            .update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                w.find("live-row-4").bounds().top()
+            })
+            .unwrap();
+        assert!(
+            rest_row_pitch > px(20.),
+            "sanity: row pitch={rest_row_pitch:?}"
+        );
+        // Row 4 moved upward from slot 4 to slot 3 on descending sort.
+        if let Some(mid) = mid_sort {
+            assert!(
+                mid > settled_sort,
+                "expected real sort to animate row-4 upward: mid={mid:?} settled={settled_sort:?} r2_before={r2_before:?}"
+            );
+        }
     }
 }

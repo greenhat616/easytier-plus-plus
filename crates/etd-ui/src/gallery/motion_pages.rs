@@ -26,7 +26,8 @@ use crate::kit::{
     motion::{PopupKind, PopupMotion},
     page_transition::{PageTransition, page_frame},
     theme_transition::{
-        Arrival, CONTENT_FADE, DELETE_FADE, Move, arrive, leaving_opacity, reposition,
+        Arrival, CONTENT_FADE, DELETE_FADE, Move, RepositionOrigin, arrive, leaving_opacity,
+        reposition,
     },
     ui::{BtnStyle, action_button},
 };
@@ -44,6 +45,7 @@ pub(super) struct MotionDemo {
     pub(super) entrance_items: Vec<(u32, usize)>,
     pub(super) next_id: u32,
     pub(super) green_hidden: bool,
+    pub(super) reposition_gen: u64,
     /// Content demo: the data generation, and the previous one while it
     /// fades out.
     pub(super) content_gen: u32,
@@ -79,6 +81,7 @@ impl MotionDemo {
             entrance_items: Vec::new(),
             next_id: 100,
             green_hidden: false,
+            reposition_gen: 0,
             content_gen: 0,
             content_old: None,
             list: (0..10).collect(),
@@ -518,10 +521,13 @@ pub(super) fn theme_transitions_page(
         ));
 
     // RepositionThemeTransition: only the blue square has it.
+    let reposition_origin = RepositionOrigin::new();
     let reposition_row = div()
+        .relative()
         .flex()
         .flex_row()
         .gap(px(10.))
+        .child(reposition_origin.probe())
         .child(square(
             "reposition-red".into(),
             75.,
@@ -537,6 +543,8 @@ pub(super) fn theme_transitions_page(
         .child(reposition(
             "reposition-blue-move",
             Move::reposition(0),
+            &reposition_origin,
+            m.reposition_gen,
             square(
                 "reposition-blue".into(),
                 75.,
@@ -549,6 +557,7 @@ pub(super) fn theme_transitions_page(
         cx,
         |this, _| {
             this.motion.green_hidden = !this.motion.green_hidden;
+            this.motion.reposition_gen = this.motion.reposition_gen.wrapping_add(1);
         },
     );
 
@@ -622,7 +631,26 @@ pub(super) fn theme_transitions_page(
     } else {
         Move::close_gap()
     };
-    let mut list = div().id("add-delete-list").test_support().flex().flex_col();
+    let shown_ids: Vec<u32> = shown.iter().map(|(id, _)| *id).collect();
+    let list_gen = {
+        let initial_ids = shown_ids.clone();
+        let tracker = window.use_keyed_state("add-delete-list-gen", cx, |_, _| (initial_ids, 0u64));
+        tracker.update(cx, |(prev, generation), _| {
+            if *prev != shown_ids {
+                *prev = shown_ids;
+                *generation = generation.wrapping_add(1);
+            }
+            *generation
+        })
+    };
+    let list_origin = RepositionOrigin::new();
+    let mut list = div()
+        .id("add-delete-list")
+        .test_support()
+        .relative()
+        .flex()
+        .flex_col()
+        .child(list_origin.probe());
     for (id, leaving) in shown {
         let text = div()
             .id(SharedString::from(format!("add-delete-item-{id}")))
@@ -646,6 +674,8 @@ pub(super) fn theme_transitions_page(
         list = list.child(reposition(
             SharedString::from(format!("add-delete-move-{id}")),
             moving,
+            &list_origin,
+            list_gen,
             item,
         ));
     }

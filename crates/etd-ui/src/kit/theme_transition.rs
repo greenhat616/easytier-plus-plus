@@ -7,7 +7,11 @@
 //! WinUI's Add/Delete also scales items between 0.9 and 1; GPUI cannot
 //! scale an element, so that part is a gap.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, IntoElement, ParentElement as _, Pixels, Point, RenderOnce,
@@ -170,17 +174,68 @@ impl Move {
     }
 }
 
-/// `content`, sliding from where it was drawn last to where layout now
-/// puts it. GPUI only knows the new place after layout, so the slide
-/// starts one frame after the move.
-pub fn reposition(id: impl Into<SharedString>, motion: Move, content: AnyElement) -> AnyElement {
-    reposition_row(id, motion, content, None)
+/// A container's window-space origin for the current frame, shared between a
+/// [`RepositionOrigin::probe`] child and repositioned items inside that
+/// container.
+///
+/// Measuring each item relative to its container's origin makes reposition
+/// transitions invariant to page transitions (`page_frame`), pane slides
+/// (`navigation_view`), window resizes, and ancestor `ScrollViewer`s.
+#[derive(Clone, Default)]
+pub struct RepositionOrigin(Rc<Cell<Option<Point<Pixels>>>>);
+
+impl RepositionOrigin {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A zero-sized probe placed as the first child of a `.relative()`
+    /// container so it prepaints before the container's items and records the
+    /// container's current window-space origin.
+    pub fn probe(&self) -> AnyElement {
+        let origin = self.0.clone();
+        canvas(
+            move |bounds: Bounds<Pixels>, _, _| {
+                origin.set(Some(bounds.origin));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0()
+        .into_any_element()
+    }
+
+    fn current(&self) -> Option<Point<Pixels>> {
+        self.0.get()
+    }
 }
 
-/// Fade a live row from its insertion time, even if it leaves the viewport and renders again.
+/// `content`, sliding from where layout put it in its container last frame to
+/// where layout puts it now, only when `generation` changes.
+///
+/// The container must be `.relative()`, mount `origin.probe()` before its
+/// items, and increment `generation` only on structural list or layout changes
+/// (add, delete, reorder, sort), never on scroll or page transitions.
+pub fn reposition(
+    id: impl Into<SharedString>,
+    motion: Move,
+    origin: &RepositionOrigin,
+    generation: u64,
+    content: AnyElement,
+) -> AnyElement {
+    reposition_row(id, motion, origin, generation, content, None)
+}
+
+/// Fade a live row from its insertion time, even if it leaves the viewport and
+/// renders again, and slide it in container-local coordinates only when
+/// `generation` changes.
 pub(crate) fn reposition_row(
     id: impl Into<SharedString>,
     motion: Move,
+    origin: &RepositionOrigin,
+    generation: u64,
     content: AnyElement,
     added_at: Option<Instant>,
 ) -> AnyElement {
@@ -188,8 +243,10 @@ pub(crate) fn reposition_row(
         id: id.into(),
         motion,
         content,
+        origin: Some(origin.clone()),
         scroll: None,
-        list_generation: None,
+        list_generation: generation,
+        fill_flex: false,
         added_at,
     }
     .into_any_element()
@@ -209,8 +266,10 @@ pub fn reposition_scrolled(
         id: id.into(),
         motion,
         content,
+        origin: None,
         scroll: Some(scroll.clone()),
-        list_generation: Some(generation),
+        list_generation: generation,
+        fill_flex: true,
         added_at,
     }
     .into_any_element()
@@ -221,14 +280,17 @@ struct Reposition {
     id: SharedString,
     motion: Move,
     content: AnyElement,
+    origin: Option<RepositionOrigin>,
     scroll: Option<ScrollHandle>,
-    list_generation: Option<u64>,
+    list_generation: u64,
+    fill_flex: bool,
     added_at: Option<Instant>,
 }
 
 #[derive(Default)]
 struct Placement {
-    /// Where layout put the element last frame.
+    /// Where layout put the element last frame, in container-local (or
+    /// scroll-adjusted) coordinates.
     laid_out: Option<Point<Pixels>>,
     generation: Option<u64>,
     /// The offset to slide away, and when the slide started.
@@ -239,7 +301,7 @@ impl Placement {
     fn observe(
         &mut self,
         laid_out: Point<Pixels>,
-        generation: Option<u64>,
+        generation: u64,
         shown: Point<Pixels>,
         now: Instant,
         animate: bool,
@@ -247,14 +309,14 @@ impl Placement {
         let moved = self.laid_out.is_some_and(|before| {
             (before.x - laid_out.x).abs() >= px(1.) || (before.y - laid_out.y).abs() >= px(1.)
         });
-        let list_changed = generation.is_none() || self.generation != generation;
+        let list_changed = self.generation.is_some_and(|prev| prev != generation);
         let started = moved && list_changed && animate;
         if started {
             self.slide = self.laid_out.map(|before| (before + shown - laid_out, now));
         } else if moved {
             self.slide = None;
         }
-        self.generation = generation;
+        self.generation = Some(generation);
         if moved || self.laid_out.is_none() {
             self.laid_out = Some(laid_out);
         }
@@ -295,15 +357,22 @@ impl RenderOnce for Reposition {
         }
         let shown = offset.unwrap_or_default();
         let animate = !cx.reduce_motion();
+        let origin = self.origin;
         let scroll = self.scroll;
         let generation = self.list_generation;
         let probe = canvas(
             move |bounds: Bounds<Pixels>, window, cx| {
-                let scrolled = scroll
-                    .as_ref()
-                    .map(ScrollHandle::offset)
-                    .unwrap_or_default();
-                let laid_out = bounds.origin - shown - scrolled;
+                let reference = match (&origin, &scroll) {
+                    (Some(origin), _) => {
+                        let Some(container) = origin.current() else {
+                            return;
+                        };
+                        container
+                    }
+                    (None, Some(scroll)) => scroll.offset(),
+                    (None, None) => Point::default(),
+                };
+                let laid_out = bounds.origin - shown - reference;
                 state.update(cx, |s, _| {
                     if s.observe(laid_out, generation, shown, now, animate) {
                         window.request_animation_frame();
@@ -323,7 +392,7 @@ impl RenderOnce for Reposition {
             .opacity(opacity)
             .child(self.content)
             .child(probe);
-        if generation.is_some() {
+        if self.fill_flex {
             root = root.flex_1().min_w_0();
         }
         root
@@ -340,12 +409,12 @@ mod tests {
         let now = Instant::now();
         let initial = Point::new(px(0.), px(100.));
         let moved = Point::new(px(0.), px(180.));
-        assert!(!placement.observe(initial, Some(0), Point::default(), now, true));
-        assert!(!placement.observe(moved, Some(0), Point::default(), now, true));
+        assert!(!placement.observe(initial, 0, Point::default(), now, true));
+        assert!(!placement.observe(moved, 0, Point::default(), now, true));
         assert!(placement.slide.is_none());
-        assert!(placement.observe(initial, Some(1), Point::default(), now, true));
+        assert!(placement.observe(initial, 1, Point::default(), now, true));
         assert!(placement.slide.is_some());
-        assert!(!placement.observe(moved, Some(1), Point::default(), now, true));
+        assert!(!placement.observe(moved, 1, Point::default(), now, true));
         assert!(placement.slide.is_none());
     }
 

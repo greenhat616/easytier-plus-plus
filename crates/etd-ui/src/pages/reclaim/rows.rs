@@ -7,7 +7,7 @@ use crate::{
         feedback::{Status, status_badge},
         infobar::detail_disclosure,
         table::{ElementColumn, element_table, element_table_row},
-        theme_transition::{self, DELETE_FADE, Move, leaving_opacity},
+        theme_transition::{self, DELETE_FADE, Move, RepositionOrigin, leaving_opacity},
     },
     theme,
 };
@@ -30,6 +30,7 @@ pub(super) struct CandidateRows {
     scroll: ScrollHandle,
     session: Option<(HostMode, String, Option<u64>)>,
     closing_gap_until: Option<Instant>,
+    generation: u64,
 }
 
 impl CandidateRows {
@@ -42,6 +43,11 @@ impl CandidateRows {
                 store.connection_generation,
             )
         });
+        let previous_ids: Vec<String> = self
+            .rows
+            .iter()
+            .map(|(row, _)| row.candidate_id.clone())
+            .collect();
         let mut next: Vec<_> = store
             .reclaim
             .candidates
@@ -77,6 +83,14 @@ impl CandidateRows {
                     next.insert(index.min(next.len()), (old, Some(since)));
                     window.request_animation_frame();
                 }
+            }
+            if previous_ids.len() != next.len()
+                || previous_ids
+                    .iter()
+                    .zip(&next)
+                    .any(|(prev, (row, _))| prev != &row.candidate_id)
+            {
+                self.generation = self.generation.wrapping_add(1);
             }
         } else {
             self.closing_gap_until = None;
@@ -205,6 +219,7 @@ impl ReportView {
         );
         let columns = columns();
         let now = cx.background_executor().now();
+        let origin = RepositionOrigin::new();
         let mut rows = Vec::with_capacity(self.candidates.rows.len());
         for (candidate, since) in &self.candidates.rows {
             let row = self.candidate_row(candidate, m, &columns, enabled && since.is_none(), cx);
@@ -219,7 +234,13 @@ impl ReportView {
             // Start recording positions during the fade. Scrolling and entering
             // the page do not by themselves move rows relative to one another.
             rows.push(if self.candidates.closing_gap_until.is_some() {
-                theme_transition::reposition(key, Move::close_gap(), row)
+                theme_transition::reposition(
+                    key,
+                    Move::close_gap(),
+                    &origin,
+                    self.candidates.generation,
+                    row,
+                )
             } else {
                 row
             });
@@ -245,12 +266,21 @@ impl ReportView {
                         .test_support()
                         .role(Role::Table)
                         .aria_label(heading)
+                        .relative()
                         .flex()
                         .flex_col()
+                        .child(origin.probe())
                         .children(rows),
                 )
                 .into_any_element();
         }
+        let rows = vec![
+            div()
+                .relative()
+                .child(origin.probe())
+                .children(rows)
+                .into_any_element(),
+        ];
         section
             .child(element_table(
                 "cleanup-candidates-table",

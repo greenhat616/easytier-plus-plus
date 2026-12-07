@@ -333,6 +333,7 @@ struct MemberMotion {
     initial_members: Option<BTreeSet<u32>>,
     rows: Rc<Vec<MemberRow>>,
     movement: Move,
+    generation: u64,
 }
 
 impl MemberMotion {
@@ -341,12 +342,14 @@ impl MemberMotion {
             initial_members: None,
             rows: Rc::default(),
             movement: Move::make_room(),
+            generation: 0,
         }
     }
 
     /// Hold departing rows at their last index until they finish fading.
     /// A node that reappears during the fade immediately becomes live again.
     fn update(&mut self, nodes: Vec<Node>, now: Instant, reduced: bool) {
+        let had_initial = self.initial_members.is_some();
         if self.initial_members.is_none() {
             self.initial_members = Some(nodes.iter().map(|node| node.peer_id).collect());
         }
@@ -359,6 +362,11 @@ impl MemberMotion {
         {
             return;
         }
+        let previous_order: Vec<u32> = if had_initial {
+            self.rows.iter().map(|r| r.node.peer_id).collect()
+        } else {
+            Vec::new()
+        };
         let live_ids: BTreeSet<_> = nodes.iter().map(|n| n.peer_id).collect();
         if let Some(initial) = &mut self.initial_members {
             initial.retain(|id| live_ids.contains(id));
@@ -393,6 +401,17 @@ impl MemberMotion {
             rows.push(row);
         }
         rows.extend(live);
+        if had_initial {
+            let next_order = self.rows.iter().map(|r| r.node.peer_id);
+            if previous_order.len() != self.rows.len()
+                || previous_order
+                    .into_iter()
+                    .zip(next_order)
+                    .any(|(prev, next)| prev != next)
+            {
+                self.generation = self.generation.wrapping_add(1);
+            }
+        }
     }
 }
 
@@ -427,7 +446,14 @@ impl gpui_kit::RenderOnce for MemberRows {
         }
         let motion = motion.read(cx);
         let heading = t!("UI3-detail.members.online", count = count);
-        let mut rows = div().w_full().min_w_0().flex().flex_col();
+        let origin = theme_transition::RepositionOrigin::new();
+        let mut rows = div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(origin.probe());
         rows = rows.gap_2().child(
             div()
                 .id("simple-members-count")
@@ -477,7 +503,7 @@ impl gpui_kit::RenderOnce for MemberRows {
             rows = rows.child(if reduced {
                 item
             } else {
-                theme_transition::reposition(key, motion.movement, item)
+                theme_transition::reposition(key, motion.movement, &origin, motion.generation, item)
             });
         }
         rows.into_any_element()
@@ -671,5 +697,189 @@ mod tests {
         })
         .unwrap();
         assert_eq!(top(cx, "simple-member-2"), first);
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_and_reentering_members_page_start_no_row_animation(cx: &mut TestAppContext) {
+        use crate::kit::{
+            layout::{ScrollSize, scroll_viewer_area},
+            page_transition::{PageTransition, page_frame},
+        };
+        use gpui_kit::{
+            Bounds, InputEvent as _, MouseMoveEvent, ScrollDelta, ScrollEvent, ScrollHandle,
+            WindowBounds, point,
+        };
+
+        struct ScrollRoom {
+            page: usize,
+            scroll: ScrollHandle,
+        }
+        impl Render for ScrollRoom {
+            fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let scroll = self.scroll.clone();
+                page_frame(
+                    "simple-members-page-frame",
+                    self.page,
+                    PageTransition::Entrance,
+                    false,
+                    move |page, _, cx| {
+                        if page != 0 {
+                            return div()
+                                .id("simple-members-other")
+                                .test_support()
+                                .size_full()
+                                .into_any_element();
+                        }
+                        let nodes = (1..=8)
+                            .map(|id| Node {
+                                peer_id: id,
+                                hostname: format!("peer-{id}"),
+                                ..Default::default()
+                            })
+                            .collect();
+                        scroll_viewer_area(
+                            "simple-members-outer-scroll",
+                            ScrollSize::Full,
+                            &scroll,
+                            div().p_4().child(MemberRows {
+                                room: "scroll-room".into(),
+                                columns: Columns::Simple,
+                                nodes,
+                                show_join_hint: false,
+                                reveal_scroll: None,
+                            }),
+                            cx,
+                        )
+                        .into_any_element()
+                    },
+                )
+            }
+        }
+
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(false);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(420.), px(260.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| ScrollRoom {
+                        page: 0,
+                        scroll: ScrollHandle::new(),
+                    })
+                },
+            )
+            .unwrap()
+        });
+
+        let rest_gap = cx
+            .update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                w.render_frame(cx);
+                w.find("simple-member-1").bounds().top()
+                    - w.find("simple-members-count").bounds().bottom()
+            })
+            .unwrap();
+
+        // Leave page and re-enter via Entrance (140 px vertical page slide):
+        // member rows must stay locked to the heading on every frame.
+        cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.page = 1;
+                cx.notify();
+            });
+        });
+        for _ in 0..10 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+                .unwrap();
+        }
+        cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.page = 0;
+                cx.notify();
+            });
+        });
+        cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        for step_ix in 1..=25 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                if let (Some(head), Some(m1)) = (
+                    w.try_find("simple-members-count"),
+                    w.try_find("simple-member-1"),
+                ) {
+                    let dy = ((m1.bounds().top() - head.bounds().bottom()) - rest_gap).abs();
+                    assert!(
+                        dy < px(1.),
+                        "members re-entry frame {step_ix}: row drifted from heading (dy={dy:?})"
+                    );
+                }
+            })
+            .unwrap();
+        }
+
+        // Wheel-scroll the page: member rows stay locked to the heading with no slide.
+        let head_before = cx
+            .update_window(handle, |_, w, _| {
+                w.find("simple-members-count").bounds().top()
+            })
+            .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            let pos = w.find("simple-members-outer-scroll").bounds().center();
+            let _ = w.dispatch_event(
+                MouseMoveEvent {
+                    position: pos,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            let _ = w.dispatch_event(
+                ScrollEvent {
+                    position: pos,
+                    delta: ScrollDelta::Lines(point(0., -3.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.render_frame(cx);
+        })
+        .unwrap();
+        let head_after = cx
+            .update_window(handle, |_, w, _| {
+                w.find("simple-members-count").bounds().top()
+            })
+            .unwrap();
+        assert!(
+            head_after < head_before,
+            "wheel should scroll members page: {head_before:?} -> {head_after:?}"
+        );
+        for step_ix in 1..=6 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                let head = w.find("simple-members-count").bounds();
+                let m1 = w.find("simple-member-1").bounds();
+                let dy = ((m1.top() - head.bottom()) - rest_gap).abs();
+                assert!(
+                    dy < px(1.),
+                    "members scroll frame {step_ix}: row drifted from heading (dy={dy:?})"
+                );
+            })
+            .unwrap();
+        }
     }
 }

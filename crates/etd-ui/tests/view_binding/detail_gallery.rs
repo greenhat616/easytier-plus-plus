@@ -340,6 +340,71 @@ pub(super) fn capture(
             .save(output.join(format!("pro-detail-nodes-expanded-{locale}-{theme}.png")))
             .unwrap();
         if locale == "en" {
+            // Mid-transition and post-scroll Nodes captures with animations on:
+            // rows stay locked to the table header rather than drifting.
+            if theme == "light" {
+                app.update_window(main, |_, w, cx| {
+                    w.click("tab-overview", cx);
+                    w.render_frame(cx);
+                    cx.set_reduce_motion(false);
+                    w.render_frame(cx);
+                    w.click("tab-nodes", cx);
+                    w.render_frame(cx);
+                })
+                .unwrap();
+                for _ in 0..11 {
+                    app.advance_clock(Duration::from_millis(20));
+                    app.run_until_parked();
+                    app.update_window(main, |_, w, cx| w.render_frame(cx))
+                        .unwrap();
+                }
+                app.update_window(main, |_, w, _| {
+                    let hdr = w.find("nodes-table-header-name").bounds();
+                    let row = w.find("node-row-5837261").bounds();
+                    assert!((row.left() - hdr.left()).abs() < px(1.));
+                })
+                .unwrap();
+                app.capture_screenshot(main)
+                    .unwrap()
+                    .save(output.join("pro-detail-nodes-switch-motion-light.png"))
+                    .unwrap();
+                for _ in 0..15 {
+                    app.advance_clock(Duration::from_millis(20));
+                    app.run_until_parked();
+                    app.update_window(main, |_, w, cx| w.render_frame(cx))
+                        .unwrap();
+                }
+                app.update_window(main, |_, w, cx| {
+                    w.click("node-row-5837261-name", cx);
+                    w.render_frame(cx);
+                    assert!(w.find("node-row-5837261-details").visible());
+                    w.scroll(
+                        "detail-scroll-1",
+                        ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                        cx,
+                    );
+                    w.render_frame(cx);
+                })
+                .unwrap();
+                app.advance_clock(Duration::from_millis(50));
+                app.run_until_parked();
+                app.update_window(main, |_, w, cx| {
+                    w.render_frame(cx);
+                    let hdr = w.find("nodes-table-header-name").bounds();
+                    let row = w.find("node-row-5837261").bounds();
+                    assert!((row.left() - hdr.left()).abs() < px(1.));
+                })
+                .unwrap();
+                app.capture_screenshot(main)
+                    .unwrap()
+                    .save(output.join("pro-detail-nodes-scroll-motion-light.png"))
+                    .unwrap();
+                app.update_window(main, |_, w, cx| {
+                    cx.set_reduce_motion(true);
+                    w.render_frame(cx);
+                })
+                .unwrap();
+            }
             // Scrolled overview, nodes and saved-profile captures so the
             // auto-hiding scroll bar is visible on the pane's right edge.
             app.update_window(main, |_, w, cx| {

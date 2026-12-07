@@ -1268,6 +1268,59 @@ mod tests {
 
         // Reposition: hiding green moves blue 85 px left over 367 ms.
         let before = left(cx, "reposition-blue");
+        // Scrolling the gallery page must not start a reposition slide on
+        // either the Reposition specimen or the Add/Delete list items.
+        let (red_blue_dy, item1_list_dy) = cx
+            .update_window(handle, |_, window, _| {
+                (
+                    window.find("reposition-blue").bounds().top()
+                        - window.find("reposition-red").bounds().top(),
+                    window.find("add-delete-item-1").bounds().top()
+                        - window.find("add-delete-list").bounds().top(),
+                )
+            })
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::{InputEvent as _, MouseMoveEvent, ScrollDelta, ScrollEvent, point};
+            let pos = window.find("gallery-scroll").bounds().center();
+            let _ = window.dispatch_event(
+                MouseMoveEvent {
+                    position: pos,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                ScrollEvent {
+                    position: pos,
+                    delta: ScrollDelta::Lines(point(0., -3.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        for _ in 0..4 {
+            step(cx, 50);
+            cx.update_window(handle, |_, window, _| {
+                let cur_blue_dy = window.find("reposition-blue").bounds().top()
+                    - window.find("reposition-red").bounds().top();
+                let cur_item1_dy = window.find("add-delete-item-1").bounds().top()
+                    - window.find("add-delete-list").bounds().top();
+                assert!(
+                    (cur_blue_dy - red_blue_dy).abs() < px(1.),
+                    "reposition-blue drifted on gallery scroll: {cur_blue_dy:?} vs {red_blue_dy:?}"
+                );
+                assert!(
+                    (cur_item1_dy - item1_list_dy).abs() < px(1.),
+                    "add-delete-item-1 drifted on gallery scroll: {cur_item1_dy:?} vs {item1_list_dy:?}"
+                );
+            })
+            .unwrap();
+        }
         cx.update_window(handle, |_, window, cx| {
             window.click("reposition-toggle", cx);
             window.render_frame(cx);
