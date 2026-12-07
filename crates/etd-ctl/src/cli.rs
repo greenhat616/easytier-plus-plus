@@ -92,6 +92,50 @@ pub enum Command {
     },
     /// Show what is left to reclaim and what awaits an administrator.
     ReclaimReport,
+    /// Inspect or install the bundled AI agent skill (local; no host needed).
+    Skill(SkillArgs),
+    /// Check CLI PATH installation (local; no host needed).
+    Install(InstallArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SkillArgs {
+    #[command(subcommand)]
+    pub command: SkillCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillCommand {
+    /// Inspect whether the edpp-ctl skill is linked for each supported agent.
+    Status,
+    /// Link (or copy as fallback) the edpp-ctl skill into an agent's skills folder.
+    Install {
+        /// Target agent directory.
+        #[arg(long, value_enum)]
+        agent: SkillAgent,
+        /// Replace an existing link pointing to another location.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print the path to the bundled edpp-ctl skill folder.
+    Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SkillAgent {
+    /// Claude Code (~/.claude/skills)
+    Claude,
+    /// Codex (~/.codex/skills)
+    Codex,
+    /// Universal ~/.agents/skills directory
+    Agents,
+}
+
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// Check whether edpp-ctl is reachable on PATH.
+    #[arg(long, required = true)]
+    pub check: bool,
 }
 
 #[derive(Debug, Args)]

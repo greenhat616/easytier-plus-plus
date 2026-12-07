@@ -82,6 +82,18 @@ fn print_json(value: &Value) -> Result<(), CtlError> {
     print(&format!("{value}\n"))
 }
 
+pub fn print_text(text: &str) -> Result<(), CtlError> {
+    print(text)
+}
+
+pub fn print_line(text: &str) -> Result<(), CtlError> {
+    print(&format!("{}\n", clean(text)))
+}
+
+pub fn print_json_value(value: &Value) -> Result<(), CtlError> {
+    print_json(value)
+}
+
 pub fn warning(message: &str) {
     // Nothing to do if standard error is gone.
     let _ = writeln!(io::stderr(), "warning: {message}");
