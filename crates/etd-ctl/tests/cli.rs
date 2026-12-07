@@ -538,10 +538,78 @@ fn help_names_every_subcommand_and_exit_code() {
         "stop",
         "logs",
         "reclaim-report",
+        "skill",
+        "install",
         "--json",
         "Exit codes:",
     ] {
         assert!(run.stdout.contains(part), "{part}: {}", run.stdout);
     }
     ctl(&["--version"], "").expect(0);
+}
+
+#[test]
+fn skill_and_install_check_run_locally_without_a_host() {
+    let scratch = tempfile::tempdir().unwrap();
+    let app_dir = scratch.path().join("app");
+    let home = scratch.path().join("home");
+    std::fs::create_dir_all(app_dir.join("skills/edpp-ctl/references")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let bin_name = if cfg!(windows) {
+        "edpp-ctl.exe"
+    } else {
+        "edpp-ctl"
+    };
+    let staged_ctl = app_dir.join(bin_name);
+    std::fs::copy(env!("CARGO_BIN_EXE_edpp-ctl"), &staged_ctl).unwrap();
+    std::fs::write(
+        app_dir.join("skills/edpp-ctl/SKILL.md"),
+        "---\nname: edpp-ctl\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app_dir.join("skills/edpp-ctl/references/apply-file.md"),
+        "# apply\n",
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(&staged_ctl)
+            .args(args)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .no_window()
+            .output()
+            .unwrap()
+    };
+
+    let path_out = run(&["--json", "skill", "path"]);
+    assert!(
+        path_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&path_out.stderr)
+    );
+    let path_json: serde_json::Value = serde_json::from_slice(&path_out.stdout).unwrap();
+    let skill_dir = std::path::PathBuf::from(path_json["path"].as_str().unwrap());
+    assert!(skill_dir.join("SKILL.md").is_file());
+
+    let status_out = run(&["--json", "skill", "status"]);
+    assert!(status_out.status.success());
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    let agents = status_json["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 3);
+    assert!(agents.iter().all(|a| a["state"] == "not_installed"));
+
+    let install_out = run(&["--json", "skill", "install", "--agent", "claude"]);
+    assert!(install_out.status.success());
+    let install_json: serde_json::Value = serde_json::from_slice(&install_out.stdout).unwrap();
+    assert_eq!(install_json["agent"], "claude");
+    assert_eq!(install_json["state"], "linked");
+
+    let check_out = run(&["--json", "install", "--check"]);
+    assert!(check_out.status.success());
+    let check_json: serde_json::Value = serde_json::from_slice(&check_out.stdout).unwrap();
+    assert!(check_json["on_path"].is_boolean());
+    assert!(check_json["executable"].is_string());
+    assert!(check_json["install_dir"].is_string());
 }

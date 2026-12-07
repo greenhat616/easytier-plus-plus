@@ -95,6 +95,9 @@ impl UiController {
             m.confirm_service_uninstall = false;
             cx.notify();
         });
+        if page == SettingsPage::Agents {
+            self.refresh_agents(cx);
+        }
     }
 
     /// Inject the desktop adapter (UI2-os) or a fake. Availability is queried

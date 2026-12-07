@@ -3,6 +3,7 @@ use super::{settings_appearance, settings_connection, settings_identity, setting
 use crate::{
     i18n::t,
     kit::{
+        controls::settings_card,
         description::description_list,
         ui::{FluentInfoBar, InfoSeverity},
     },
@@ -11,10 +12,12 @@ use crate::{
 };
 use etd_app::{HostLink, StateStore, SyncState, ui_prefs::UiMode};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div};
+use std::rc::Rc;
 
 pub(super) fn title(page: SettingsPage) -> &'static str {
     match page {
         SettingsPage::Root => t!("UI2-settings.settings"),
+        SettingsPage::Agents => t!("agents.nav_title"),
         SettingsPage::Name => t!("UI2-settings.my_name"),
         SettingsPage::Servers => t!("UI2-settings.servers"),
         SettingsPage::Service => t!("host.system_service"),
@@ -99,6 +102,17 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         );
     }
     if simple {
+        body = body.child(settings_card(
+            "settings-agents",
+            Some("fluent/bot.svg"),
+            t!("agents.nav_title"),
+            Some(t!("agents.entry_description")),
+            None,
+            Some(Rc::new(cx.listener(|this, _, _, cx| {
+                this.controller.settings_page(SettingsPage::Agents, cx)
+            }))),
+            cx,
+        ));
         body = body.child(group(
             t!("UI2-settings.identity_group"),
             settings_identity::overview(view, cx),

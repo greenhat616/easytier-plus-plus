@@ -26,7 +26,9 @@ enum Pick {
     Network(etd_contract::InstanceId),
     NewNetwork,
     Page(SystemPage),
-    /// Settings, the footer's one item.
+    /// AI Agents, the first footer item (directly above Settings).
+    Agents,
+    /// Settings, the last footer item (matching WinUI NavigationView).
     Settings,
 }
 
@@ -41,8 +43,10 @@ struct Layout {
 impl Layout {
     /// Where `pick`'s row starts.
     fn slot(&self, pick: &Pick, compact: bool) -> Option<PaneSlot> {
-        if *pick == Pick::Settings {
-            return Some(PaneSlot::Footer(0.));
+        match pick {
+            Pick::Agents => return Some(PaneSlot::Footer(0.)),
+            Pick::Settings => return Some(PaneSlot::Footer(NAV_ITEM_STRIDE)),
+            _ => {}
         }
         self.top(pick, compact).map(PaneSlot::Body)
     }
@@ -64,7 +68,7 @@ impl Layout {
                 .iter()
                 .position(|p| p == page)
                 .map(|ix| slot(n + 1. + ix as f32, 2.)),
-            Pick::Settings => None,
+            Pick::Agents | Pick::Settings => None,
         }
     }
 }
@@ -250,6 +254,7 @@ fn system_item(
             t!("UI3-shell.access"),
             "fluent/person-lock.svg",
         ),
+        SystemPage::Agents => ("nav-agents", t!("agents.nav_title"), "fluent/bot.svg"),
         SystemPage::Settings => (
             "pro-settings",
             t!("UI2-settings.settings"),
@@ -315,6 +320,7 @@ pub(super) fn pane(
     let pick = match active {
         Section::Instances => selected.map(Pick::Network),
         Section::Editor => Some(editing.map_or(Pick::NewNetwork, Pick::Network)),
+        Section::Agents => Some(Pick::Agents),
         Section::Settings => Some(Pick::Settings),
         section => vm
             .system_pages
@@ -329,7 +335,7 @@ pub(super) fn pane(
             .system_pages
             .iter()
             .copied()
-            .filter(|p| *p != SystemPage::Settings)
+            .filter(|p| !matches!(p, SystemPage::Agents | SystemPage::Settings))
             .collect(),
     };
     view.nav_indicator =
@@ -404,7 +410,17 @@ pub(super) fn pane(
             })
         });
         let footer = div()
+            .flex()
+            .flex_col()
             .pb_1()
+            .child(system_item(
+                SystemPage::Agents,
+                active,
+                0,
+                compact,
+                target.clone(),
+                cx,
+            ))
             .child(system_item(
                 SystemPage::Settings,
                 active,

@@ -63,6 +63,30 @@ contents:
     dst: /usr/share/applications/easytierpp.desktop
     file_info:
       mode: 0644
+  - dst: /usr/share/easytierpp
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /usr/share/easytierpp/skills
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /usr/share/easytierpp/skills/edpp-ctl
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /usr/share/easytierpp/skills/edpp-ctl/references
+    type: dir
+    file_info:
+      mode: 0755
+  - src: "@ROOT@/skills/edpp-ctl/SKILL.md"
+    dst: /usr/share/easytierpp/skills/edpp-ctl/SKILL.md
+    file_info:
+      mode: 0644
+  - src: "@ROOT@/skills/edpp-ctl/references/apply-file.md"
+    dst: /usr/share/easytierpp/skills/edpp-ctl/references/apply-file.md
+    file_info:
+      mode: 0644
 @ICON_CONTENTS@
 
 overrides:

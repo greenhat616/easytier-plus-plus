@@ -33,6 +33,10 @@ Global options, accepted before or after the subcommand:
 | `stop <INSTANCE> [REPLAY]` | `SetDesired` STOPPED (`instances`, control) | Desired state stopped |
 | `logs [INSTANCE] [--tail <LINES>] [-f\|--follow]` | `StreamLogs` (`logs`, viewer) | Instance log, or the host's own log when omitted; `--tail` defaults to 100 |
 | `reclaim-report` | `GetReclaimReport` (`reclaim`, viewer) | Open residues, candidates, conflicts, notes |
+| `skill status` | local (no host) | Inspect `edpp-ctl` skill state for Claude Code, Codex, and `~/.agents/skills` |
+| `skill install --agent <claude\|codex\|agents> [--force]` | local (no host) | Link (NTFS junction on Windows, symlink on Unix, managed copy fallback) the skill |
+| `skill path` | local (no host) | Print the path to the bundled `skills/edpp-ctl` directory |
+| `install --check` | local (no host) | Check whether `edpp-ctl` is reachable on `PATH` |
 
 `REPLAY` is `--request-id <ID>` and `--expected-revision <REVISION>`. `--request-id`
 requires `--expected-revision`; `--expected-revision` alone is allowed. Without
@@ -208,6 +212,7 @@ to intentionally clear a row. All fields in a grouped row are replaced together.
 | `cli.rs` | clap grammar and exit code help text |
 | `target.rs` | Endpoint and `ServerExpectation` per host form |
 | `commands.rs` | Connection wait, one function per subcommand, retry loop |
+| `skill.rs` | Local skill bundle discovery, link/copy management, and `PATH` check |
 | `spec.rs` | `apply` file parser |
 | `output.rs` | Text and JSON rendering, redaction |
 | `error.rs` | `CtlError`, exit codes, JSON kinds, hints |

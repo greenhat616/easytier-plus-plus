@@ -44,6 +44,11 @@ PAYLOAD = Path("/usr/lib/easytierpp")
 LINKS = {Path("/usr/bin/easytierpp"): PAYLOAD / "edpp-ui",
          Path("/usr/bin/edpp-ctl"): PAYLOAD / "edpp-ctl"}
 DESKTOP = Path("/usr/share/applications/easytierpp.desktop")
+SHARE = Path("/usr/share/easytierpp")
+SKILL_FILES = [
+    SHARE / "skills/edpp-ctl/SKILL.md",
+    SHARE / "skills/edpp-ctl/references/apply-file.md",
+]
 ICONS = [Path(f"/usr/share/icons/hicolor/{size}/apps/easytierpp.png")
          for size in ("16x16", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256")]
 ICONS.append(Path("/usr/share/icons/hicolor/scalable/apps/easytierpp.svg"))
@@ -123,9 +128,17 @@ def package_files_present():
     for name in ("edpp-ui", "edpp-host", "edpp-ctl", "cores/2.7.1/easytier-core"):
         assert (PAYLOAD / name).is_file(), f"payload misses {name}"
         owned_by_root(PAYLOAD / name, 0o755)
-    for folder in (PAYLOAD, PAYLOAD / "cores", PAYLOAD / "cores/2.7.1"):
+    for folder in (
+        PAYLOAD,
+        PAYLOAD / "cores",
+        PAYLOAD / "cores/2.7.1",
+        SHARE,
+        SHARE / "skills",
+        SHARE / "skills/edpp-ctl",
+        SHARE / "skills/edpp-ctl/references",
+    ):
         owned_by_root(folder, 0o755)
-    for data in (DESKTOP, *ICONS):
+    for data in (DESKTOP, *SKILL_FILES, *ICONS):
         owned_by_root(data, 0o644)
     for link, target in LINKS.items():
         assert link.is_symlink() and link.resolve() == target, f"{link} -> {os.readlink(link)}"
@@ -133,11 +146,12 @@ def package_files_present():
     entry = DESKTOP.read_text(encoding="utf-8").splitlines()
     assert "MimeType=x-scheme-handler/easytierpp;" in entry, "the desktop entry has no easytierpp:// handler"
     assert "Exec=easytierpp %u" in entry, "the desktop entry does not pass the link on"
+    assert all(skill.is_file() for skill in SKILL_FILES), [str(s) for s in SKILL_FILES if not s.is_file()]
     assert all(icon.is_file() for icon in ICONS), [str(i) for i in ICONS if not i.is_file()]
 
 
 def package_files_absent():
-    leftovers = [str(p) for p in [PAYLOAD, DESKTOP, *LINKS, *ICONS] if p.exists() or p.is_symlink()]
+    leftovers = [str(p) for p in [PAYLOAD, SHARE, DESKTOP, *LINKS, *ICONS] if p.exists() or p.is_symlink()]
     assert not leftovers, f"package files remain: {leftovers}"
 
 

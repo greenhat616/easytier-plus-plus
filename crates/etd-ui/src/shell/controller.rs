@@ -89,6 +89,8 @@ pub struct UiController {
     _command_close_watch: Rc<gpui_kit::Task<()>>,
     installer: Arc<dyn ServiceInstaller>,
     desktop_platform: Rc<RefCell<Arc<dyn super::platform::DesktopPlatform>>>,
+    agents_backend: Rc<RefCell<Arc<dyn crate::pages::agents::AgentsBackend>>>,
+    agents_generation: Rc<Cell<u64>>,
     startup_reconnect: Rc<Cell<settings::StartupReconnect>>,
     cleaner: Rc<RefCell<Option<Arc<dyn SessionCleaner>>>>,
     choice_file: Rc<RefCell<Option<HostChoiceFile>>>,
@@ -202,6 +204,10 @@ impl UiController {
             desktop_platform: Rc::new(RefCell::new(Arc::new(
                 super::platform::UnavailableDesktop::Pending,
             ))),
+            agents_backend: Rc::new(RefCell::new(Arc::new(
+                crate::pages::agents::IdleAgentsBackend,
+            ))),
+            agents_generation: Rc::new(Cell::new(0)),
             startup_reconnect: Default::default(),
             cleaner: Rc::new(RefCell::new(None)),
             choice_file: Rc::new(RefCell::new(None)),
@@ -317,6 +323,10 @@ impl UiController {
             desktop_platform: Rc::new(RefCell::new(Arc::new(
                 super::platform::UnavailableDesktop::Pending,
             ))),
+            agents_backend: Rc::new(RefCell::new(Arc::new(
+                crate::pages::agents::IdleAgentsBackend,
+            ))),
+            agents_generation: Rc::new(Cell::new(0)),
             startup_reconnect: Default::default(),
             cleaner: Rc::new(RefCell::new(None)),
             choice_file: Rc::new(RefCell::new(None)),
@@ -394,11 +404,108 @@ impl UiController {
         }
     }
 
+    /// Dismisses the keep-window notice banner.
     pub fn dismiss_keep_window_notice(&self, cx: &mut App) {
         self.model.update(cx, |m, cx| {
             m.keep_window_notice = false;
             cx.notify();
         });
+    }
+
+    /// Inject the AI Agents backend (production `CtlAgentsBackend` or a fake).
+    pub fn set_agents_backend(
+        &self,
+        backend: Arc<dyn crate::pages::agents::AgentsBackend>,
+        cx: &mut App,
+    ) {
+        *self.agents_backend.borrow_mut() = backend;
+        self.refresh_agents(cx);
+    }
+
+    /// Read CLI PATH and agent skill states off the UI thread.
+    pub fn refresh_agents(&self, cx: &mut App) {
+        let generation = self.agents_generation.get().wrapping_add(1);
+        self.agents_generation.set(generation);
+        let backend = self.agents_backend.borrow().clone();
+        self.model.update(cx, |m, cx| {
+            m.agents.loading = true;
+            m.agents.load_error = None;
+            cx.notify();
+        });
+        let ctrl = self.clone();
+        cx.spawn(async move |cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { backend.load() })
+                .await;
+            cx.update(|cx| {
+                if ctrl.agents_generation.get() != generation {
+                    return;
+                }
+                ctrl.model.update(cx, |m, cx| {
+                    m.agents.loading = false;
+                    match result {
+                        Ok(snapshot) => {
+                            m.agents.snapshot = Some(snapshot);
+                            m.agents.load_error = None;
+                        }
+                        Err(error) => {
+                            m.agents.snapshot = None;
+                            m.agents.load_error = Some(error);
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Install, refresh, or repair one agent's skill link off the UI thread.
+    pub fn install_agent_skill(
+        &self,
+        agent: crate::pages::agents::AgentKind,
+        force: bool,
+        cx: &mut App,
+    ) {
+        if self.model.read(cx).agents.busy_agent.is_some() {
+            return;
+        }
+        let generation = self.agents_generation.get().wrapping_add(1);
+        self.agents_generation.set(generation);
+        let backend = self.agents_backend.borrow().clone();
+        self.model.update(cx, |m, cx| {
+            m.agents.busy_agent = Some(agent);
+            m.agents.action_error = None;
+            cx.notify();
+        });
+        let ctrl = self.clone();
+        cx.spawn(async move |cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { backend.install(agent, force) })
+                .await;
+            cx.update(|cx| {
+                if ctrl.agents_generation.get() != generation {
+                    return;
+                }
+                ctrl.model.update(cx, |m, cx| {
+                    m.agents.busy_agent = None;
+                    match result {
+                        Ok(snapshot) => {
+                            m.agents.snapshot = Some(snapshot);
+                            m.agents.load_error = None;
+                            m.agents.action_error = None;
+                        }
+                        Err(error) => {
+                            m.agents.action_error = Some((agent, error));
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     /// Enables the elevated session form (Windows): the clean-up, the

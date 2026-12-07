@@ -58,6 +58,7 @@ PAYLOAD = Path(os.environ["ProgramFiles"]) / "Easytier++"
 MENU = Path(os.environ["ProgramData"]) / r"Microsoft\Windows\Start Menu\Programs\Easytier++"
 MAINTENANCE = Path(os.environ["ProgramData"]) / "EasytierPP.maintenance"
 APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\edpp-ctl.exe"
+MACHINE_ENV = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 URL_SCHEME = r"SOFTWARE\Classes\easytierpp"
 UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 SERVICE = "edpp-host"
@@ -106,6 +107,19 @@ def app_path():
             return winreg.QueryValueEx(key, "")[0], winreg.QueryValueEx(key, "Path")[0]
     except FileNotFoundError:
         return None
+
+
+def machine_path_has_payload():
+    """Whether HKLM machine PATH contains the Easytier++ install folder."""
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, MACHINE_ENV, 0,
+                        winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        raw = winreg.QueryValueEx(key, "Path")[0]
+    wanted = os.path.normcase(str(PAYLOAD)).rstrip("\\")
+    return any(
+        os.path.normcase(part.strip()).rstrip("\\") == wanted
+        for part in raw.split(";")
+        if part.strip()
+    )
 
 
 def url_handler():
@@ -231,7 +245,7 @@ def failed_first_install(service, msi):
         assert sorted(p.name for p in foreign.iterdir()) == ["foreign.txt"], list(foreign.iterdir())
         assert not products(), products()
         assert not PAYLOAD.exists(), f"rollback left {PAYLOAD}"
-        assert not MENU.exists() and app_path() is None
+        assert not MENU.exists() and app_path() is None and not machine_path_has_payload()
         assert not service_registered(), "a refused install registered the service"
         assert not service.state.exists(), f"a refused install created {service.state}"
     finally:
@@ -255,7 +269,7 @@ def refused_over_cli_install(service, msi):
         assert result.returncode == 1603, f"msiexec exited {result.returncode}"
         assert not products(), products()
         assert not PAYLOAD.exists(), f"a refused install left {PAYLOAD}"
-        assert not MENU.exists() and app_path() is None
+        assert not MENU.exists() and app_path() is None and not machine_path_has_payload()
         serving(service, "CLI-installed service after the refused MSI")
         assert journal() == before, "the refused MSI changed the installation"
         assert digest(service.state / "repair-index.json") == key
@@ -440,8 +454,16 @@ def msi_lifecycle():
         # 2. First install.
         [(code_a, version)] = products()
         assert version == "0.1.0", version
-        for name in ("edpp-ui.exe", "edpp-host.exe", "edpp-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
+        for name in (
+            "edpp-ui.exe",
+            "edpp-host.exe",
+            "edpp-ctl.exe",
+            r"cores\2.7.1\easytier-core.exe",
+            r"skills\edpp-ctl\SKILL.md",
+            r"skills\edpp-ctl\references\apply-file.md",
+        ):
             assert (PAYLOAD / name).is_file(), f"payload misses {name}"
+        assert machine_path_has_payload(), "install did not add Easytier++ to machine PATH"
         assert (MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         command("cargo", "nextest", "run", "--locked", "--profile", "privileged",
                 "--run-ignored", "only", "-p", "etd-sysfx-os", "--lib", "-E",
@@ -519,6 +541,7 @@ def msi_lifecycle():
     assert not PAYLOAD.exists(), f"uninstall left {PAYLOAD}"
     assert not MENU.exists(), f"uninstall left {MENU}"
     assert app_path() is None, "uninstall left the App Paths entry"
+    assert not machine_path_has_payload(), "uninstall left Easytier++ on machine PATH"
     assert url_handler() is None, "uninstall left the easytierpp:// URL scheme"
     assert not products(), products()
     assert not service_registered()

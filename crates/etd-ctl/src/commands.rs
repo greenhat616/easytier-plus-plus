@@ -2,7 +2,7 @@
 use crate::{
     cli::{ApplyArgs, Cli, Command, Replay},
     error::{CtlError, Unsettled, is_ambiguous, is_host_decision},
-    output, spec, target,
+    output, skill, spec, target,
 };
 use etd_client::{
     CallError, ConnectionState, HostClient,
@@ -33,6 +33,12 @@ struct Ctl {
 }
 
 pub async fn run(cli: Cli) -> Result<(), CtlError> {
+    // Local commands need neither a host nor a running service.
+    match cli.command {
+        Command::Skill(args) => return skill::run_skill(args, cli.json),
+        Command::Install(args) => return skill::run_install(args, cli.json),
+        _ => {}
+    }
     // Read local input first: a bad file must not need a host.
     let spec = match &cli.command {
         Command::Apply(args) => Some(read_spec(args)?),
@@ -94,6 +100,7 @@ pub async fn run(cli: Cli) -> Result<(), CtlError> {
             let report = ctl.client.reclaim_report().await?;
             output::reclaim_report(&report, ctl.json)
         }
+        Command::Skill(_) | Command::Install(_) => unreachable!("handled before connecting"),
     }
 }
 

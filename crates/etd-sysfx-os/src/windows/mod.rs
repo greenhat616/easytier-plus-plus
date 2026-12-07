@@ -4,6 +4,7 @@ pub mod appearance;
 pub(crate) mod desktop;
 pub mod driver_refs;
 pub mod elevation;
+pub(crate) mod junction;
 pub mod nrpt;
 
 /// Uninstall: remove the service host's volatile boot marker (see

@@ -1,7 +1,12 @@
 //! User-session UI only. The Run value is bound to the quoted image path.
 use super::registry::{Key, RawValue};
 use crate::desktop::{DesktopError, DesktopFeature, LoginState, UnavailableReason};
-use std::{io, os::windows::ffi::OsStrExt, path::Path};
+use std::{
+    ffi::OsString,
+    io,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+};
 use windows::{
     UI::Notifications::{
         NotificationSetting, ToastNotification, ToastNotificationManager, ToastTemplateType,
@@ -11,8 +16,8 @@ use windows::{
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             Registry::{
-                HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY,
-                REG_OPTION_NON_VOLATILE, REG_SZ,
+                HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY,
+                REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
             },
         },
         UI::{
@@ -290,6 +295,42 @@ pub(crate) fn allow_foreground(pid: u32) {
     if let Err(error) = unsafe { AllowSetForegroundWindow(pid) } {
         tracing::debug!(%error, "AllowSetForegroundWindow failed");
     }
+}
+
+fn decode_reg_string(raw: &RawValue) -> Option<OsString> {
+    if raw.ty != REG_SZ && raw.ty != REG_EXPAND_SZ {
+        return None;
+    }
+    let units: Vec<u16> = raw
+        .bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect();
+    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+    Some(OsString::from_wide(&units[..end]))
+}
+
+pub(crate) fn configured_path_dirs() -> Vec<PathBuf> {
+    const MACHINE_ENV: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    let mut dirs = Vec::new();
+    for (root, subkey) in [
+        (HKEY_LOCAL_MACHINE, MACHINE_ENV),
+        (HKEY_CURRENT_USER, "Environment"),
+    ] {
+        let Ok(Some(key)) = Key::open(root, subkey, KEY_QUERY_VALUE) else {
+            continue;
+        };
+        let Ok(Some(raw)) = key.read("Path") else {
+            continue;
+        };
+        if let Some(value) = decode_reg_string(&raw) {
+            dirs.extend(std::env::split_paths(&value).filter(|p| !p.as_os_str().is_empty()));
+        }
+    }
+    dirs
 }
 
 pub(crate) fn reveal_folder(path: &Path) -> Result<(), DesktopError> {

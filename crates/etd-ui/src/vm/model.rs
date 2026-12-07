@@ -29,6 +29,7 @@ pub enum Section {
     HostLogs,
     Cores,
     Access,
+    Agents,
     Settings,
 }
 
@@ -59,6 +60,7 @@ pub enum InstallStatus {
 pub enum SettingsPage {
     #[default]
     Root,
+    Agents,
     Name,
     Servers,
     Service,
@@ -140,6 +142,8 @@ pub struct UiModel {
     pub host_choice: Option<HostChoice>,
     /// Progress of "clean up leftovers" of the elevated session.
     pub cleanup_status: Option<CleanupStatus>,
+    /// Live AI Agents status read from bundled `edpp-ctl` (never touches a host).
+    pub agents: crate::pages::agents::AgentsUiState,
 }
 
 impl UiModel {
@@ -191,6 +195,7 @@ impl UiModel {
             ui_elevation: None,
             host_choice: None,
             cleanup_status: None,
+            agents: Default::default(),
         }
     }
 

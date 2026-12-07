@@ -16,6 +16,7 @@ impl From<SystemPage> for Section {
             SystemPage::Cleanup => Self::Reclaim,
             SystemPage::Cores => Self::Cores,
             SystemPage::Access => Self::Access,
+            SystemPage::Agents => Self::Agents,
             SystemPage::Settings => Self::Settings,
         }
     }

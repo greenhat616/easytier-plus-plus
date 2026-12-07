@@ -1,6 +1,9 @@
 //! Current-user desktop integration for the UI.
 //! Run these blocking operations on a desktop worker outside the Tokio runtime.
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 #[cfg(windows)]
 use crate::windows::desktop as native;
@@ -130,6 +133,20 @@ pub fn reveal_folder(path: &Path) -> Result<(), DesktopError> {
         Ok(_) => Err(invalid),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(invalid),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// Read-only list of directories currently configured in the OS persistent
+/// `PATH` settings (on Windows: machine and current-user `Environment\Path`
+/// registry values; empty elsewhere, where the process environment is used).
+pub fn configured_path_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        native::configured_path_dirs()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 
