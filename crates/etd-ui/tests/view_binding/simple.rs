@@ -156,10 +156,10 @@ fn lobby_connect_passes_entered_room_and_options_to_the_join_command(cx: &mut Te
             window.find("simple-identity").bounds().left(),
             page.left() + gpui_kit::px(36.)
         );
-        window.click("simple-latency-first", cx);
-        window.click("simple-private-mode", cx);
-        window.click("simple-more-header", cx);
-        window.click("simple-primary", cx);
+        super::harness::click_scrolled(window, "simple-scroll-3", "simple-latency-first", cx);
+        super::harness::click_scrolled(window, "simple-scroll-3", "simple-private-mode", cx);
+        super::harness::click_scrolled(window, "simple-scroll-3", "simple-more-header", cx);
+        super::harness::click_scrolled(window, "simple-scroll-3", "simple-primary", cx);
     })
     .unwrap();
     let joins: Vec<_> = harness

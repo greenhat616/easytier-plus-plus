@@ -272,16 +272,29 @@ pub(super) fn page(view: &Gallery, page: Specimen, cx: &mut Context<Gallery>) ->
                 .collect();
         }
         Specimen::Field => return fields(view, cx),
-        Specimen::Address => address_controls(
-            &demo.address,
-            &RoomAddress::default(),
-            false,
-            cx.listener(|view, index, _, cx| {
-                view.editor.address.select_mode(*index);
-                cx.notify();
-            }),
-            cx,
-        ),
+        Specimen::Address => {
+            let entity = cx.entity();
+            address_controls(
+                &demo.address,
+                &RoomAddress::default(),
+                false,
+                cx.listener(|view, _, _, cx| {
+                    view.editor.address.toggle_menu();
+                    cx.notify();
+                }),
+                cx.listener(|view, index, _, cx| {
+                    view.editor.address.select_mode(*index);
+                    cx.notify();
+                }),
+                move |_, cx| {
+                    entity.update(cx, |view, cx| {
+                        view.editor.address.close_menu();
+                        cx.notify();
+                    });
+                },
+                cx,
+            )
+        }
         Specimen::Secret => {
             let owner = cx.weak_entity();
             demo.secret.render(
@@ -357,7 +370,8 @@ pub(super) fn capture_screenshots(
             .unwrap();
         if page == Specimen::Address {
             cx.update_window(handle, |_, window, cx| {
-                window.click("simple-ip-mode-1", cx);
+                window.click("simple-ip-mode", cx);
+                window.click("simple-ip-mode-item-1", cx);
                 assert!(window.find("simple-address-validation").visible());
             })
             .unwrap();
@@ -529,7 +543,8 @@ mod tests {
             open("edit-address", w, cx);
             assert_eq!(w.find("simple-subnet").value(), Some("10.126.126.0/24"));
             assert!(w.try_find("simple-fixed-ip").is_none());
-            w.click("simple-ip-mode-1", cx);
+            w.click("simple-ip-mode", cx);
+            w.click("simple-ip-mode-item-1", cx);
             assert_eq!(
                 w.find((ElementId::from("simple-fixed-ip"), "message"))
                     .label(),

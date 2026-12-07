@@ -3,6 +3,7 @@
 use super::{
     address::{AddressMode, RoomAddress},
     online_preset,
+    options::{DataCompression, DirectProtocol, SimplePort, TcpAcceleration},
 };
 use crate::{
     ConfigRejection, Failure, HostLink, InstanceCondition, InstanceEntry, LaunchFailure,
@@ -60,6 +61,7 @@ pub enum SimpleBanner {
     Reclaiming,
     Backoff { next_restart_unix_ms: i64 },
     GaveUp,
+    PortInUse { port: u16, can_switch_auto: bool },
     Quarantined,
     CutUnconfirmed,
     Waiting,
@@ -501,7 +503,26 @@ fn instance_state(
                 next_restart_unix_ms: entry.status.as_ref().map_or(0, |s| s.next_restart_unix_ms),
             }),
         ),
-        C::GaveUp => (P::GaveUp, A::RetryStart, Some(B::GaveUp)),
+        C::GaveUp => (
+            P::GaveUp,
+            A::RetryStart,
+            Some(match port_in_use(entry) {
+                Some(port) => {
+                    let can_switch_auto = entry
+                        .desired
+                        .as_ref()
+                        .and_then(|d| d.spec.as_ref())
+                        .is_some_and(|spec| {
+                            matches!(SimplePort::from_spec(spec), SimplePort::Fixed(_))
+                        });
+                    B::PortInUse {
+                        port,
+                        can_switch_auto,
+                    }
+                }
+                None => B::GaveUp,
+            }),
+        ),
         C::Quarantined => (P::Failed, A::RetryReclaim, Some(B::Quarantined)),
         C::CutUnconfirmed => (P::Failed, A::RetryConfirmStop, Some(B::CutUnconfirmed)),
         C::Waiting => (
@@ -511,6 +532,30 @@ fn instance_state(
         ),
         C::Unknown => (P::Connecting, A::None, Some(B::UnknownInstance)),
     }
+}
+
+/// Extract the conflicting local listener port when the host gave up on a
+/// bind conflict (from the live notice or, after reconnect, the status text).
+fn port_in_use(entry: &InstanceEntry) -> Option<u16> {
+    if let Some(notice) = &entry.notice
+        && notice.code == "instance.listener_port_in_use"
+        && let Ok(port) = notice.message.parse::<u16>()
+        && port != 0
+    {
+        return Some(port);
+    }
+    entry
+        .status
+        .as_ref()
+        .and_then(|status| {
+            status
+                .message
+                .strip_prefix("local listener port ")?
+                .strip_suffix(" is already in use")?
+                .parse::<u16>()
+                .ok()
+        })
+        .filter(|port| *port != 0)
 }
 
 fn instance_ip(entry: &InstanceEntry) -> Option<String> {
@@ -647,7 +692,8 @@ pub fn quit_disconnect(
 }
 
 /// Count hidden settings differing from the gaming preset. Each field counts
-/// once, including presence-bearing 1.1 fields; visible options and secret
+/// once, including presence-bearing 1.1 fields and simple-mode options whose
+/// value cannot be represented in Simple mode; visible options and secret
 /// hints are deliberately excluded.
 pub fn advanced_setting_count(spec: &NetworkSpec) -> usize {
     let preset = online_preset();
@@ -657,7 +703,7 @@ pub fn advanced_setting_count(spec: &NetworkSpec) -> usize {
         };
     }
     let fields = count_fields!(spec, preset;
-        listeners, no_listener, proxy_cidrs, exit_nodes, enable_exit_node, mtu, no_tun,
+        proxy_cidrs, exit_nodes, enable_exit_node, mtu, no_tun,
         socks5_port, port_forwards, magic_dns, public_ipv6_provider, secure_mode,
         ipv6_cidr, mapped_listeners, stun_servers, stun_servers_v6, tcp_stun_servers,
         relay_network_whitelist, proxy_networks, manual_routes, tcp_whitelist, udp_whitelist,
@@ -666,10 +712,14 @@ pub fn advanced_setting_count(spec: &NetworkSpec) -> usize {
     let flags = spec.flags.clone().unwrap_or_default();
     let preset_flags = preset.flags.unwrap_or_default();
     fields
+        + usize::from(SimplePort::from_spec(spec).is_pro())
+        + usize::from(DirectProtocol::from_spec(spec).is_pro())
+        + usize::from(TcpAcceleration::from_spec(spec).is_pro())
+        + usize::from(DataCompression::from_spec(spec).is_pro())
         + count_fields!(flags, preset_flags;
-            disable_encryption, enable_kcp_proxy, enable_quic_proxy, disable_udp_hole_punching,
-            relay_all_peer_rpc, multi_thread, disable_ipv6, use_smoltcp, bind_device, compression,
-            default_protocol, p2p_only, lazy_p2p, need_p2p, disable_tcp_hole_punching,
+            disable_encryption, disable_udp_hole_punching,
+            relay_all_peer_rpc, multi_thread, disable_ipv6, use_smoltcp, bind_device,
+            p2p_only, lazy_p2p, need_p2p, disable_tcp_hole_punching,
             disable_sym_hole_punching, disable_upnp, disable_relay_data, prefer_peer_relay,
             disable_relay_kcp, disable_relay_quic, enable_relay_foreign_network_kcp,
             enable_relay_foreign_network_quic, foreign_relay_bps_limit, instance_recv_bps_limit,

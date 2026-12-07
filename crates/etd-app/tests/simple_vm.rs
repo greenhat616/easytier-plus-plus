@@ -517,9 +517,14 @@ fn advanced_count_excludes_visible_fields_and_counts_presence() {
     assert_eq!(advanced_setting_count(&spec), 0);
     let mut form = SimpleView::from_spec(&spec);
     form.room_name = "changed".into();
+    form.local_port = etd_app::simple::options::SimplePort::Fixed(11010);
+    form.direct_protocol = etd_app::simple::options::DirectProtocol::Udp;
+    form.tcp_acceleration = etd_app::simple::options::TcpAcceleration::Quic;
+    form.compression = etd_app::simple::options::DataCompression::Zstd;
     form.latency_first = true;
     form.disable_p2p = true;
     form.private_mode = true;
+    form.enable_udp_broadcast_relay = false;
     form.address = RoomAddress::configure(AddressMode::Fixed, "10.20.0.5", "10.20.0.0/24").unwrap();
     (spec, _) = form.merge(&spec, None);
     assert_eq!(advanced_setting_count(&spec), 0);
@@ -528,6 +533,70 @@ fn advanced_count_excludes_visible_fields_and_counts_presence() {
     spec.stun_servers = Some(StringList { values: Vec::new() });
     spec.flags.as_mut().unwrap().disable_upnp = true;
     assert_eq!(advanced_setting_count(&spec), 4);
+    // Unrepresentable values for simple options count as Pro settings.
+    spec.listeners = vec!["ws://0.0.0.0:11011".into()];
+    spec.flags.as_mut().unwrap().default_protocol = Some("wg".into());
+    spec.flags.as_mut().unwrap().enable_kcp_proxy = true;
+    spec.flags.as_mut().unwrap().enable_quic_proxy = true;
+    spec.flags.as_mut().unwrap().compression = "lzo".into();
+    assert_eq!(advanced_setting_count(&spec), 8);
+}
+
+#[test]
+fn port_in_use_banner_enables_auto_port_switch_only_on_fixed_port_rooms() {
+    let id = selected();
+    let mut store = store_for(
+        HostMode::Service,
+        &[(1, Desired::Running, InstanceState::GaveUp)],
+    );
+    let entry = store.instances.get_mut(&id).unwrap();
+    let spec = entry.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.listeners = vec!["tcp://0.0.0.0:11010".into(), "udp://0.0.0.0:11010".into()];
+    entry.notice = Some(etd_contract::v1::Notice {
+        level: etd_contract::v1::NoticeLevel::Error as i32,
+        code: "instance.listener_port_in_use".into(),
+        message: "11010".into(),
+        instance_id: id.0.clone(),
+    });
+    assert_eq!(
+        vm(&store).banner,
+        Some(B::PortInUse {
+            port: 11010,
+            can_switch_auto: true,
+        })
+    );
+
+    // Fallback to status message after reconnect when live notice is absent.
+    let entry = store.instances.get_mut(&id).unwrap();
+    entry.notice = None;
+    entry.status.as_mut().unwrap().message = "local listener port 11010 is already in use".into();
+    assert_eq!(
+        vm(&store).banner,
+        Some(B::PortInUse {
+            port: 11010,
+            can_switch_auto: true,
+        })
+    );
+
+    // Custom Pro listeners do not offer the one-click switch.
+    store
+        .instances
+        .get_mut(&id)
+        .unwrap()
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .listeners = vec!["ws://0.0.0.0:11010".into()];
+    assert_eq!(
+        vm(&store).banner,
+        Some(B::PortInUse {
+            port: 11010,
+            can_switch_auto: false,
+        })
+    );
 }
 
 #[test]

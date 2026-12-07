@@ -1,6 +1,6 @@
 //! The Phase 2 lobby exercised through the visible controls with fake ports.
 use super::{
-    harness::{connected_store, make_entry},
+    harness::{click_scrolled, connected_store, make_entry, scroll_into_view},
     simple::harness,
 };
 use etd_app::{
@@ -60,20 +60,23 @@ fn fixed_address_form_validates_before_joining(cx: &mut TestAppContext) {
         w.click("simple-more-header", cx);
         assert_eq!(w.find("simple-subnet").value(), Some("10.126.126.0/24"));
         assert!(w.try_find("simple-fixed-ip").is_none());
-        w.click("simple-ip-mode-1", cx);
-        w.click("simple-fixed-ip", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-ip-mode", cx);
+        w.click("simple-ip-mode-item-1", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-fixed-ip", cx);
         w.input("10.126.126.255", cx);
+        scroll_into_view(w, "simple-scroll-3", "simple-address-validation", cx);
         assert!(w.find("simple-address-validation").visible());
-        w.click("simple-more-header", cx);
-        w.click("simple-primary", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-more-header", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-primary", cx);
         assert!(
             !harness
                 .drain_commands()
                 .iter()
                 .any(|cmd| matches!(cmd, UserCommand::ConnectSimple { .. }))
         );
+        scroll_into_view(w, "simple-scroll-3", "simple-address-validation", cx);
         assert!(w.find("simple-address-validation").visible());
-        w.click("simple-fixed-ip", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-fixed-ip", cx);
         w.press(
             if cfg!(target_os = "macos") {
                 "cmd-a"
@@ -84,8 +87,8 @@ fn fixed_address_form_validates_before_joining(cx: &mut TestAppContext) {
         );
         w.input("10.126.126.5", cx);
         assert!(w.try_find("simple-address-validation").is_none());
-        w.click("simple-more-header", cx);
-        w.click("simple-primary", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-more-header", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-primary", cx);
     })
     .unwrap();
     let expected =
@@ -123,11 +126,12 @@ fn stopped_fixed_room_restores_its_network_and_can_switch_to_automatic(cx: &mut 
         w.click("simple-more-header", cx);
         assert_eq!(w.find("simple-fixed-ip").value(), Some("10.20.0.5"));
         assert_eq!(w.find("simple-subnet").value(), Some("10.20.0.0/25"));
-        w.click("simple-ip-mode-0", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-ip-mode", cx);
+        w.click("simple-ip-mode-item-0", cx);
         assert!(w.try_find("simple-fixed-ip").is_none());
         assert_eq!(w.find("simple-subnet").value(), Some("10.20.0.0/25"));
-        w.click("simple-more-header", cx);
-        w.click("simple-primary", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-more-header", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-primary", cx);
     })
     .unwrap();
     let expected = RoomAddress::configure(AddressMode::Automatic, "", "10.20.0.0/25").unwrap();
@@ -553,6 +557,278 @@ fn simple_room_tabs_animate_slide_transition_on_repeated_switches(cx: &mut TestA
             .advance_clock(Duration::from_millis(300));
         w.render_frame(cx);
         assert!((f32::from(w.find("simple-room").bounds().origin.x) - rest_x).abs() < 1.);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn simple_more_options_expose_3_groups_9_options_summary_and_reset(cx: &mut TestAppContext) {
+    use etd_app::simple::options::{DataCompression, DirectProtocol, SimplePort, TcpAcceleration};
+    let harness = harness(cx);
+    harness.push_store(
+        connected_store(&[capability::INSTANCES, capability::TUN]),
+        cx,
+    );
+    harness.drain_commands();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("simple-room", cx);
+        w.input("factorio-kr2", cx);
+        // Default collapsed summary before opening.
+        assert_eq!(
+            w.find("simple-more-description").label(),
+            Some("Default · Automatic IP")
+        );
+        w.click("simple-more-header", cx);
+        // All 3 group headings present.
+        scroll_into_view(w, "simple-scroll-3", "simple-group-connection", cx);
+        assert!(w.find("simple-group-connection").visible());
+        scroll_into_view(w, "simple-scroll-3", "simple-group-performance", cx);
+        assert!(w.find("simple-group-performance").visible());
+        scroll_into_view(w, "simple-scroll-3", "simple-group-network-privacy", cx);
+        assert!(w.find("simple-group-network-privacy").visible());
+        // Select fixed port, type invalid value -> red validation blocks submit.
+        click_scrolled(w, "simple-scroll-3", "simple-port-mode-1", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-fixed-port", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        w.input("0", cx);
+        scroll_into_view(w, "simple-scroll-3", "simple-port-validation", cx);
+        assert!(w.find("simple-port-validation").visible());
+        click_scrolled(w, "simple-scroll-3", "simple-primary", cx);
+        assert!(
+            !harness
+                .drain_commands()
+                .iter()
+                .any(|cmd| matches!(cmd, UserCommand::ConnectSimple { .. }))
+        );
+        // Fix port to 11010, pick UDP direct, QUIC accel, zstd compression, turn off broadcast relay.
+        click_scrolled(w, "simple-scroll-3", "simple-fixed-port", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        w.input("11010", cx);
+        assert!(w.try_find("simple-port-validation").is_none());
+        click_scrolled(w, "simple-scroll-3", "simple-direct-protocol", cx);
+        w.click("simple-direct-protocol-item-1", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-tcp-accel-quic", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-compression", cx);
+        w.click("simple-compression-item-1", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-broadcast-relay", cx);
+        // Header summary now reflects the changed options.
+        assert_eq!(
+            w.find("simple-more-description").label(),
+            Some(
+                "5 changed: Fixed port 11010 · UDP direct · QUIC proxy · zstd · Broadcast relay off"
+            )
+        );
+        click_scrolled(w, "simple-scroll-3", "simple-primary", cx);
+    })
+    .unwrap();
+    let submitted = harness.drain_commands();
+    let (id, submitted_view) = submitted
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::ConnectSimple { instance, view, .. } => Some((instance, view)),
+            _ => None,
+        })
+        .expect("customized join submitted");
+    assert_eq!(submitted_view.local_port, SimplePort::Fixed(11010));
+    assert_eq!(submitted_view.direct_protocol, DirectProtocol::Udp);
+    assert_eq!(submitted_view.tcp_acceleration, TcpAcceleration::Quic);
+    assert_eq!(submitted_view.compression, DataCompression::Zstd);
+    assert!(!submitted_view.enable_udp_broadcast_relay);
+    // Simulate the host accepting that apply and the room stopping so a second
+    // submit can exercise Restore defaults on the same room.
+    {
+        use etd_app::{Operation, OperationKind, OperationStatus};
+        use etd_contract::{Receipt, RequestId};
+        let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+        let request = RequestId(etd_app::new_instance_id().0);
+        store.revision = 1;
+        store.simple_create = Some((id.clone(), request.clone()));
+        store.operations.push(Operation {
+            request_id: request.clone(),
+            kind: OperationKind::Apply,
+            instance: Some(id.clone()),
+            status: OperationStatus::Accepted(Receipt {
+                request_id: request.0,
+                revision: store.revision,
+                ..Default::default()
+            }),
+        });
+        let mut entry = make_entry(
+            id.as_str(),
+            &submitted_view.room_name,
+            InstanceState::Stopped,
+            ManagementAccess::Available,
+            false,
+        );
+        let desired = entry.desired.as_mut().unwrap();
+        desired.desired = etd_contract::Desired::Stopped as i32;
+        desired.spec = Some(submitted_view.create_spec(None).0);
+        store.instances.insert(id.clone(), entry);
+        harness.push_store(store.clone(), cx);
+        store.operations.clear();
+        harness.push_store(store, cx);
+    }
+    // Restore defaults brings every simple option back to defaults.
+    cx.update_window(harness.window, |_, w, cx| {
+        click_scrolled(w, "simple-scroll-3", "simple-reset-defaults", cx);
+        assert_eq!(
+            w.find("simple-more-description").label(),
+            Some("Default · Automatic IP")
+        );
+        click_scrolled(w, "simple-scroll-3", "simple-primary", cx);
+    })
+    .unwrap();
+    assert!(harness.drain_commands().iter().any(|cmd| matches!(
+        cmd,
+        UserCommand::ConnectSimple { view, .. }
+            if view.local_port == SimplePort::Auto
+                && view.direct_protocol == DirectProtocol::Tcp
+                && view.tcp_acceleration == TcpAcceleration::Kcp
+                && view.compression == DataCompression::None
+                && view.enable_udp_broadcast_relay
+    )));
+}
+
+#[gpui_kit::test]
+fn pro_only_values_render_as_unchanged_and_survive_reset_and_connect(cx: &mut TestAppContext) {
+    use etd_app::simple::options::{DataCompression, DirectProtocol, SimplePort, TcpAcceleration};
+    let harness = harness(cx);
+    let id = etd_app::new_instance_id();
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let mut room = make_entry(
+        id.as_str(),
+        "ProRoom",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    let spec = room.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.listeners = vec!["ws://0.0.0.0:11011".into()];
+    spec.flags = Some(etd_contract::v1::NetworkFlags {
+        default_protocol: Some("wg".into()),
+        enable_kcp_proxy: true,
+        enable_quic_proxy: true,
+        compression: "lzo".into(),
+        enable_udp_broadcast_relay: false,
+        ..Default::default()
+    });
+    store.instances.insert(id.clone(), room);
+    cx.update(|cx| {
+        harness.controller.model.update(cx, |m, cx| {
+            m.simple_instance = Some(id.clone());
+            cx.notify();
+        });
+    });
+    harness.push_store(store, cx);
+    harness.drain_commands();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("simple-more-header", cx);
+        assert_eq!(
+            w.find("simple-port-pro").value(),
+            Some("Pro setting (unchanged)")
+        );
+        assert_eq!(
+            w.find("simple-direct-protocol").value(),
+            Some("Pro setting (unchanged)")
+        );
+        scroll_into_view(w, "simple-scroll-3", "simple-tcp-accel-pro", cx);
+        assert!(w.find("simple-tcp-accel-pro").visible());
+        assert_eq!(
+            w.find("simple-compression").value(),
+            Some("Pro setting (unchanged)")
+        );
+        // Resetting defaults only resets editable flags (broadcast relay -> true)
+        // and leaves all 4 Pro-classified options untouched.
+        click_scrolled(w, "simple-scroll-3", "simple-reset-defaults", cx);
+        click_scrolled(w, "simple-scroll-3", "simple-primary", cx);
+    })
+    .unwrap();
+    assert!(harness.drain_commands().iter().any(|cmd| matches!(
+        cmd,
+        UserCommand::ConnectSimple { instance, view, .. }
+            if instance == &id
+                && view.local_port == SimplePort::Pro
+                && view.direct_protocol == DirectProtocol::Pro
+                && view.tcp_acceleration == TcpAcceleration::Pro
+                && view.compression == DataCompression::Pro
+                && view.enable_udp_broadcast_relay
+    )));
+}
+
+#[gpui_kit::test]
+fn port_in_use_infobar_offers_auto_port_switch_only_on_fixed_port_rooms(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let id = etd_app::new_instance_id();
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN, capability::LOGS]);
+    let mut room = make_entry(
+        id.as_str(),
+        "factorio-kr2",
+        InstanceState::GaveUp,
+        ManagementAccess::Pending,
+        false,
+    );
+    room.desired.as_mut().unwrap().desired = etd_contract::Desired::Running as i32;
+    let spec = room.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.listeners = vec!["tcp://0.0.0.0:11010".into(), "udp://0.0.0.0:11010".into()];
+    room.status.as_mut().unwrap().message = "local listener port 11010 is already in use".into();
+    room.notice = Some(etd_contract::v1::Notice {
+        level: etd_contract::v1::NoticeLevel::Error as i32,
+        code: "instance.listener_port_in_use".into(),
+        message: "11010".into(),
+        instance_id: id.0.clone(),
+    });
+    store.instances.insert(id.clone(), room);
+    cx.update(|cx| {
+        harness.controller.model.update(cx, |m, cx| {
+            m.simple_instance = Some(id.clone());
+            cx.notify();
+        });
+    });
+    harness.push_store(store.clone(), cx);
+    harness.drain_commands();
+    cx.update_window(harness.window, |_, w, cx| {
+        assert!(w.find("simple-switch-auto-port").visible());
+        assert!(w.find("simple-port-open-logs").visible());
+        w.click("simple-switch-auto-port", cx);
+    })
+    .unwrap();
+    assert!(
+        harness
+            .drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::SwitchSimpleToAutoPort(target) if target == &id))
+    );
+
+    // A Pro custom listener room does not offer the one-click auto-port button.
+    let pro_spec = store
+        .instances
+        .get_mut(&id)
+        .unwrap()
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap();
+    pro_spec.listeners = vec!["ws://0.0.0.0:11010".into()];
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, _| {
+        assert!(w.try_find("simple-switch-auto-port").is_none());
+        assert!(w.find("simple-port-open-logs").visible());
     })
     .unwrap();
 }

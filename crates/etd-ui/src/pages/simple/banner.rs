@@ -1,8 +1,11 @@
 //! Simple-mode summaries use typed VM states. Technical messages remain in Details.
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use etd_app::{HostLink, LaunchFailureKind, StateStore, simple::vm::SimpleBanner};
-use etd_contract::{ErrorCode, InstanceId, v1::NoticeLevel};
+use etd_app::{
+    HostLink, LaunchFailureKind, StateStore, UserCommand,
+    simple::vm::{SimpleAction, SimpleBanner},
+};
+use etd_contract::{ErrorCode, InstanceId, capability, v1::NoticeLevel};
 use gpui_kit::{
     AnyElement, App, Context,
     component::{Size, button::ButtonVariant},
@@ -133,6 +136,13 @@ pub(in crate::pages::simple) fn diagnostic(
                 Diagnostic::new(summary, state_detail(store, instance)),
             )
         }
+        SimpleBanner::PortInUse { port, .. } => (
+            Error,
+            Diagnostic::new(
+                t!("UI2-lobby.port_in_use_title", port = port),
+                state_detail(store, instance),
+            ),
+        ),
         SimpleBanner::GaveUp
         | SimpleBanner::Quarantined
         | SimpleBanner::CutUnconfirmed
@@ -176,8 +186,18 @@ pub(super) fn status(
     let model = view.controller.model.read(cx);
     let (severity, diagnostic) = diagnostic(state, &model.store, model.simple_instance.as_ref());
     let installing = matches!(model.install_status, Some(InstallStatus::InProgress));
-    let mut banner = FluentInfoBar::new("simple-status-banner", severity, diagnostic.summary)
-        .details(diagnostic.details);
+    let mut banner = if let SimpleBanner::PortInUse { port, .. } = state {
+        FluentInfoBar::new(
+            "simple-status-banner",
+            severity,
+            t!("UI2-lobby.port_in_use_body"),
+        )
+        .title(t!("UI2-lobby.port_in_use_title", port = port))
+        .details(diagnostic.details)
+    } else {
+        FluentInfoBar::new("simple-status-banner", severity, diagnostic.summary)
+            .details(diagnostic.details)
+    };
     if severity == Informational {
         banner = banner.status();
     }
@@ -188,7 +208,63 @@ pub(super) fn status(
             | SimpleBanner::JoinNotApplied(SimpleJoinFailure::PrivilegedHostRequired)
     ) || matches!(state, SimpleBanner::LaunchFailed(f) if matches!(f.kind, LaunchFailureKind::ElevationDenied | LaunchFailureKind::Unsupported | LaunchFailureKind::NotInstalled))
         || matches!(state, SimpleBanner::OperationFailed(f) if f.code() == Some(ErrorCode::CoreUnavailable));
-    if matches!(state, SimpleBanner::ChooseHost) {
+    if let SimpleBanner::PortInUse {
+        can_switch_auto, ..
+    } = state
+    {
+        let vm = model.simple_vm();
+        let instance_id = model.simple_instance.clone();
+        let has_logs = model.store.has_capability(capability::LOGS);
+        let mut actions = Vec::new();
+        if *can_switch_auto
+            && vm.action == SimpleAction::RetryStart
+            && let Some(id) = instance_id.clone()
+        {
+            actions.push(action_button(
+                "simple-switch-auto-port",
+                t!("UI2-lobby.switch_auto_port"),
+                BtnStyle::new(ButtonVariant::Primary, Size::Small),
+                cx.listener(move |v, _, _, cx| {
+                    let m = v.controller.model.read(cx);
+                    if m.simple_instance.as_ref() != Some(&id) {
+                        return;
+                    }
+                    let current = m.simple_vm();
+                    if current.action == SimpleAction::RetryStart
+                        && matches!(
+                            current.banner,
+                            Some(SimpleBanner::PortInUse {
+                                can_switch_auto: true,
+                                ..
+                            })
+                        )
+                    {
+                        v.controller
+                            .send_command(UserCommand::SwitchSimpleToAutoPort(id.clone()));
+                    }
+                }),
+            ));
+        }
+        actions.push(action_button(
+            "simple-port-open-logs",
+            t!("UI2-lobby.open_logs"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
+            cx.listener(move |v, _, window, cx| {
+                if has_logs && let Some(id) = instance_id.clone() {
+                    v.controller
+                        .select_mode(etd_app::ui_prefs::UiMode::Pro, window, cx);
+                    v.controller.select_instance(Some(id), cx);
+                    v.controller.model.update(cx, |m, cx| {
+                        m.detail_tab = crate::model::DetailTab::Logs;
+                        cx.notify();
+                    });
+                } else {
+                    v.controller.reveal_logs(cx);
+                }
+            }),
+        ));
+        banner = banner.actions(actions);
+    } else if matches!(state, SimpleBanner::ChooseHost) {
         banner = banner.actions([action_button(
             "simple-choose-host",
             t!("session.choose"),
@@ -243,6 +319,14 @@ pub(super) fn notice(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
         item.notice.instance_id.is_empty() || Some(item.notice.instance_id.as_str()) == id
     })?;
     if view.simple_form.dismissed_notice.as_ref() == Some(entry) {
+        return None;
+    }
+    if entry.notice.code == "instance.listener_port_in_use"
+        && matches!(
+            model.simple_vm().banner,
+            Some(SimpleBanner::PortInUse { .. })
+        )
+    {
         return None;
     }
     let diagnostic = host::network_notice(&entry.notice, &model.store);

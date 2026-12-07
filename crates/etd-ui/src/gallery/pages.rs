@@ -328,7 +328,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         "settings-sound",
         Some("fluent/speaker-2.svg"),
         t!("sample.sound"),
-        Some(t!("sample.sound_hint")),
+        Some(t!("sample.sound_hint").into()),
         Some(sound_switch),
         demo.expanded[0],
         Rc::new(cx.listener(|this, _, _, cx| {
@@ -372,7 +372,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         "settings-about",
         Some("fluent/info.svg"),
         t!("gallery.fluent_gallery"),
-        Some(t!("sample.about_description")),
+        Some(t!("sample.about_description").into()),
         Some(
             div()
                 .text_size(px(14.))

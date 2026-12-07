@@ -249,7 +249,7 @@ pub(super) fn expand_editor_groups(window: &mut gpui_kit::Window, cx: &mut gpui_
     window.render_frame(cx);
 }
 
-pub(super) fn click_scrolled(
+pub(super) fn scroll_into_view(
     window: &mut gpui_kit::Window,
     scroll: &'static str,
     control: &'static str,
@@ -263,7 +263,6 @@ pub(super) fn click_scrolled(
         let target = window.find(control);
         let y = target.bounds().center().y;
         if target.visible() && y >= top && y < bottom {
-            window.click(control, cx);
             return;
         }
         let delta = (top + bottom) * 0.5 - y;
@@ -281,6 +280,16 @@ pub(super) fn click_scrolled(
         window.find(scroll).bounds(),
         window.viewport_size()
     );
+}
+
+pub(super) fn click_scrolled(
+    window: &mut gpui_kit::Window,
+    scroll: &'static str,
+    control: &'static str,
+    cx: &mut gpui_kit::App,
+) {
+    scroll_into_view(window, scroll, control, cx);
+    window.click(control, cx);
 }
 
 pub(super) fn negotiated_with(mode: HostMode, role: Role, caps: &[&str]) -> Negotiated {

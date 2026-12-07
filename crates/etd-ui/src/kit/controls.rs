@@ -68,6 +68,16 @@ fn settings_header(
     description: Option<SharedString>,
     cx: &App,
 ) -> gpui_kit::Div {
+    settings_header_with_id(None, icon_path, header, description, cx)
+}
+
+fn settings_header_with_id(
+    description_id: Option<SharedString>,
+    icon_path: Option<&'static str>,
+    header: SharedString,
+    description: Option<SharedString>,
+    cx: &App,
+) -> gpui_kit::Div {
     let fg = cx.theme().foreground;
     div()
         .flex_1()
@@ -90,7 +100,16 @@ fn settings_header(
                 .flex()
                 .flex_col()
                 .child(body(header).text_color(fg))
-                .children(description.map(|d| caption(d, cx))),
+                .children(description.map(|d| {
+                    match description_id {
+                        Some(id) => caption(d.clone(), cx)
+                            .id(id)
+                            .test_support()
+                            .aria_label(d)
+                            .into_any_element(),
+                        None => caption(d, cx).into_any_element(),
+                    }
+                })),
         )
 }
 
@@ -232,7 +251,7 @@ pub fn settings_expander(
     id: &'static str,
     icon_path: Option<&'static str>,
     header: impl Into<SharedString>,
-    description: Option<&'static str>,
+    description: Option<SharedString>,
     content: Option<AnyElement>,
     expanded: bool,
     on_toggle: Handler,
@@ -291,10 +310,11 @@ pub fn settings_expander(
         .flex()
         .flex_row()
         .items_center()
-        .child(settings_header(
+        .child(settings_header_with_id(
+            Some(SharedString::from(format!("{id}-description"))),
             icon_path,
             header.clone(),
-            description.map(SharedString::from),
+            description,
             cx,
         ))
         .children(content.map(|c| {

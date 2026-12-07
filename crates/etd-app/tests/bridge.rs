@@ -284,7 +284,10 @@ fn simple_join_launches_chosen_host_and_applies_preset_once_then_quit_stops_that
     };
     assert_eq!(request.instance_id, instance.0);
     assert_eq!(request.desired(), Desired::Running);
-    assert!(request.understood_config_capabilities.is_empty());
+    assert_eq!(
+        request.understood_config_capabilities,
+        [capability::CONFIG_UDP_BROADCAST_RELAY]
+    );
     let mut sent = request.spec.clone().unwrap();
     assert!(sent.network_secret.as_deref() == Some(password.as_str()));
     sent.network_secret = None;
@@ -629,7 +632,10 @@ fn room_switch_cannot_mark_a_professional_apply_as_simple_created() {
     };
     // A professional Apply of this ID is not evidence it was created by
     // simple mode, even if the receipt and ID otherwise match.
-    let (spec, secret) = view.create_spec(password);
+    let (mut spec, secret) = view.create_spec(password);
+    if let Some(flags) = spec.flags.as_mut() {
+        flags.enable_udp_broadcast_relay = false;
+    }
     app.send(UserCommand::Apply(Box::new(ApplyDraft {
         instance_id: instance,
         spec: SecretFreeSpec::new(spec),
@@ -4673,5 +4679,53 @@ async fn batch_e_timeline_revocation_does_not_wait_for_backoff() {
     assert!(timeline.entries.is_empty());
     assert!(timeline.cursor.is_none());
     assert!(!timeline.connected);
+    app.exit();
+}
+
+#[tokio::test]
+async fn switch_simple_to_auto_port_updates_only_listeners_and_preserves_secret_and_pro_fields() {
+    let instance = InstanceId(id(1));
+    let mut spec = online_preset();
+    spec.network_name = "factorio-kr2".into();
+    spec.display_name = "Custom Label".into();
+    spec.network_secret_set = true;
+    spec.listeners = vec!["tcp://0.0.0.0:11010".into(), "udp://0.0.0.0:11010".into()];
+    spec.mtu = 1380;
+    spec.stun_servers = Some(StringList {
+        values: vec!["stun.example.com:3478".into()],
+    });
+    let mut room = view(1, Desired::Running, InstanceState::GaveUp);
+    room.desired.as_mut().unwrap().spec = Some(spec.clone());
+    room.status.as_mut().unwrap().message = "local listener port 11010 is already in use".into();
+
+    let mut app = App::start(HostMode::Service);
+    app.host.set_snapshot(snapshot(3, 0, vec![room]));
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::SwitchSimpleToAutoPort(instance.clone()));
+    wait_state(&mut app, |s| {
+        s.operations.iter().any(|op| {
+            op.instance.as_ref() == Some(&instance)
+                && matches!(op.status, OperationStatus::Accepted(_))
+        })
+    })
+    .await;
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("expected one Apply, got {calls:?}");
+    };
+    assert_eq!(request.instance_id, instance.0);
+    assert_eq!(request.desired(), Desired::Running);
+    let sent = request.spec.as_ref().unwrap();
+    assert_eq!(sent.listeners, ["tcp://0.0.0.0:0", "udp://0.0.0.0:0"]);
+    assert!(!sent.no_listener);
+    // Secret kept (None), display_name and hidden Pro fields untouched.
+    assert!(sent.network_secret.is_none());
+    assert_eq!(sent.display_name, "Custom Label");
+    assert_eq!(sent.mtu, 1380);
+    assert_eq!(sent.stun_servers, spec.stun_servers);
     app.exit();
 }

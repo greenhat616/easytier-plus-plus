@@ -52,6 +52,8 @@ pub(super) enum Intent {
         // Both an omitted and an explicitly empty password merge as Keep on edit.
         // Preserve the distinction until the dispatch snapshot has been checked.
         explicitly_passwordless: bool,
+        // One-click switch from fixed port to auto port after a bind conflict.
+        switch_auto_port: bool,
     },
     SetDesired(InstanceId, Desired),
     StartRememberedRoom(InstanceId, HostMode),
@@ -444,12 +446,12 @@ mod tests {
             stun_servers: Some(StringList { values: Vec::new() }),
             ..Default::default()
         };
-        let (created, create_secret) = view.create_spec(None);
+        let (created, _) = view.create_spec(None);
         let mut created_wire = created.clone();
         created_wire.network_secret = Some(String::new());
         let (merged, _) = view.merge(&existing, None);
         let drafts = [
-            ApplyDraft::create(created.clone(), create_secret),
+            view.create_draft(InstanceId("created".into()), None, Desired::Running),
             view.apply_draft(
                 InstanceId("existing".into()),
                 &existing,

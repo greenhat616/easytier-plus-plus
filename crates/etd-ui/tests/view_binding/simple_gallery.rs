@@ -320,9 +320,12 @@ fn capture_room_tools(c: &mut Capture<'_>) {
         });
         cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
     });
+    c.scroll_simple_to(3, "simple-recent-0");
     c.page("s2-recent", "simple-recent-0");
     c.click("simple-recent-0");
+    c.scroll_simple_to(3, "simple-paste-invite");
     c.click("simple-paste-invite");
+    c.scroll_simple_to(3, "simple-import-error");
     c.page("s2-import-error", "simple-import-error");
 }
 
@@ -558,6 +561,26 @@ fn capture_failures(c: &mut Capture<'_>) {
     store.negotiated.as_mut().unwrap().role = etd_contract::Role::Viewer;
     c.store(store);
     c.page("s5-read-only", "simple-status-banner");
+
+    let mut store = room_store(InstanceState::GaveUp);
+    let room = store.instances.values_mut().next().unwrap();
+    room.desired.as_mut().unwrap().desired = etd_contract::Desired::Running as i32;
+    room.desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .listeners = vec!["tcp://0.0.0.0:11010".into(), "udp://0.0.0.0:11010".into()];
+    room.status.as_mut().unwrap().message = "local listener port 11010 is already in use".into();
+    room.notice = Some(etd_contract::v1::Notice {
+        level: etd_contract::v1::NoticeLevel::Error as i32,
+        code: "instance.listener_port_in_use".into(),
+        message: "11010".into(),
+        instance_id: ROOM_ID.into(),
+    });
+    c.store(store);
+    c.page("s5-port-in-use", "simple-switch-auto-port");
 }
 
 #[test]
@@ -636,10 +659,26 @@ fn exercise_states(output: Option<&Path>) {
         c.tray_preview("s6-disconnected-menu-preview", false);
         c.click("simple-more-header");
         c.page("s1-options", "simple-more-content");
+        c.scroll_simple_to(3, "simple-group-performance");
+        c.page("s1-options-performance", "simple-tcp-accel");
+        c.scroll_simple_to(3, "simple-broadcast-relay");
+        c.page("s1-options-network", "simple-broadcast-relay");
+        c.scroll_simple_to(3, "simple-port-mode-1");
+        c.click("simple-port-mode-1");
+        c.scroll_simple_to(3, "simple-compression");
+        c.click("simple-compression");
+        c.click("simple-compression-item-1");
+        c.scroll_simple_to(3, "simple-more-header");
+        c.click("simple-more-header");
+        c.page("s1-options-summary", "simple-more-header");
+        c.click("simple-more-header");
+        c.scroll_simple_to(3, "simple-reset-defaults");
+        c.click("simple-reset-defaults");
         c.scroll_simple_to(3, "simple-subnet");
         c.page("s1-ip-automatic", "simple-subnet");
-        c.scroll_simple_to(3, "simple-ip-mode-1");
-        c.click("simple-ip-mode-1");
+        c.scroll_simple_to(3, "simple-ip-mode");
+        c.click("simple-ip-mode");
+        c.click("simple-ip-mode-item-1");
         c.scroll_simple_to(3, "simple-address-validation");
         c.page("s1-ip-invalid", "simple-address-validation");
         c.scroll_simple_to(3, "simple-fixed-ip");
@@ -650,6 +689,30 @@ fn exercise_states(output: Option<&Path>) {
             })
             .unwrap();
         c.page("s1-ip-fixed", "simple-fixed-ip");
+        c.scroll_simple_to(3, "simple-reset-defaults");
+        c.click("simple-reset-defaults");
+        let mut pro_store = room_store(InstanceState::Stopped);
+        let pro_spec = pro_store
+            .instances
+            .values_mut()
+            .next()
+            .unwrap()
+            .desired
+            .as_mut()
+            .unwrap()
+            .spec
+            .as_mut()
+            .unwrap();
+        pro_spec.listeners = vec!["ws://0.0.0.0:11011".into()];
+        let pro_flags = pro_spec.flags.as_mut().unwrap();
+        pro_flags.default_protocol = Some("wg".into());
+        pro_flags.enable_kcp_proxy = true;
+        pro_flags.enable_quic_proxy = true;
+        pro_flags.compression = "lzo".into();
+        c.store(pro_store);
+        c.scroll_simple_to(3, "simple-port-pro");
+        c.page("s1-options-pro", "simple-port-pro");
+        c.store(room_store(InstanceState::Stopped));
         c.scroll_simple_to(3, "simple-more-header");
         c.click("simple-more-header");
         c.scroll_simple_to(3, "simple-room");

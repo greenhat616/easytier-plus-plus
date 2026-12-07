@@ -2,6 +2,7 @@
 //! The host owns the complete configuration and its write-only secret.
 pub mod address;
 pub mod diagnose;
+pub mod options;
 pub mod public_nodes;
 pub mod room;
 pub mod tray_model;
@@ -18,6 +19,7 @@ use etd_contract::{
     v1::{NetworkFlags, network_spec::Ipv4},
 };
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
+use options::{DataCompression, DirectProtocol, SimplePort, TcpAcceleration};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 
@@ -31,11 +33,16 @@ pub struct SimpleView {
     pub room_name: String,
     pub hostname: String,
     pub servers: Vec<String>,
-    pub latency_first: bool,
+    pub local_port: SimplePort,
     pub disable_p2p: bool,
-    pub private_mode: bool,
+    pub direct_protocol: DirectProtocol,
+    pub latency_first: bool,
+    pub tcp_acceleration: TcpAcceleration,
+    pub compression: DataCompression,
     /// Configured IPv4 settings, independent of the observed address.
     pub address: RoomAddress,
+    pub private_mode: bool,
+    pub enable_udp_broadcast_relay: bool,
 }
 
 impl SimpleView {
@@ -45,10 +52,18 @@ impl SimpleView {
             room_name: spec.network_name.clone(),
             hostname: spec.hostname.clone(),
             servers: spec.peers.clone(),
-            latency_first: spec.flags.as_ref().is_some_and(|f| f.latency_first),
+            local_port: SimplePort::from_spec(spec),
             disable_p2p: spec.flags.as_ref().is_some_and(|f| f.disable_p2p),
-            private_mode: spec.flags.as_ref().is_some_and(|f| f.private_mode),
+            direct_protocol: DirectProtocol::from_spec(spec),
+            latency_first: spec.flags.as_ref().is_some_and(|f| f.latency_first),
+            tcp_acceleration: TcpAcceleration::from_spec(spec),
+            compression: DataCompression::from_spec(spec),
             address: RoomAddress::from_spec(spec),
+            private_mode: spec.flags.as_ref().is_some_and(|f| f.private_mode),
+            enable_udp_broadcast_relay: spec
+                .flags
+                .as_ref()
+                .is_some_and(|f| f.enable_udp_broadcast_relay),
         }
     }
 
@@ -58,11 +73,40 @@ impl SimpleView {
             room_name,
             hostname,
             servers: vec![DEFAULT_SERVER.into()],
-            latency_first: false,
+            local_port: SimplePort::Auto,
             disable_p2p: false,
-            private_mode: false,
+            direct_protocol: DirectProtocol::Tcp,
+            latency_first: false,
+            tcp_acceleration: TcpAcceleration::Kcp,
+            compression: DataCompression::None,
             address: RoomAddress::default(),
+            private_mode: false,
+            enable_udp_broadcast_relay: true,
         }
+    }
+
+    /// Reset all simple-editable options to defaults while leaving room
+    /// identity, servers and any Pro-classified ("unchanged") fields alone.
+    pub fn reset_options_to_defaults(&mut self) {
+        if !self.local_port.is_pro() {
+            self.local_port = SimplePort::Auto;
+        }
+        self.disable_p2p = false;
+        if !self.direct_protocol.is_pro() {
+            self.direct_protocol = DirectProtocol::Tcp;
+        }
+        self.latency_first = false;
+        if !self.tcp_acceleration.is_pro() {
+            self.tcp_acceleration = TcpAcceleration::Kcp;
+        }
+        if !self.compression.is_pro() {
+            self.compression = DataCompression::None;
+        }
+        if self.address.mode() != AddressMode::Disabled {
+            self.address = RoomAddress::default();
+        }
+        self.private_mode = false;
+        self.enable_udp_broadcast_relay = true;
     }
 
     /// Merge into the latest full, redacted host snapshot spec. Only visible
@@ -81,14 +125,27 @@ impl SimpleView {
         }
         spec.hostname.clone_from(&self.hostname);
         spec.peers.clone_from(&self.servers);
+        self.local_port.write_spec(&mut spec);
         self.address.write_spec(&mut spec);
         spec.network_secret = None;
         etd_contract::redact_config_secrets(&mut spec);
-        if spec.flags.is_some() || self.latency_first || self.disable_p2p || self.private_mode {
+        if spec.flags.is_some()
+            || self.latency_first
+            || self.disable_p2p
+            || self.private_mode
+            || self.enable_udp_broadcast_relay
+            || self.direct_protocol.needs_flags()
+            || self.tcp_acceleration.needs_flags()
+            || self.compression.needs_flags()
+        {
             let flags = spec.flags.get_or_insert_with(NetworkFlags::default);
             flags.latency_first = self.latency_first;
             flags.disable_p2p = self.disable_p2p;
             flags.private_mode = self.private_mode;
+            flags.enable_udp_broadcast_relay = self.enable_udp_broadcast_relay;
+            self.direct_protocol.write_flags(flags);
+            self.tcp_acceleration.write_flags(flags);
+            self.compression.write_flags(flags);
         }
         let secret = match password {
             Some(value) if !value.expose().is_empty() => SecretInput::Set(value),
@@ -111,6 +168,24 @@ impl SimpleView {
                 secret
             },
         )
+    }
+
+    /// Build a new-room Apply draft with understood configuration capabilities
+    /// matching the created specification.
+    pub fn create_draft(
+        &self,
+        instance_id: InstanceId,
+        password: Option<Secret>,
+        desired: Desired,
+    ) -> ApplyDraft {
+        let (spec, secret) = self.create_spec(password);
+        ApplyDraft {
+            instance_id,
+            spec: SecretFreeSpec::from_simple_edit(None, spec),
+            secret,
+            extended_secrets: crate::ExtendedSecretInputs::default(),
+            desired,
+        }
     }
 
     /// Build an edit from the latest full snapshot. Only this constructor
@@ -140,7 +215,7 @@ impl SimpleView {
         };
         ApplyDraft {
             instance_id,
-            spec: SecretFreeSpec::from_preserved_spec(spec),
+            spec: SecretFreeSpec::from_simple_edit(Some(existing), spec),
             secret,
             extended_secrets,
             desired,
@@ -159,6 +234,7 @@ pub fn online_preset() -> NetworkSpec {
             enable_kcp_proxy: true,
             compression: "none".into(),
             relay_all_peer_rpc: true,
+            enable_udp_broadcast_relay: true,
             ..Default::default()
         }),
         ..Default::default()
@@ -606,7 +682,7 @@ mod tests {
                 any::<String>(),
             ),
             (
-                any::<[bool; 17]>(),
+                any::<[bool; 18]>(),
                 any::<Option<String>>(),
                 any::<Option<u64>>(),
                 any::<Option<u64>>(),
@@ -661,6 +737,7 @@ mod tests {
                     enable_udp_fec: v11[14],
                     enable_udp_fec_kcp: v11[15],
                     enable_udp_fec_quic: v11[16],
+                    enable_udp_broadcast_relay: v11[17],
                 },
             )
     }
@@ -800,16 +877,49 @@ mod tests {
             let snapshot_spec = store.instances[&id].desired.as_ref().unwrap().spec.as_ref().unwrap();
             prop_assert_eq!(snapshot_spec, &old);
             let view = SimpleView::from_spec(&edits);
+            let old_view = SimpleView::from_spec(snapshot_spec);
             let (merged, secret) = view.merge(snapshot_spec, None);
             prop_assert_eq!(&secret, &SecretInput::Keep);
-            prop_assert_eq!(&SimpleView::from_spec(&merged), &view);
+            let merged_view = SimpleView::from_spec(&merged);
+            let expected_view = SimpleView {
+                local_port: if view.local_port.is_pro() {
+                    old_view.local_port
+                } else {
+                    view.local_port
+                },
+                direct_protocol: if view.direct_protocol.is_pro() {
+                    old_view.direct_protocol
+                } else {
+                    view.direct_protocol
+                },
+                tcp_acceleration: if view.tcp_acceleration.is_pro() {
+                    old_view.tcp_acceleration
+                } else {
+                    view.tcp_acceleration
+                },
+                compression: if view.compression.is_pro() {
+                    old_view.compression
+                } else {
+                    view.compression
+                },
+                ..view.clone()
+            };
+            prop_assert_eq!(&merged_view, &expected_view);
             let expected_display_name = if old.network_name == edits.network_name {
                 &old.display_name
             } else {
                 &edits.network_name
             };
             prop_assert_eq!(&merged.display_name, expected_display_name);
-            if old.flags.is_none() && !view.latency_first && !view.disable_p2p && !view.private_mode {
+            if old.flags.is_none()
+                && !view.latency_first
+                && !view.disable_p2p
+                && !view.private_mode
+                && !view.enable_udp_broadcast_relay
+                && !view.direct_protocol.needs_flags()
+                && !view.tcp_acceleration.needs_flags()
+                && !view.compression.needs_flags()
+            {
                 prop_assert!(merged.flags.is_none());
             }
 
@@ -827,18 +937,88 @@ mod tests {
             restored.network_name.clone_from(&old.network_name);
             restored.hostname.clone_from(&old.hostname);
             restored.peers.clone_from(&old.peers);
+            if !view.local_port.is_pro() {
+                restored.no_listener = old.no_listener;
+                restored.listeners.clone_from(&old.listeners);
+            }
             RoomAddress::from_spec(&old).write_spec(&mut restored);
             let original_flags = old.flags.clone().unwrap_or_default();
             if let Some(flags) = &mut restored.flags {
                 flags.latency_first = original_flags.latency_first;
                 flags.disable_p2p = original_flags.disable_p2p;
                 flags.private_mode = original_flags.private_mode;
+                flags.enable_udp_broadcast_relay = original_flags.enable_udp_broadcast_relay;
+                if !view.direct_protocol.is_pro() {
+                    flags.default_protocol.clone_from(&original_flags.default_protocol);
+                }
+                if !view.tcp_acceleration.is_pro() {
+                    flags.enable_kcp_proxy = original_flags.enable_kcp_proxy;
+                    flags.enable_quic_proxy = original_flags.enable_quic_proxy;
+                }
+                if !view.compression.is_pro() {
+                    flags.compression.clone_from(&original_flags.compression);
+                }
                 if old.flags.is_none() {
                     prop_assert_eq!(&*flags, &NetworkFlags::default());
                     restored.flags = None;
                 }
             }
             prop_assert_eq!(restored, old);
+        }
+
+        #[test]
+        fn pro_classified_fields_survive_merge_and_reset_unchanged(
+            old in spec(),
+            disable_p2p in any::<bool>(),
+            latency_first in any::<bool>(),
+            private_mode in any::<bool>(),
+            broadcast in any::<bool>(),
+        ) {
+            let mut old = old;
+            etd_contract::redact_config_secrets(&mut old);
+            // Force all four classified fields into unrepresentable Pro shapes.
+            old.no_listener = false;
+            old.listeners = vec!["ws://0.0.0.0:11011".into()];
+            let f = old.flags.get_or_insert_with(NetworkFlags::default);
+            f.default_protocol = Some("wg".into());
+            f.enable_kcp_proxy = true;
+            f.enable_quic_proxy = true;
+            f.compression = "lzo".into();
+
+            let mut view = SimpleView::from_spec(&old);
+            prop_assert!(view.local_port.is_pro());
+            prop_assert!(view.direct_protocol.is_pro());
+            prop_assert!(view.tcp_acceleration.is_pro());
+            prop_assert!(view.compression.is_pro());
+
+            // Toggling other simple options or hitting Reset defaults must never
+            // alter any Pro-classified field.
+            view.disable_p2p = disable_p2p;
+            view.latency_first = latency_first;
+            view.private_mode = private_mode;
+            view.enable_udp_broadcast_relay = broadcast;
+            let (merged, _) = view.merge(&old, None);
+            prop_assert_eq!(&merged.listeners, &old.listeners);
+            prop_assert_eq!(merged.no_listener, old.no_listener);
+            let mf = merged.flags.as_ref().unwrap();
+            let of = old.flags.as_ref().unwrap();
+            prop_assert_eq!(&mf.default_protocol, &of.default_protocol);
+            prop_assert_eq!(mf.enable_kcp_proxy, of.enable_kcp_proxy);
+            prop_assert_eq!(mf.enable_quic_proxy, of.enable_quic_proxy);
+            prop_assert_eq!(&mf.compression, &of.compression);
+
+            view.reset_options_to_defaults();
+            prop_assert!(view.local_port.is_pro());
+            prop_assert!(view.direct_protocol.is_pro());
+            prop_assert!(view.tcp_acceleration.is_pro());
+            prop_assert!(view.compression.is_pro());
+            let (after_reset, _) = view.merge(&old, None);
+            prop_assert_eq!(&after_reset.listeners, &old.listeners);
+            let rf = after_reset.flags.as_ref().unwrap();
+            prop_assert_eq!(&rf.default_protocol, &of.default_protocol);
+            prop_assert_eq!(rf.enable_kcp_proxy, of.enable_kcp_proxy);
+            prop_assert_eq!(rf.enable_quic_proxy, of.enable_quic_proxy);
+            prop_assert_eq!(&rf.compression, &of.compression);
         }
     }
 
@@ -852,7 +1032,9 @@ mod tests {
         assert_eq!(spec.peers, [DEFAULT_SERVER]);
         assert_eq!(spec.listeners, ["tcp://0.0.0.0:0", "udp://0.0.0.0:0"]);
         let flags = spec.flags.as_ref().unwrap();
-        assert!(flags.enable_kcp_proxy && flags.relay_all_peer_rpc);
+        assert!(
+            flags.enable_kcp_proxy && flags.relay_all_peer_rpc && flags.enable_udp_broadcast_relay
+        );
         assert_eq!(flags.compression, "none");
         let password = Secret::new(uuid::Uuid::new_v4().to_string());
         let (spec, input) = view.merge(&spec, Some(password.clone()));

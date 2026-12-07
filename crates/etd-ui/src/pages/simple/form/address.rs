@@ -1,8 +1,9 @@
-//! The collapsed advanced IPv4 section of the simple room form.
+//! Virtual IPv4 option inside the simple room form's More options expander.
 use etd_app::simple::address::{AddressError, AddressMode, RoomAddress};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::input::{InputEvent, InputState},
     div,
 };
@@ -10,7 +11,7 @@ use gpui_kit::{
 use crate::{
     i18n::t,
     kit::{
-        controls::fluent_radio_group,
+        controls::{combo_box, combo_box_disabled, settings_expander_item},
         field::{FieldState, field},
         ui::text_field,
     },
@@ -24,6 +25,7 @@ pub(crate) struct AddressForm {
     mode: AddressMode,
     ip: Entity<InputState>,
     subnet: Entity<InputState>,
+    pub(crate) menu_open: bool,
 }
 
 impl AddressForm {
@@ -47,13 +49,31 @@ impl AddressForm {
             mode: default.mode(),
             ip: field(default.fixed_ip()),
             subnet: field(&default.subnet()),
+            menu_open: false,
         }
     }
 
+    pub(crate) fn mode(&self) -> AddressMode {
+        self.mode
+    }
+
+    pub(crate) fn subnet_text(&self, cx: &App) -> String {
+        self.subnet.read(cx).value().to_string()
+    }
+
     pub(crate) fn select_mode(&mut self, index: usize) {
-        if let Some(mode) = MODES.get(index) {
+        if let Some(mode) = EDITABLE_MODES.get(index) {
             self.mode = *mode;
         }
+        self.menu_open = false;
+    }
+
+    pub(crate) fn toggle_menu(&mut self) {
+        self.menu_open = !self.menu_open;
+    }
+
+    pub(crate) fn close_menu(&mut self) {
+        self.menu_open = false;
     }
 
     pub(super) fn matches(&self, baseline: &RoomAddress, cx: &App) -> bool {
@@ -83,12 +103,20 @@ impl AddressForm {
 
     pub(super) fn load(&mut self, address: &RoomAddress, window: &mut Window, cx: &mut App) {
         self.mode = address.mode();
+        self.menu_open = false;
         self.ip.update(cx, |input, cx| {
             input.set_value(address.fixed_ip().to_owned(), window, cx)
         });
         self.subnet.update(cx, |input, cx| {
             input.set_value(address.subnet(), window, cx)
         });
+    }
+
+    pub(super) fn reset_to_default(&mut self, window: &mut Window, cx: &mut App) {
+        if self.mode == AddressMode::Disabled {
+            return;
+        }
+        self.load(&RoomAddress::default(), window, cx);
     }
 }
 
@@ -132,11 +160,7 @@ fn address_field(
     }
 }
 
-pub(super) fn mode_label(draft: &AddressForm) -> &'static str {
-    crate::pages::simple::address_mode_label(draft.mode)
-}
-
-/// Show a supported seed even while Advanced is collapsed, before Connect.
+/// Show a supported seed even while More options is collapsed, before Connect.
 pub(super) fn summary(form: &RoomForm, cx: &App) -> Option<AnyElement> {
     let address = form.address.value(&form.baseline.address, cx).ok()?;
     if address.mode() == AddressMode::Disabled {
@@ -157,45 +181,48 @@ pub(super) fn summary(form: &RoomForm, cx: &App) -> Option<AnyElement> {
 
 #[inline(never)]
 pub(super) fn render(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyElement {
+    let entity = cx.entity();
     address_controls(
         &form.address,
         &form.baseline.address,
         disabled,
+        cx.listener(|view, _, _, cx| {
+            view.simple_form.close_other_combos(None);
+            view.simple_form.address.toggle_menu();
+            cx.notify();
+        }),
         cx.listener(|view, index, _, cx| {
             view.simple_form.address.select_mode(*index);
             cx.notify();
         }),
+        move |_, cx| {
+            entity.update(cx, |view, cx| {
+                view.simple_form.address.close_menu();
+                cx.notify();
+            });
+        },
         cx,
     )
 }
 
-const MODES: [AddressMode; 3] = [
-    AddressMode::Automatic,
-    AddressMode::Fixed,
-    AddressMode::Disabled,
-];
+const EDITABLE_MODES: [AddressMode; 2] = [AddressMode::Automatic, AddressMode::Fixed];
 
-/// The shared advanced-form field group. The caller owns the input state and
-/// supplies the mode callback; rendering does not submit or mutate a room.
+/// The shared virtual-IP field group. Uses WinUI ComboBox per doc#74; a
+/// Pro-only disabled IPv4 configuration shows "Pro setting (unchanged)".
 #[inline(never)]
 pub(crate) fn address_controls(
     draft: &AddressForm,
     baseline: &RoomAddress,
     disabled: bool,
+    on_toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
     on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let labels = [
-        t!("UI2-lobby.ip_auto"),
-        t!("UI2-lobby.ip_fixed"),
-        t!("UI2-lobby.ip_disabled"),
-    ];
-    let count = if baseline.mode() == AddressMode::Disabled || draft.mode == AddressMode::Disabled {
-        3
-    } else {
-        2
-    };
-    let selected = MODES
+    let pro_disabled =
+        baseline.mode() == AddressMode::Disabled || draft.mode == AddressMode::Disabled;
+    let labels = [t!("UI2-lobby.ip_auto"), t!("UI2-lobby.ip_fixed")];
+    let selected = EDITABLE_MODES
         .iter()
         .position(|mode| *mode == draft.mode)
         .unwrap_or(0);
@@ -206,31 +233,79 @@ pub(crate) fn address_controls(
             AddressError::InvalidSubnet | AddressError::UnsupportedSubnet
         )
     });
+    let header_row = if pro_disabled {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(settings_expander_item(
+                "simple-virtual-ip-row",
+                t!("UI2-lobby.virtual_ip"),
+                Some(t!("UI2-lobby.virtual_ip_hint")),
+                None,
+                cx,
+            ))
+            .child(combo_box_disabled(
+                "simple-ip-mode",
+                None,
+                SharedString::from(t!("UI2-lobby.pro_unchanged")),
+                220.,
+                cx,
+            ))
+            .into_any_element()
+    } else if disabled {
+        settings_expander_item(
+            "simple-virtual-ip-row",
+            t!("UI2-lobby.virtual_ip"),
+            Some(t!("UI2-lobby.virtual_ip_hint")),
+            Some(combo_box_disabled(
+                "simple-ip-mode",
+                None,
+                SharedString::from(labels[selected]),
+                112.,
+                cx,
+            )),
+            cx,
+        )
+    } else {
+        settings_expander_item(
+            "simple-virtual-ip-row",
+            t!("UI2-lobby.virtual_ip"),
+            Some(t!("UI2-lobby.virtual_ip_hint")),
+            Some(combo_box(
+                "simple-ip-mode",
+                None,
+                &labels,
+                selected,
+                draft.menu_open,
+                112.,
+                on_toggle,
+                move |index, window, cx| on_select(&index, window, cx),
+                on_dismiss,
+                cx,
+            )),
+            cx,
+        )
+    };
     div()
         .flex()
         .flex_col()
         .gap_3()
-        .child(fluent_radio_group(
-            "simple-ip-mode",
-            t!("UI2-lobby.virtual_ip"),
-            &labels[..count],
-            selected,
-            disabled,
-            on_select,
-            cx,
-        ))
-        .children((draft.mode == AddressMode::Fixed).then(|| {
-            address_field(
-                "simple-fixed-ip",
-                t!("UI2-lobby.fixed_ip"),
-                None,
-                &draft.ip,
-                error.filter(|error| Some(*error) != subnet_error),
-                disabled,
-                cx,
-            )
-        }))
-        .children((draft.mode != AddressMode::Disabled).then(|| {
+        .child(header_row)
+        .children(
+            (!pro_disabled && draft.mode == AddressMode::Fixed).then(|| {
+                address_field(
+                    "simple-fixed-ip",
+                    t!("UI2-lobby.fixed_ip"),
+                    None,
+                    &draft.ip,
+                    error.filter(|error| Some(*error) != subnet_error),
+                    disabled,
+                    cx,
+                )
+            }),
+        )
+        .children((!pro_disabled).then(|| {
             address_field(
                 "simple-subnet",
                 t!("UI2-lobby.virtual_subnet"),
