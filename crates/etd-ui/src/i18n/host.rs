@@ -307,6 +307,11 @@ pub(crate) fn failed_sweep(notice: &Notice) -> Option<&str> {
 }
 
 pub(crate) fn notice(notice: &Notice) -> Diagnostic {
+    if notice.code == "instance.listener_port_in_use"
+        && let Ok(port) = notice.message.parse::<u16>()
+    {
+        return Diagnostic::new(t!("notice.listener_port_in_use", port = port), "");
+    }
     if notice.code == "start.refused"
         && let Some(issue) = etd_app::pro::portal::rules::Issue::message(&notice.message)
     {

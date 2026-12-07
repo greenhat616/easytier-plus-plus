@@ -146,6 +146,7 @@ enum Then {
     Settle,
     Backoff(Instant),
     GiveUp(String),
+    BindConflict(u16),
     /// Plan the next generation with `ManagementGuard::DenyAll`.
     FenceFallback,
     /// Refused before the spawn (a foreign object holds the derived
@@ -259,6 +260,7 @@ struct Live {
     /// Partial output lines (a secret may span chunks).
     stdout: LineBuffer,
     stderr: LineBuffer,
+    bind_conflict: Option<u16>,
 }
 
 /// Program rules to read back after a kernel's death.
@@ -519,6 +521,63 @@ fn credential_less(e: &Effect) -> bool {
         )
 }
 
+/// The pinned core reports the configured listener and OS bind error at startup.
+fn bind_conflict_port(line: &str, listeners: &[String]) -> Option<u16> {
+    let (timestamp, rest) = line.split_once(' ')?;
+    // Match the pinned core's own tracing record, not a quoted message in
+    // an unrelated diagnostic. Its timestamp is the first token.
+    if !timestamp.starts_with(|ch: char| ch.is_ascii_digit())
+        || !timestamp.contains('T')
+        || !timestamp.ends_with('Z')
+    {
+        return None;
+    }
+    let detail = rest.strip_prefix("ERROR easytier_core::instance::manager: instance failed to start error=required listener failed to start: failed to listen on ")?;
+    let (uri, error) = detail.split_once(' ')?;
+    if !["(os error 10048)", "(os error 98)", "(os error 48)"]
+        .iter()
+        .any(|code| error.contains(code))
+    {
+        return None;
+    }
+    listeners
+        .iter()
+        .find(|listener| listener.as_str() == uri)
+        .and_then(|listener| listener.split_once("://"))
+        .and_then(|(_, addr)| addr.parse::<std::net::SocketAddr>().ok())
+        .map(|addr| addr.port())
+        .filter(|port| *port != 0)
+}
+#[cfg(test)]
+mod bind_conflict_tests {
+    use super::bind_conflict_port;
+
+    #[test]
+    fn only_configured_required_listener_bind_conflicts_count() {
+        let listeners = vec!["tcp://0.0.0.0:11010".to_owned()];
+        let line = "2026-01-01T00:00:00Z ERROR easytier_core::instance::manager: instance failed to start error=required listener failed to start: failed to listen on tcp://0.0.0.0:11010 io error: address in use (os error 10048)";
+        assert_eq!(bind_conflict_port(line, &listeners), Some(11010));
+        assert_eq!(
+            bind_conflict_port(&format!("unrelated {line}"), &listeners),
+            None
+        );
+        assert_eq!(
+            bind_conflict_port(&line.replace("10048", "10013"), &listeners),
+            None
+        );
+        assert_eq!(
+            bind_conflict_port(&line.replace("11010", "11011"), &listeners),
+            None
+        );
+        assert_eq!(
+            bind_conflict_port(
+                &line.replace("required listener failed to start: ", ""),
+                &listeners
+            ),
+            None
+        );
+    }
+}
 /// Records basic readiness waits for (topic#136): the interface and the
 /// per-interface firewall rules this generation planned, which upstream
 /// creates together just before the interface gets its address
@@ -1431,6 +1490,7 @@ impl Supervisor {
             next_tick: now,
             stdout: LineBuffer::default(),
             stderr: LineBuffer::default(),
+            bind_conflict: None,
         }))
     }
 
@@ -2470,6 +2530,15 @@ impl Supervisor {
         }
     }
 
+    /// Classify only a configured numeric listener and a specific bind error.
+    /// No kernel-provided text enters the status/notice.
+    fn listener_bind_conflict(live: &mut Live, source: v1::LogSource, line: &str) {
+        if !live.basic && source == v1::LogSource::CoreStderr {
+            live.bind_conflict = live
+                .bind_conflict
+                .or_else(|| bind_conflict_port(line, &live.inputs.spec.listeners));
+        }
+    }
     /// Kernel output: complete lines only, so a secret split across chunks
     /// is redacted as a whole.
     fn output(&mut self, live: &mut Live, source: v1::LogSource, bytes: &[u8]) {
@@ -2484,6 +2553,7 @@ impl Supervisor {
             _ => &mut live.stdout,
         };
         for line in buffer.push(bytes, &self.secrets.patterns()) {
+            Self::listener_bind_conflict(live, source, &line);
             self.log(source, live.epoch, line);
         }
     }
@@ -2514,6 +2584,7 @@ impl Supervisor {
             ),
         ] {
             if let Some(line) = rest {
+                Self::listener_bind_conflict(live, source, &line);
                 self.log(source, live.epoch, line);
             }
         }
@@ -2654,7 +2725,7 @@ impl Supervisor {
         self.status.last_exit = Some(exit_info(&self.ctx, exit));
         let (restart_at, gave_up) = match then {
             Then::Backoff(until) => (wall_ms(&self.ctx, *until), false),
-            Then::GiveUp(_) => (0, true),
+            Then::GiveUp(_) | Then::BindConflict(_) => (0, true),
             _ => (0, false),
         };
         self.report(Report::Exited(v1::InstanceExited {
@@ -2695,10 +2766,15 @@ impl Supervisor {
         });
         // The gate goes with the kernel.
         live.rule_gate = None;
-        let then = match then {
-            Some(t) => t,
-            None if exit.abnormal() => self.abnormal_then(&exit),
-            None => Then::Settle,
+        let then = match (
+            then,
+            exit.abnormal(),
+            live.bind_conflict.filter(|_| !live.basic),
+        ) {
+            (Some(t), _, _) => t,
+            (None, true, Some(port)) => Then::BindConflict(port),
+            (None, true, None) => self.abnormal_then(&exit),
+            (None, false, _) => Then::Settle,
         };
         self.report_exit(live.epoch, &exit, &then);
         let message = if exit.abnormal() {
@@ -2964,6 +3040,14 @@ impl Supervisor {
         }
         let running = self.wants_running();
         match then {
+            Then::BindConflict(port) if running => {
+                self.notice(
+                    NoticeLevel::Error,
+                    "instance.listener_port_in_use",
+                    port.to_string(),
+                );
+                self.give_up_now(format!("local listener port {port} is already in use"));
+            }
             Then::GiveUp(reason) if running => {
                 self.notice(NoticeLevel::Error, "instance.gave_up", reason.clone());
                 self.give_up_now(reason);

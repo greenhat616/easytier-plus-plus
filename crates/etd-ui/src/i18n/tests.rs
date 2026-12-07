@@ -576,6 +576,21 @@ fn default_action_refusal_locates_the_chain_without_inventing_a_rule() {
 }
 
 #[test]
+fn listener_conflict_names_the_port_in_the_summary() {
+    let notice = etd_contract::v1::Notice {
+        code: "instance.listener_port_in_use".into(),
+        message: "11010".into(),
+        ..Default::default()
+    };
+    let diagnostic = host::notice(&notice);
+    assert_eq!(
+        diagnostic.summary,
+        t!("notice.listener_port_in_use", port = 11010)
+    );
+    assert!(diagnostic.summary.contains("11010"));
+    assert!(diagnostic.details.is_none());
+}
+#[test]
 fn host_rejections_keep_the_originating_reason_and_feature_labels() {
     let failure =
         etd_app::Failure::Call(etd_client::CallError::Rejected(etd_contract::ErrorDetail {

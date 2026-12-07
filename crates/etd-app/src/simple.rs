@@ -153,7 +153,8 @@ pub fn online_preset() -> NetworkSpec {
     NetworkSpec {
         ipv4: Some(Ipv4::Dhcp(true)),
         peers: vec![DEFAULT_SERVER.into()],
-        listeners: vec!["tcp://0.0.0.0:11010".into(), "udp://0.0.0.0:11010".into()],
+        // Let the kernel bind available ports atomically and advertise them.
+        listeners: vec!["tcp://0.0.0.0:0".into(), "udp://0.0.0.0:0".into()],
         flags: Some(NetworkFlags {
             enable_kcp_proxy: true,
             compression: "none".into(),
@@ -849,10 +850,7 @@ mod tests {
         assert_eq!(input, SecretInput::Clear);
         assert_eq!(spec.ipv4, Some(Ipv4::Dhcp(true)));
         assert_eq!(spec.peers, [DEFAULT_SERVER]);
-        assert_eq!(
-            spec.listeners,
-            ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
-        );
+        assert_eq!(spec.listeners, ["tcp://0.0.0.0:0", "udp://0.0.0.0:0"]);
         let flags = spec.flags.as_ref().unwrap();
         assert!(flags.enable_kcp_proxy && flags.relay_all_peer_rpc);
         assert_eq!(flags.compression, "none");
