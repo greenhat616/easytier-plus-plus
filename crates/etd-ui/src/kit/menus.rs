@@ -10,10 +10,10 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, Point, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Toggled, Window, anchored,
+    ParentElement as _, Pixels, Point, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Toggled, Window, anchored,
     base::LogicalStyledExt as _,
-    component::{ActiveTheme as _, Icon, Sizable as _, Size},
+    component::{ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _},
     deferred, div, px,
 };
 
@@ -372,6 +372,22 @@ pub enum BarCommand {
         disabled: bool,
         on_click: MenuHandler,
     },
+    /// A disabled AppBarButton with an explanation shown on hover (ToolTip on
+    /// an enabled wrapper, since WinUI suppresses ToolTips on disabled
+    /// controls) and in a light-dismiss [`crate::kit::dialogs::flyout_panel`]
+    /// when clicked. The inner button stays `disabled(true)` for assistive
+    /// technology and Tab traversal.
+    Disabled {
+        id: SharedString,
+        label: SharedString,
+        icon: &'static str,
+        /// Explanation shown in the hover ToolTip and the click Flyout.
+        reason: SharedString,
+        /// Element id for the Flyout panel shown when clicked.
+        flyout_id: &'static str,
+        /// Optional follow-up action rendered inside the Flyout (e.g. Retry).
+        action: Option<AnyElement>,
+    },
     /// AppBarSeparator.
     Separator,
 }
@@ -501,6 +517,23 @@ pub fn command_bar(
                     .on_click(move |e, w, cx| on_click(e, w, cx));
                 keyboard_focus(id, move |focus| el.track_focus(focus).into_any_element())
             }
+            BarCommand::Disabled {
+                id,
+                label,
+                icon,
+                reason,
+                flyout_id,
+                action,
+            } => DisabledBarButton {
+                trigger: button(id.clone(), Some(label.clone()), icon, None, true, cx)
+                    .into_any_element(),
+                id,
+                label,
+                reason,
+                flyout_id,
+                action,
+            }
+            .into_any_element(),
         });
     }
     let Some(overflow) = overflow else {
@@ -528,4 +561,152 @@ pub fn command_bar(
         .child(bar.child(more))
         .child(overflow.menu)
         .into_any_element()
+}
+
+struct DisabledFlyoutState {
+    open: bool,
+    reason: SharedString,
+}
+
+#[derive(IntoElement)]
+struct DisabledBarButton {
+    id: SharedString,
+    label: SharedString,
+    reason: SharedString,
+    flyout_id: &'static str,
+    trigger: AnyElement,
+    action: Option<AnyElement>,
+}
+
+impl RenderOnce for DisabledBarButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(
+            SharedString::from(format!("{}-disabled-flyout", self.id)),
+            cx,
+            |_, _| DisabledFlyoutState {
+                open: false,
+                reason: self.reason.clone(),
+            },
+        );
+        let open = state.update(cx, |s, _| {
+            if s.reason != self.reason {
+                s.open = false;
+                s.reason = self.reason.clone();
+            }
+            s.open
+        });
+        let toggle = state.clone();
+        let dismiss = state.clone();
+        let wrap = div()
+            .id(SharedString::from(format!("{}-wrap", self.id)))
+            .tooltip(crate::kit::feedback::fluent_tooltip(self.reason.clone()))
+            .capture_any_mouse_down(move |event, window, cx| {
+                if event.button == gpui_kit::MouseButton::Left {
+                    toggle.update(cx, |s, _| {
+                        s.open = !s.open;
+                    });
+                    window.refresh();
+                }
+            })
+            .child(self.trigger);
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .max_w(px(300.))
+            .child(div().font_semibold().child(self.label))
+            .child(
+                div()
+                    .whitespace_normal()
+                    .text_color(theme::text_secondary(cx))
+                    .child(self.reason),
+            )
+            .children(self.action)
+            .into_any_element();
+        let flyout = crate::kit::dialogs::flyout_panel(
+            self.flyout_id,
+            open,
+            body,
+            move |window, cx| {
+                dismiss.update(cx, |s, _| {
+                    s.open = false;
+                });
+                window.refresh();
+            },
+            cx,
+        );
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(wrap)
+            .child(flyout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Render, TestAppContext, WindowBounds, WindowOptions,
+        size, test::TestWindowExt as _,
+    };
+
+    #[gpui_kit::test]
+    fn disabled_command_stays_disabled_and_opens_reason_flyout_on_click(cx: &mut TestAppContext) {
+        struct BarView;
+        impl Render for BarView {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(16.)).child(command_bar(
+                    "test-bar",
+                    vec![BarCommand::Disabled {
+                        id: "cmd-disabled".into(),
+                        label: "Import TOML".into(),
+                        icon: "fluent/arrow-download.svg",
+                        reason: "Host does not support TOML import.".into(),
+                        flyout_id: "cmd-disabled-flyout",
+                        action: None,
+                    }],
+                    None,
+                    true,
+                    cx,
+                ))
+            }
+        }
+
+        let handle = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::theme::init_gallery(crate::preferences::ThemePreference::Light, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(480.), px(240.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| BarView),
+            )
+            .unwrap()
+            .0
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("cmd-disabled").disabled(), Some(true));
+            assert!(w.try_find("cmd-disabled-flyout").is_none());
+            w.click("cmd-disabled", cx);
+            w.render_frame(cx);
+            assert!(w.find("cmd-disabled-flyout").visible());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("cmd-disabled-flyout").is_none());
+        })
+        .unwrap();
+    }
 }

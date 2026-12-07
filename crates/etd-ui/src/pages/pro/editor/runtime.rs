@@ -4,6 +4,7 @@ use crate::{
     i18n::{host, t},
     kit::{
         layout::{ScrollSize, scroll_handle, scroll_viewer_area},
+        menus::BarCommand,
         theme_transition::{Arrival, arrive},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -300,6 +301,40 @@ fn status(s: &RuntimeChangeState) -> (InfoSeverity, String) {
     }
 }
 
+/// The "Check changes" AppBarButton folded into the editor's unified
+/// CommandBar row when editing a connected, writable host-backed network.
+pub(super) fn check_command(view: &MainView, cx: &mut Context<MainView>) -> Option<BarCommand> {
+    let id = view.editor.editing_instance.as_ref()?;
+    if !view.editor.host_backed {
+        return None;
+    }
+    let model = view.controller.model.read(cx);
+    let writable = model.can_apply_editor(Some(id));
+    let store = &model.store;
+    store.negotiated.as_ref()?;
+    if !writable
+        || store.link != etd_app::HostLink::Connected
+        || store.sync != etd_app::SyncState::Synced
+        || store.unverified_host.is_some()
+        || store.session_host_exited
+    {
+        return None;
+    }
+    let draft_id = view.editor.new_draft_id.clone();
+    Some(BarCommand::Button {
+        id: "runtime-check".into(),
+        label: t!("CD-ui.check").into(),
+        icon: "fluent/checkmark-circle.svg",
+        toggled: None,
+        disabled: false,
+        on_click: std::rc::Rc::new(cx.listener(move |v, _, w, cx| {
+            if v.editor.new_draft_id == draft_id {
+                check(v, w, cx)
+            }
+        })),
+    })
+}
+
 #[inline(never)]
 pub(super) fn render(
     view: &MainView,
@@ -321,78 +356,78 @@ pub(super) fn render(
     {
         return None;
     }
+    let has_review = writable && view.editor.live_review.is_some();
+    let changes: Vec<_> = store
+        .runtime_changes
+        .values()
+        .filter(|c| c.instance == *id)
+        .collect();
+    if !has_review && changes.is_empty() {
+        return None;
+    }
     let mut bar = div()
         .track_focus(&view.editor.review_focus)
         .flex()
         .flex_col()
         .px(crate::kit::layout::page_insets(window).side)
+        .pt_2()
         .gap_1();
-    let mut actions = div().flex().flex_row().flex_wrap().gap_2();
-    let draft_id = view.editor.new_draft_id.clone();
-    if writable {
+    if writable && let Some(review) = &view.editor.live_review {
+        let (text, key) = message(view, review, id, cx);
+        bar = bar.child(arrive(
+            "runtime-review",
+            Arrival::Content,
+            FluentInfoBar::new("runtime-preview", InfoSeverity::Informational, text)
+                .status()
+                .render(cx),
+        ));
+        let mut actions = div().flex().flex_row().flex_wrap().gap_2();
+        if let Some(key) = key {
+            actions = actions.child(action_button(
+                "runtime-confirm",
+                t!("CD-ui.confirm"),
+                BtnStyle::new(ButtonVariant::Primary, Size::Small),
+                cx.listener(move |v, _, _, cx| confirm(v, key, cx)),
+            ));
+        }
+        let draft_id = view.editor.new_draft_id.clone();
         actions = actions.child(action_button(
-            "runtime-check",
-            t!("CD-ui.check"),
-            BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-            cx.listener(move |v, _, w, cx| {
-                if v.editor.new_draft_id == draft_id {
-                    check(v, w, cx)
+            "runtime-dismiss",
+            t!("CD-ui.close"),
+            BtnStyle::new(ButtonVariant::Ghost, Size::Small),
+            cx.listener(move |v, _, _, cx| {
+                if v.editor_is_current(cx) && v.editor.new_draft_id == draft_id {
+                    v.editor.live_review = None;
+                    v.controller
+                        .try_send_command(UserCommand::CancelRuntimePreview);
+                    cx.notify()
                 }
             }),
         ));
-        if let Some(review) = &view.editor.live_review {
-            let (text, key) = message(view, review, id, cx);
-            bar = bar.child(arrive(
-                "runtime-review",
-                Arrival::Content,
-                FluentInfoBar::new("runtime-preview", InfoSeverity::Informational, text)
+        bar = bar.child(actions);
+    }
+    if !changes.is_empty() {
+        let mut outcomes = div().flex().flex_col().gap_1();
+        // The actor clears these requests on HostTarget changes, but reconciles
+        // earlier receipts across verified reconnects to that same target.
+        for c in changes {
+            let (severity, mut text) = status(&c.state);
+            if c.stream_id != session.stream_id || Some(c.epoch) != epoch(store, id) {
+                text = t!("CD-ui.previous", outcome = text);
+            }
+            outcomes = outcomes.child(
+                FluentInfoBar::new(format!("runtime-status-{}", c.request_id.0), severity, text)
                     .status()
                     .render(cx),
-            ));
-            if let Some(key) = key {
-                actions = actions.child(action_button(
-                    "runtime-confirm",
-                    t!("CD-ui.confirm"),
-                    BtnStyle::new(ButtonVariant::Primary, Size::Small),
-                    cx.listener(move |v, _, _, cx| confirm(v, key, cx)),
-                ));
-            }
-            let draft_id = view.editor.new_draft_id.clone();
-            actions = actions.child(action_button(
-                "runtime-dismiss",
-                t!("CD-ui.close"),
-                BtnStyle::new(ButtonVariant::Ghost, Size::Small),
-                cx.listener(move |v, _, _, cx| {
-                    if v.editor_is_current(cx) && v.editor.new_draft_id == draft_id {
-                        v.editor.live_review = None;
-                        v.controller
-                            .try_send_command(UserCommand::CancelRuntimePreview);
-                        cx.notify()
-                    }
-                }),
-            ));
+            );
         }
+        bar = bar.child(scroll_viewer_area(
+            "runtime-outcomes",
+            ScrollSize::Fit(Some(150.)),
+            &scroll_handle("runtime-outcomes", window, cx),
+            outcomes,
+            cx,
+        ));
     }
-    let mut outcomes = div().flex().flex_col().gap_1();
-    // The actor clears these requests on HostTarget changes, but reconciles
-    // earlier receipts across verified reconnects to that same target.
-    for c in store.runtime_changes.values().filter(|c| c.instance == *id) {
-        let (severity, mut text) = status(&c.state);
-        if c.stream_id != session.stream_id || Some(c.epoch) != epoch(store, id) {
-            text = t!("CD-ui.previous", outcome = text);
-        }
-        outcomes = outcomes.child(
-            FluentInfoBar::new(format!("runtime-status-{}", c.request_id.0), severity, text)
-                .status()
-                .render(cx),
-        );
-    }
-    let outcomes = scroll_viewer_area(
-        "runtime-outcomes",
-        ScrollSize::Fit(Some(150.)),
-        &scroll_handle("runtime-outcomes", window, cx),
-        outcomes,
-        cx,
-    );
-    Some(bar.child(outcomes).child(actions).into_any_element())
+    Some(bar.into_any_element())
 }

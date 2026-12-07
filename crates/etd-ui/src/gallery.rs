@@ -2650,6 +2650,26 @@ mod tests {
                 .unwrap()
                 .save(output.join(format!("gallery-menus-{name}.png")))
                 .unwrap();
+            // Clicking the disabled AppBarButton opens its explanation Flyout.
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.press("escape", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.press("escape", cx);
+                window.render_frame(cx);
+                window.click("bar-delete", cx);
+                window.render_frame(cx);
+                assert!(window.find("bar-delete-reason").visible());
+            })
+            .unwrap();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-menus-disabled-flyout-{name}.png")))
+                .unwrap();
             // Keyboard focus on the Settings page: the first press outside
             // the open menu only light-dismisses it, the second navigates;
             // then Tab reaches the Sound expander header.

@@ -264,7 +264,7 @@ fn unsaved_editor_changes_disable_import_until_discarded(cx: &mut TestAppContext
         };
         let dirty = |w: &mut gpui_kit::Window| {
             assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
-            assert!(w.find("editor-toml-unsaved").visible());
+            assert!(w.try_find("editor-toml-unsaved").is_none());
             assert_ne!(w.find("editor-toml-export").disabled(), Some(true));
         };
         enabled(w);
@@ -273,7 +273,24 @@ fn unsaved_editor_changes_disable_import_until_discarded(cx: &mut TestAppContext
         w.render_frame(cx);
         dirty(w);
         w.click("editor-toml-import", cx);
+        w.render_frame(cx);
+        assert!(w.find("editor-toml-unsaved").visible());
         assert!(w.try_find("toml-paste").is_none());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(h.window, |_, w, cx| {
+        let enabled = |w: &mut gpui_kit::Window| {
+            assert_ne!(w.find("editor-toml-import").disabled(), Some(true));
+        };
+        let dirty = |w: &mut gpui_kit::Window| {
+            assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
+            assert!(w.try_find("editor-toml-unsaved").is_none());
+            assert_ne!(w.find("editor-toml-export").disabled(), Some(true));
+        };
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-toml-unsaved").is_none());
         w.click("editor-cancel", cx);
         w.click("btn-edit-ce-demo", cx);
         w.render_frame(cx);
@@ -372,11 +389,34 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
         .capabilities
         .retain(|cap| cap != capability::TOML_IMPORT);
     let h = harness(cx, locked, true);
-    cx.update_window(h.window, |_, w, _| {
+    cx.update_window(h.window, |_, w, cx| {
         assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
+        assert!(w.try_find("editor-toml-import-locked").is_none());
+        assert!(w.try_find("editor-toml-export-locked").is_none());
+        // Check changes, Import TOML and Export TOML share one CommandBar row.
+        let check_y = f32::from(w.find("runtime-check").bounds().origin.y);
+        let import_y = f32::from(w.find("editor-toml-import").bounds().origin.y);
+        let export_y = f32::from(w.find("editor-toml-export").bounds().origin.y);
+        assert!((check_y - import_y).abs() < 4.);
+        assert!((import_y - export_y).abs() < 4.);
+        // Clicking a disabled button opens its reason Flyout without sending a command.
+        w.click("editor-toml-import", cx);
+        w.render_frame(cx);
         assert!(w.find("editor-toml-import-locked").visible());
     })
     .unwrap();
+    cx.run_until_parked();
+    cx.update_window(h.window, |_, w, cx| {
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-toml-import-locked").is_none());
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::PreviewTomlImportTagged { .. }))
+    );
     h.push_store(f.baseline.clone(), cx);
     paste(&h, cx);
     let commands = h.drain_commands();
@@ -893,6 +933,39 @@ pub(super) fn capture_ce_screenshots() {
                 }
                 w.click("btn-select-instance-ce-demo", cx);
                 w.click("btn-edit-ce-demo", cx);
+                w.render_frame(cx);
+                let mut locked = f.baseline.clone();
+                locked
+                    .negotiated
+                    .as_mut()
+                    .unwrap()
+                    .capabilities
+                    .retain(|cap| cap != capability::TOML_IMPORT && cap != capability::TOML_EXPORT);
+                controller.apply_store(locked, cx);
+                w.render_frame(cx);
+                assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
+                assert!(w.try_find("editor-toml-import-locked").is_none());
+            })
+            .unwrap();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("ce-editor-header-locked-{locale}-{theme}.png")))
+                .unwrap();
+            cx.update_window(handle, |_, w, cx| {
+                w.click("editor-toml-import", cx);
+                w.render_frame(cx);
+                assert!(w.find("editor-toml-import-locked").visible());
+            })
+            .unwrap();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("ce-editor-header-flyout-{locale}-{theme}.png")))
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle, |_, w, cx| {
+                w.press("escape", cx);
+                w.render_frame(cx);
+                controller.apply_store(f.baseline.clone(), cx);
                 w.render_frame(cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(SOURCE.into()));
                 w.click("editor-toml-import", cx);
