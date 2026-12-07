@@ -201,7 +201,11 @@ old, for the policy and the published `restart_attempt` alike. `GAVE_UP` keeps d
 state running. Only `RetryStart` (resets the policy, the attempt counter and the
 fence-failure flag) or a committed stop (clears the fence-failure flag, so the next
 start installs and verifies a fresh fence) leaves it. Abnormal exits include start timeouts, spawn failures and
-exits before identity capture.
+exits before identity capture. A required configured listener whose startup stderr
+reports an address-in-use OS error pauses after reclaim without spending the
+restart budget. Only the configured numeric port is published; an unrecognized
+failure (including suppressed output for key-bearing configurations) follows
+the ordinary restart policy.
 
 ### Quarantine
 

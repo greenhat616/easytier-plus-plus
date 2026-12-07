@@ -23,6 +23,48 @@ fn crash() -> Exit {
 }
 
 #[tokio::test]
+async fn startup_listener_conflict_does_not_spend_restart_budget() {
+    use futures_util::StreamExt;
+    // Windows, Linux and macOS report different numeric EADDRINUSE values.
+    for code in [10048, 98, 48] {
+        let world = World::new();
+        world.behave(KernelBehaviour {
+            create_objects: false,
+            address: false,
+            ..Default::default()
+        });
+        let secret = uuid::Uuid::new_v4().to_string();
+        world.engine.push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {
+            events: vec![
+                ProcessEvent::Stderr(format!("startup diagnostic {secret}\n").into_bytes()),
+                ProcessEvent::Stderr(format!("required listener failed to start: failed to listen on tcp://0.0.0.0:11010 io error: address in use (os error {code})\n").into_bytes()),
+                ProcessEvent::Exited(crash()),
+            ],
+            ..Default::default()
+        }));
+        let mut h = world.start();
+        h.wait_serving().await;
+        let mut config = spec("net");
+        config.network_secret = Some(secret.clone());
+        config.listeners = vec!["tcp://0.0.0.0:11010".into()];
+        h.apply("a", config, Desired::Running).await;
+        h.wait_state("a", S::GaveUp).await;
+        assert_eq!(h.status("a").unwrap().restart_attempt, 0);
+        assert_eq!(world.spawned().len(), 1);
+        assert!(h.log.iter().any(|e| matches!(&e.payload,
+            Payload::Notice(n) if n.code == "instance.listener_port_in_use" && n.message == "11010")));
+        let lines: Vec<_> = h.logs("a").await.unwrap().map(|l| l.text).collect().await;
+        assert!(lines.iter().all(|l| !l.contains(&secret)));
+        assert!(lines.iter().any(|l| l == "startup diagnostic <redacted>"));
+        assert!(
+            h.log
+                .iter()
+                .all(|e| !format!("{:?}", e.payload).contains(&secret))
+        );
+        assert!(world.open_records("a").await.is_empty());
+    }
+}
+#[tokio::test]
 async fn fifth_abnormal_exit_gives_up_with_desired_running() {
     let world = World::new();
     let mut h = world.start();
