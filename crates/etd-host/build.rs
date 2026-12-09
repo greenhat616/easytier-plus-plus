@@ -17,21 +17,35 @@ fn main() {
     }
     let input = fs::read_to_string("cores.lock").expect("checked-in release hash table");
     let table = core_lock::parse(&input).expect("valid release hash table");
+    let pairs = |map: &std::collections::BTreeMap<&str, &str>| {
+        map.iter()
+            .map(|(name, digest)| format!("({name:?}, {digest:?}),"))
+            .collect::<String>()
+    };
     let entries = table
         .iter()
         .filter(|((platform, _), _)| *platform == target)
         .map(|((_, version), bundle)| {
             let hash = bundle.exe.expect("validated executable hash");
-            let companions = bundle
-                .files
-                .iter()
-                .map(|(name, digest)| format!("({name:?}, {digest:?}),"))
-                .collect::<String>();
-            format!("    ({version:?}, {hash:?}, &[{companions}]),\n")
+            let companions = pairs(&bundle.files);
+            let signed = pairs(&bundle.signed);
+            format!("    ({version:?}, {hash:?}, &[{companions}], &[{signed}]),\n")
         })
         .collect::<String>();
+    let signer = match core_lock::signers(&input)
+        .expect("valid release hash table")
+        .get(target.as_str())
+    {
+        Some(signer) => format!("Some(({:?}, {:?}))", signer.subject, signer.ca_spki),
+        None => "None".into(),
+    };
     let output = format!(
-        "pub type TrustedCoreRow = (&'static str, &'static str, &'static [(&'static str, &'static str)]);\npub const TRUSTED_CORES: &[TrustedCoreRow] = &[\n{entries}];\n"
+        "pub type TrustedCoreRow = (&'static str, &'static str, &'static [(&'static str, &'static str)], &'static [(&'static str, &'static str)]);\n\
+         pub const TRUSTED_CORES: &[TrustedCoreRow] = &[\n{entries}];\n\
+         /// The check_sign signer: (subject SHA-256, issuing CA key SHA-256).\n\
+         /// Signatures are verified on Windows only.\n\
+         #[cfg_attr(not(windows), allow(dead_code))]\n\
+         pub const CORE_SIGNER: Option<(&str, &str)> = {signer};\n"
     );
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"))

@@ -1,5 +1,7 @@
 //! Repository tasks run as `cargo xtask <command>`. Owned by X1.
 
+#[path = "../../crates/etd-host-core/src/core_store/manifest/authenticode.rs"]
+mod authenticode;
 mod boundaries;
 #[cfg(test)]
 mod ci_config;

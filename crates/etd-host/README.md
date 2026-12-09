@@ -67,6 +67,29 @@ first start) needs `cores/2.7.1/` beside the image: stage it with
 accepted targets and validation rules are in the header of `cores.lock` and in
 `core_lock.rs`.
 
+A Windows file may also carry a `check_sign:<name>` row, the Authenticode digest of
+its upstream copy, with one `signer <target> <subject-sha256> <ca-spki-sha256>` row
+per target (topic#159). Such a file passes either as the exact upstream file
+(SHA-256) or as that content signed by us: its Authenticode digest equals the pin, its
+signature block is strictly formed, and `etd_sysfx_os::windows::authenticode::verify`
+accepts the signature from the pinned subject and issuing CA. The manifest, store
+folder and kernel identity stay the upstream SHA-256.
+
+The chain is judged at the timestamp's time, so a kernel signed before our
+certificate expired keeps starting offline afterwards. The timestamp authority is not
+pinned, so that time is not authenticated: expiry is simply not a reason to refuse,
+and neither expiry nor revocation is enforced. Safety comes from the content pin (a
+signed file can only be the upstream content); the signer pin is the second line.
+`cargo xtask dist` refuses a signed file whose signature does not carry the pinned
+issuing CA, which an offline PC needs to build the chain.
+
+Rotating the signer: the pin is the issuing CA's key and our certificate's subject,
+so a new certificate from another Certum intermediate (or with another subject) is
+refused until the host knows it. Update `[signer]` in `packaging/cores.toml`, run
+`cargo xtask fetch-cores --update-lock`, release that host, and only then sign
+kernels with the new certificate. Kernels ship in the same package as the host, so
+both change in one release.
+
 ## Dependencies and boundaries
 
 - **Used by:** nothing (binary). `etd-testkit` re-executes its own test binary under

@@ -1,6 +1,7 @@
 //! Manifest-backed kernel store. The composition root installs the manifest
 //! and binaries in a directory writable only by the host administrator (or
 //! the user, for a user host). No client-supplied path is ever used.
+pub mod authenticode;
 pub(crate) mod operations;
 
 use super::{CoreSelector, CoreStore, CoreUsage, StoreError, VerifiedCore};
@@ -33,6 +34,13 @@ pub const CORE_FILE: &str = if cfg!(windows) {
 pub struct TrustedBundle {
     pub sha256: String,
     pub companions: BTreeMap<String, String>,
+    /// `check_sign` files (doc#82): file name to the Authenticode SHA-256 of
+    /// its upstream copy. Such a file passes as the exact upstream file, or
+    /// as the same content carrying a signature [`Self::signature`] accepts.
+    pub check_sign: BTreeMap<String, String>,
+    /// Verifies a `check_sign` file's signature. Without one, only the exact
+    /// upstream files pass.
+    pub signature: Option<SignatureCheck>,
 }
 
 impl From<String> for TrustedBundle {
@@ -40,6 +48,8 @@ impl From<String> for TrustedBundle {
         Self {
             sha256,
             companions: BTreeMap::new(),
+            check_sign: BTreeMap::new(),
+            signature: None,
         }
     }
 }
@@ -50,6 +60,83 @@ impl TrustedBundle {
                 .iter()
                 .map(|(name, hash)| (name.as_str(), hash.as_str())),
         )
+    }
+
+    /// Check one bundle file, read through `file` (an open handle the caller
+    /// keeps, so the bytes checked are the bytes used). A `checksum` file
+    /// must be the upstream file; a `check_sign` file may also be the same
+    /// content with a trusted signature. The one rule for install, launch
+    /// and removal; a later "skip verification" policy would branch here.
+    pub fn check_file(
+        &self,
+        name: &str,
+        file: &fs::File,
+        version: &str,
+    ) -> Result<FileTrust, StoreError> {
+        let mismatch = || StoreError::HashMismatch {
+            version: version.to_owned(),
+        };
+        let expected = self
+            .files()
+            .find(|(file_name, _)| *file_name == name)
+            .map(|(_, digest)| digest)
+            .ok_or_else(|| StoreError::Manifest("Unexpected file in kernel bundle".into()))?;
+        let expected =
+            parse_hash(expected).ok_or_else(|| StoreError::Manifest("Invalid SHA-256".into()))?;
+        if sha256_of(file)? == expected {
+            return Ok(FileTrust::Checksum);
+        }
+        let Some(pin) = self.check_sign.get(name) else {
+            return Err(mismatch());
+        };
+        let pin = parse_hash(pin).ok_or_else(|| StoreError::Manifest("Invalid SHA-256".into()))?;
+        let mut reader = file;
+        let image = authenticode::read(&mut reader).map_err(|_| mismatch())?;
+        if image.digest != pin || !image.signed {
+            return Err(mismatch());
+        }
+        let check = self.signature.as_ref().ok_or_else(|| {
+            StoreError::Manifest(
+                "Signed kernel file and no signature check on this platform".into(),
+            )
+        })?;
+        // The signature must vouch for exactly the pinned content too.
+        if (check.0)(file)? != pin {
+            return Err(StoreError::Manifest(
+                "Kernel signature covers other content".into(),
+            ));
+        }
+        Ok(FileTrust::Signed)
+    }
+}
+
+/// How a kernel file passed [`TrustedBundle::check_file`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileTrust {
+    /// The exact upstream file.
+    Checksum,
+    /// The upstream content with a trusted signature.
+    Signed,
+}
+
+/// The platform's signature verification for `check_sign` files: checks
+/// the file's signature, chain, signer and timestamp, and returns the
+/// Authenticode digest the signature covers. Injected by the composition
+/// root (Windows: `etd_sysfx_os`), like the removal guard.
+#[derive(Clone)]
+pub struct SignatureCheck(Arc<SignatureFn>);
+type SignatureFn = dyn Fn(&fs::File) -> Result<[u8; 32], StoreError> + Send + Sync;
+
+impl SignatureCheck {
+    pub fn new(
+        check: impl Fn(&fs::File) -> Result<[u8; 32], StoreError> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(check))
+    }
+}
+impl std::fmt::Debug for SignatureCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignatureCheck")
     }
 }
 
@@ -510,13 +597,9 @@ fn open_core(
     })
 }
 
-fn hash_matches(
-    mut file: &fs::File,
-    expected: &str,
-    version: &str,
-) -> Result<[u8; 32], StoreError> {
-    let expected =
-        parse_hash(expected).ok_or_else(|| StoreError::Manifest("Invalid SHA-256".into()))?;
+fn sha256_of(mut file: &fs::File) -> Result<[u8; 32], StoreError> {
+    use std::io::Seek;
+    file.seek(io::SeekFrom::Start(0)).map_err(io_error)?;
     let mut hash = Sha256::new();
     let mut buf = [0; 64 * 1024];
     loop {
@@ -526,13 +609,7 @@ fn hash_matches(
         }
         hash.update(&buf[..n]);
     }
-    let actual: [u8; 32] = hash.finalize().into();
-    if actual != expected {
-        return Err(StoreError::HashMismatch {
-            version: version.to_owned(),
-        });
-    }
-    Ok(actual)
+    Ok(hash.finalize().into())
 }
 
 fn hash_core(
@@ -540,8 +617,8 @@ fn hash_core(
     entry: &ManifestEntry,
     bundle: &TrustedBundle,
 ) -> Result<[u8; 32], StoreError> {
-    for (name, digest) in bundle.files() {
-        hash_matches(open.stamps[name].identity.as_file(), digest, &entry.version)?;
+    for (name, _) in bundle.files() {
+        bundle.check_file(name, open.stamps[name].identity.as_file(), &entry.version)?;
     }
     Ok(parse_hash(&entry.sha256).expect("verified executable hash"))
 }
@@ -622,20 +699,20 @@ fn remove_entry(
                     });
                 }
             }
-            let expected: HashMap<_, _> = bundle.files().collect();
+            let expected: HashSet<_> = bundle.files().map(|(name, _)| name).collect();
             let mut remaining = Vec::new();
             for item in fs::read_dir(&dir).map_err(io_error)? {
                 let item = item.map_err(io_error)?;
                 let name = item.file_name();
-                let digest = name
+                let name = name
                     .to_str()
-                    .and_then(|name| expected.get(name))
+                    .filter(|name| expected.contains(name))
                     .ok_or_else(|| {
                         StoreError::Manifest("Unexpected file in kernel SHA directory".into())
                     })?;
                 let path = item.path();
                 check_type(&path, false)?;
-                hash_matches(&fs::File::open(&path).map_err(io_error)?, digest, version)?;
+                bundle.check_file(name, &fs::File::open(&path).map_err(io_error)?, version)?;
                 remaining.push(path);
             }
             for path in remaining {
@@ -673,4 +750,140 @@ fn remove_entry(
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(test)]
+mod check_sign_tests {
+    use super::authenticode::{self, test_pe};
+    use super::*;
+    use std::io::Cursor;
+
+    /// A file in the system temporary directory, removed on drop.
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(bytes: &[u8]) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("etd-check-sign-{}", uuid::Uuid::new_v4()));
+            fs::write(&path, bytes).unwrap();
+            Self(path)
+        }
+        fn open(&self) -> fs::File {
+            fs::File::open(&self.0).unwrap()
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The upstream kernel, its two pins, and a bundle trusting it with
+    /// `signature` as the platform check.
+    fn bundle(upstream: &[u8], signature: Option<SignatureCheck>) -> TrustedBundle {
+        let sha = hex(&Sha256::digest(upstream));
+        let pin = authenticode::read(&mut Cursor::new(upstream))
+            .unwrap()
+            .digest;
+        TrustedBundle {
+            sha256: sha,
+            companions: BTreeMap::new(),
+            check_sign: BTreeMap::from([(CORE_FILE.to_owned(), hex(&pin))]),
+            signature,
+        }
+    }
+
+    /// A platform check that accepts every signature and reports the digest
+    /// the file's own layout gives: what a valid signature by us would vouch for.
+    fn accepts_all() -> SignatureCheck {
+        SignatureCheck::new(|file| {
+            let mut file = file;
+            Ok(authenticode::read(&mut file).unwrap().digest)
+        })
+    }
+
+    fn upstream() -> Vec<u8> {
+        test_pe::unsigned(b"the upstream easytier-core 2.7.1 code")
+    }
+
+    #[test]
+    fn the_exact_upstream_file_passes_by_checksum() {
+        let file = Temp::new(&upstream());
+        let trust = bundle(&upstream(), None).check_file(CORE_FILE, &file.open(), "2.7.1");
+        assert_eq!(trust.unwrap(), FileTrust::Checksum);
+    }
+
+    #[test]
+    fn our_signed_copy_passes_by_signature() {
+        let signed = Temp::new(&test_pe::signed(upstream(), &test_pe::sequence(200)));
+        let trust =
+            bundle(&upstream(), Some(accepts_all())).check_file(CORE_FILE, &signed.open(), "2.7.1");
+        assert_eq!(trust.unwrap(), FileTrust::Signed);
+    }
+
+    #[test]
+    fn other_content_signed_by_us_is_rejected() {
+        // edpp-ctl.exe, or an older kernel, with a valid signature of ours.
+        let other = test_pe::signed(
+            test_pe::unsigned(b"another program we signed!!"),
+            &test_pe::sequence(200),
+        );
+        let file = Temp::new(&other);
+        let error = bundle(&upstream(), Some(accepts_all()))
+            .check_file(CORE_FILE, &file.open(), "2.7.1")
+            .unwrap_err();
+        assert!(matches!(error, StoreError::HashMismatch { .. }), "{error}");
+    }
+
+    #[test]
+    fn forged_padding_in_the_signature_block_is_rejected() {
+        let mut blob = test_pe::sequence(200);
+        blob.extend_from_slice(b"code hidden where the Authenticode digest does not look");
+        let file = Temp::new(&test_pe::signed(upstream(), &blob));
+        let error = bundle(&upstream(), Some(accepts_all()))
+            .check_file(CORE_FILE, &file.open(), "2.7.1")
+            .unwrap_err();
+        assert!(matches!(error, StoreError::HashMismatch { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_signature_over_other_content_or_a_failed_check_is_rejected() {
+        let signed = Temp::new(&test_pe::signed(upstream(), &test_pe::sequence(200)));
+        let elsewhere = SignatureCheck::new(|_| Ok([7; 32]));
+        let error = bundle(&upstream(), Some(elsewhere))
+            .check_file(CORE_FILE, &signed.open(), "2.7.1")
+            .unwrap_err();
+        assert!(error.to_string().contains("other content"), "{error}");
+
+        let refuses = SignatureCheck::new(|_| {
+            Err(StoreError::Manifest(
+                "kernel signature not trusted: test".into(),
+            ))
+        });
+        assert!(
+            bundle(&upstream(), Some(refuses))
+                .check_file(CORE_FILE, &signed.open(), "2.7.1")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_signed_copy_without_a_platform_check_or_pin_is_rejected() {
+        let signed = Temp::new(&test_pe::signed(upstream(), &test_pe::sequence(200)));
+        assert!(
+            bundle(&upstream(), None)
+                .check_file(CORE_FILE, &signed.open(), "2.7.1")
+                .is_err()
+        );
+        // A checksum-only file never passes by signature.
+        let mut checksum_only = bundle(&upstream(), Some(accepts_all()));
+        checksum_only.check_sign.clear();
+        let error = checksum_only
+            .check_file(CORE_FILE, &signed.open(), "2.7.1")
+            .unwrap_err();
+        assert!(matches!(error, StoreError::HashMismatch { .. }), "{error}");
+    }
 }

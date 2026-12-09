@@ -20,18 +20,49 @@ include!(concat!(env!("OUT_DIR"), "/trusted_cores.rs"));
 pub fn trusted_cores() -> HashMap<String, TrustedBundle> {
     TRUSTED_CORES
         .iter()
-        .map(|&(version, hash, files)| (version.to_string(), trusted_bundle(hash, files)))
+        .map(|&(version, hash, files, signed)| {
+            (version.to_string(), trusted_bundle(hash, files, signed))
+        })
         .collect()
 }
 
-fn trusted_bundle(hash: &str, files: &[(&str, &str)]) -> TrustedBundle {
+fn trusted_bundle(hash: &str, files: &[(&str, &str)], signed: &[(&str, &str)]) -> TrustedBundle {
+    let pairs = |rows: &[(&str, &str)]| {
+        rows.iter()
+            .map(|&(name, digest)| (name.into(), digest.into()))
+            .collect()
+    };
     TrustedBundle {
         sha256: hash.into(),
-        companions: files
-            .iter()
-            .map(|&(name, digest)| (name.into(), digest.into()))
-            .collect(),
+        companions: pairs(files),
+        check_sign: pairs(signed),
+        signature: signature_check(),
     }
+}
+
+/// The signature check for `check_sign` kernel files: the signer pinned in
+/// `cores.lock`, verified by the platform. None where nothing is pinned.
+#[cfg(windows)]
+fn signature_check() -> Option<etd_host_core::core_store::manifest::SignatureCheck> {
+    use etd_host_core::core_store::{StoreError, manifest::SignatureCheck};
+    use etd_sysfx_os::windows::authenticode::{SignerPin, verify};
+    let (subject, ca_spki) = CORE_SIGNER?;
+    let hex = |text: &str| -> [u8; 32] {
+        std::array::from_fn(|i| {
+            u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).expect("validated signer hash")
+        })
+    };
+    let pin = SignerPin {
+        subject_sha256: hex(subject),
+        ca_spki_sha256: hex(ca_spki),
+    };
+    Some(SignatureCheck::new(move |file| {
+        verify(file, &pin).map_err(|error| StoreError::Manifest(error.to_string()))
+    }))
+}
+#[cfg(not(windows))]
+fn signature_check() -> Option<etd_host_core::core_store::manifest::SignatureCheck> {
+    None
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,9 +182,9 @@ async fn install_bundles(
     let mut manifest = Manifest::default();
     let mut published = Vec::new();
     let result = async {
-        for &(version, expected, files) in table {
+        for &(version, expected, files, signed) in table {
             let source = bundle_root.join("cores").join(version);
-            let bundle = trusted_bundle(expected, files);
+            let bundle = trusted_bundle(expected, files, signed);
             let (staged, created) = stage_bundle_core(&source, target, &bundle)
                 .with_context(|| format!("bundled core {version}"))?;
             if created {
@@ -256,7 +287,7 @@ fn merged_manifest(
     let trusted = |version: &str, sha: &str| {
         table
             .iter()
-            .any(|&(row, expected, _)| row == version && expected == sha)
+            .any(|&(row, expected, _, _)| row == version && expected == sha)
     };
     let (cores, dropped): (Vec<_>, Vec<_>) = old
         .cores
@@ -265,7 +296,7 @@ fn merged_manifest(
         .partition(|entry| trusted(&entry.version, &entry.sha256));
     let default_version = table
         .first()
-        .map(|&(version, _, _)| version.to_owned())
+        .map(|&(version, _, _, _)| version.to_owned())
         .or_else(|| {
             old.default_version
                 .clone()
@@ -288,7 +319,7 @@ pub fn cores_current(target: &Path) -> Result<bool> {
 fn current_with(target: &Path, table: &[TrustedCoreRow]) -> Result<bool> {
     let old = read_manifest(target)?;
     let (merged, dropped) = merged_manifest(&old, table);
-    let present = |&(version, expected, _): &TrustedCoreRow| {
+    let present = |&(version, expected, _, _): &TrustedCoreRow| {
         merged
             .cores
             .iter()
@@ -300,8 +331,13 @@ fn current_with(target: &Path, table: &[TrustedCoreRow]) -> Result<bool> {
     {
         return Ok(false);
     }
-    for &(_, expected, files) in table {
-        if verify_directory(&target.join(expected), &trusted_bundle(expected, files)).is_err() {
+    for &(_, expected, files, signed) in table {
+        if verify_directory(
+            &target.join(expected),
+            &trusted_bundle(expected, files, signed),
+        )
+        .is_err()
+        {
             return Ok(false);
         }
     }
@@ -321,8 +357,8 @@ async fn merge_bundles(
     let (mut manifest, dropped) = merged_manifest(&old, table);
     let mut published = Vec::new();
     let result = async {
-        for &(version, expected, files) in table {
-            let bundle = trusted_bundle(expected, files);
+        for &(version, expected, files, signed) in table {
+            let bundle = trusted_bundle(expected, files, signed);
             if manifest
                 .cores
                 .iter()
@@ -542,11 +578,10 @@ fn plain_directory(path: &Path) -> Result<bool> {
 
 fn verify_directory(dir: &Path, bundle: &TrustedBundle) -> Result<()> {
     check_bundle_directory(dir, bundle)?;
-    for (name, expected) in bundle.files() {
-        anyhow::ensure!(
-            hash_file(&dir.join(name))? == expected,
-            "hash differs from embedded release table: {name}"
-        );
+    for (name, _) in bundle.files() {
+        bundle
+            .check_file(name, &fs::File::open(dir.join(name))?, "")
+            .with_context(|| format!("{name} differs from the embedded release table"))?;
     }
     Ok(())
 }
@@ -563,8 +598,8 @@ fn stage_bundle_core(
     let final_dir = target.join(&bundle.sha256);
     let final_file = final_dir.join(CORE_FILE);
     let stage = tempfile::tempdir_in(target)?;
-    for (name, expected) in bundle.files() {
-        copy_verified_core(&source.join(name), &stage.path().join(name), expected)?;
+    for (name, _) in bundle.files() {
+        copy_verified_core(&source.join(name), &stage.path().join(name), bundle, name)?;
     }
     verify_directory(stage.path(), bundle)?;
     #[cfg(unix)]
@@ -607,7 +642,7 @@ pub fn cleanup_user_core_orphans(root: &Path) -> Result<()> {
             .collect(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => TRUSTED_CORES
             .iter()
-            .map(|(_, hash, _)| hash.to_string())
+            .map(|(_, hash, _, _)| hash.to_string())
             .collect(),
         Err(error) => return Err(error.into()),
     };
@@ -632,7 +667,12 @@ pub fn cleanup_user_core_orphans(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn copy_verified_core(source: &Path, staged: &Path, expected: &str) -> Result<()> {
+fn copy_verified_core(
+    source: &Path,
+    staged: &Path,
+    bundle: &TrustedBundle,
+    name: &str,
+) -> Result<()> {
     let mut input = fs::File::open(source)?;
     let mut output = fs::OpenOptions::new()
         .write(true)
@@ -641,12 +681,13 @@ fn copy_verified_core(source: &Path, staged: &Path, expected: &str) -> Result<()
     io::copy(&mut input, &mut output)?;
     output.sync_all()?;
     drop(output);
-    if hash_file(staged)? != expected {
-        bail!("hash differs from embedded release table");
-    }
+    bundle
+        .check_file(name, &fs::File::open(staged)?, "")
+        .context("bundled kernel file differs from embedded release table")?;
     Ok(())
 }
 
+#[cfg(test)]
 fn hash_file(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -726,7 +767,7 @@ mod tests {
             root,
             source,
             target,
-            trusted_bundle(&hash, &[("runtime.dll", &companion)]),
+            trusted_bundle(&hash, &[("runtime.dll", &companion)], &[]),
         )
     }
 
@@ -814,6 +855,7 @@ mod tests {
                 "runtime.dll",
                 "5a76891725f3b6a5325dc17f0cef622fffb0b38794e1b0c7d9f2537ff73ad1fb",
             )],
+            &[],
         )];
         let driver = etd_testkit::fakes::core::FakeCoreDriver::new();
         // The second, unavailable bundle forces rollback of the first bundle
@@ -822,6 +864,7 @@ mod tests {
         invalid.push((
             "another",
             "5a2fb8a8a81676b585a828720640469131e1bef8750f45304506f2615d9389ad",
+            &[],
             &[],
         ));
         assert!(
@@ -911,7 +954,8 @@ mod tests {
 
     #[tokio::test]
     async fn upgrade_merges_new_kernels_and_keeps_old_directories() {
-        const TABLE: &[TrustedCoreRow] = &[("9.9.9", CORE_SHA, &[("runtime.dll", COMPANION_SHA)])];
+        const TABLE: &[TrustedCoreRow] =
+            &[("9.9.9", CORE_SHA, &[("runtime.dll", COMPANION_SHA)], &[])];
         let (_root, bundle_root, target, backup) = upgrade_fixture();
         let before = manifest_text(&target);
         assert!(!current_with(&target, TABLE).unwrap());
@@ -953,10 +997,11 @@ mod tests {
     async fn failed_upgrade_merge_leaves_the_store_as_it_was() {
         // The second row has no bundle in the payload.
         const TABLE: &[TrustedCoreRow] = &[
-            ("9.9.9", CORE_SHA, &[("runtime.dll", COMPANION_SHA)]),
+            ("9.9.9", CORE_SHA, &[("runtime.dll", COMPANION_SHA)], &[]),
             (
                 "another",
                 "5a2fb8a8a81676b585a828720640469131e1bef8750f45304506f2615d9389ad",
+                &[],
                 &[],
             ),
         ];
@@ -987,11 +1032,14 @@ mod tests {
         let source = root.path().join("bundle");
         let staged = root.path().join("staged");
         std::fs::write(&source, b"trusted core fixture").unwrap();
-        let hash = super::hash_file(&source).unwrap();
-        super::copy_verified_core(&source, &staged, &hash).unwrap();
+        let bundle = TrustedBundle::from(super::hash_file(&source).unwrap());
+        super::copy_verified_core(&source, &staged, &bundle, CORE_FILE).unwrap();
         assert_eq!(std::fs::read(&staged).unwrap(), b"trusted core fixture");
         std::fs::write(&source, b"modified core fixture").unwrap();
-        assert!(super::copy_verified_core(&source, &root.path().join("bad"), &hash).is_err());
+        assert!(
+            super::copy_verified_core(&source, &root.path().join("bad"), &bundle, CORE_FILE)
+                .is_err()
+        );
     }
 
     #[test]
