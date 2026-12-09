@@ -43,6 +43,8 @@ fn main() {
         "pub type TrustedCoreRow = (&'static str, &'static str, &'static [(&'static str, &'static str)], &'static [(&'static str, &'static str)]);\n\
          pub const TRUSTED_CORES: &[TrustedCoreRow] = &[\n{entries}];\n\
          /// The check_sign signer: (subject SHA-256, issuing CA key SHA-256).\n\
+         /// Signatures are verified on Windows only.\n\
+         #[cfg_attr(not(windows), allow(dead_code))]\n\
          pub const CORE_SIGNER: Option<(&str, &str)> = {signer};\n"
     );
     fs::write(
