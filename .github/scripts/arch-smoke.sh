@@ -11,6 +11,17 @@ set -euo pipefail
 release=$1
 next=$2
 
+# pacman itself orders them: the release before the next build, and a beta
+# or release candidate (0.2.0beta.1) before its release (topic#159).
+pkgver() { tar --zstd -xOf "$1" .PKGINFO | sed -n 's/^pkgver = //p'; }
+older=$(pkgver "$release")
+pairs=("$older" "$(pkgver "$next")")
+if [[ $older == *[a-z]* ]]; then pairs+=("$older" "${older%%[a-z]*}-1"); fi
+for ((i = 0; i < ${#pairs[@]}; i += 2)); do
+  [[ $(vercmp "${pairs[i]}" "${pairs[i + 1]}") == -1 ]] || { echo "pacman does not order ${pairs[i]} before ${pairs[i + 1]}"; exit 1; }
+  echo "pacman orders ${pairs[i]} < ${pairs[i + 1]}"
+done
+
 tar --zstd -xOf "$release" .INSTALL > /tmp/install.sh
 bash -n /tmp/install.sh
 for hook in post_install post_upgrade pre_remove; do

@@ -46,7 +46,9 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      # A tag builds the workspace version, and must name it. Any other run
+      # A tag builds the workspace version, and must name it: v<version>,
+      # or a beta or release candidate of it, v<version>-beta.N / -rc.N
+      # (N 1-99; topic#159). Any other run
       # is a smoke build, versioned <major>.<minor>.<run number> so that
       # each package names itself and Windows Installer can ask for exactly
       # the one it needs (topic#131). Releases therefore raise the minor or
@@ -58,14 +60,18 @@ jobs:
         env:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          import os, tomllib
+          import os, re, tomllib
           with open("Cargo.toml", "rb") as f:
               version = tomllib.load(f)["workspace"]["package"]["version"]
           ref = os.environ["GITHUB_REF"]
           major, minor, patch = map(int, version.split("."))
           if ref.startswith("refs/tags/"):
-              if ref != f"refs/tags/v{version}":
-                  raise SystemExit(f"{ref} does not name the workspace version {version}")
+              tag = ref.removeprefix("refs/tags/v")
+              pre = re.fullmatch(rf"{re.escape(version)}-(beta|rc)\.([1-9][0-9]?)", tag)
+              if tag != version and not pre:
+                  raise SystemExit(f"{ref} does not name the workspace version {version} "
+                                   "or its -beta.N / -rc.N")
+              version = tag
           else:
               patch = int(os.environ["RUN_NUMBER"])
               if patch >= 65535:

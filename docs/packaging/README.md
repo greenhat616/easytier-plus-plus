@@ -10,6 +10,28 @@ all three binaries; the UI About section, host handshake and CLI version use tha
 value. Unstamped source builds fall back to the Cargo package version. The test-only
 next-patch package is rebuilt with its own version, too.
 
+## Versions
+
+A `v<version>` tag releases the workspace version; `v<version>-beta.N` and
+`v<version>-rc.N` (N 1-99) release a beta or release candidate of it, drafted as a
+GitHub prerelease that never becomes the latest release (topic#159). Each format
+writes the version so that betas sort before release candidates and both before the
+release:
+
+| | `0.2.0-beta.1` | `0.2.0-rc.1` | `0.2.0` |
+| --- | --- | --- | --- |
+| Binaries (`ETD_BUILD_VERSION`) | `0.2.0-beta.1` | `0.2.0-rc.1` | `0.2.0` |
+| MSI ProductVersion | `0.2.0.1` | `0.2.0.101` | `0.2.0` |
+| deb, rpm | `0.2.0~beta.1-1` | `0.2.0~rc.1-1` | `0.2.0-1` |
+| Arch | `0.2.0beta.1-1` | `0.2.0rc.1-1` | `0.2.0-1` |
+
+Windows Installer ignores the fourth field, so all builds of one release are the same
+version to it and replace each other through `AllowSameVersionUpgrades`. nfpm's own
+version parsing is off (`version_schema: none`): its Arch packager drops the
+pre-release from `.PKGINFO` (nfpm 2.49.0). File names keep the SemVer form
+(`easytierpp_0.2.0-beta.1-1_amd64.deb`). The smoke jobs check the order with dpkg, rpm
+and pacman themselves.
+
 ## Two folders
 
 A package owns only its **payload folder**; the service owns its **protected folder**.

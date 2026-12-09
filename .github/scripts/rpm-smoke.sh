@@ -10,6 +10,18 @@ set -euo pipefail
 release=$1
 next=$2
 
+# rpm itself orders them: the release before the next build, and a beta or
+# release candidate (0.2.0~beta.1) before its release (topic#159).
+evr() { rpm -qp --qf '%{VERSION}-%{RELEASE}' "$1"; }
+vercmp() { rpm --eval "%{lua: print(rpm.vercmp('$1', '$2'))}"; }
+older=$(evr "$release")
+pairs=("$older" "$(evr "$next")")
+if [[ $older == *'~'* ]]; then pairs+=("$older" "${older%%~*}-1"); fi
+for ((i = 0; i < ${#pairs[@]}; i += 2)); do
+  [[ $(vercmp "${pairs[i]}" "${pairs[i + 1]}") == -1 ]] || { echo "rpm does not order ${pairs[i]} before ${pairs[i + 1]}"; exit 1; }
+  echo "rpm orders ${pairs[i]} < ${pairs[i + 1]}"
+done
+
 for tag in PREIN POSTIN PREUN POSTTRANS; do
   rpm -qp --qf "%{$tag}" "$release" > "/tmp/$tag.sh"
   [[ -s "/tmp/$tag.sh" ]] || { echo "the rpm has no $tag scriptlet"; exit 1; }
