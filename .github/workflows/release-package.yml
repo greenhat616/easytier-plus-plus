@@ -658,5 +658,8 @@ jobs:
           certificate ("Open Source Developer"). The Linux packages are not signed.
           Check downloads against SHA256SUMS.txt.
           EOF
+          # A beta or release candidate is a prerelease and never "latest".
+          pre=()
+          if [[ "$VERSION" == *-* ]]; then pre=(--prerelease --latest=false); fi
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Easytier++ ${VERSION}" \
-            --notes-file notes.md release/*
+            "${pre[@]}" --notes-file notes.md release/*
