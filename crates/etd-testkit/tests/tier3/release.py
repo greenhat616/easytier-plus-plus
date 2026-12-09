@@ -26,9 +26,25 @@ from service import Service, require_runner
 from inventory import digest
 
 
+def build_version(package_version):
+    """The SemVer build version a package version stands for (topic#159).
+
+    MSI 0.2.0.N is beta N and 0.2.0.(100+N) release candidate N; Debian
+    0.2.0~beta.1-1 is 0.2.0-beta.1 with package revision 1.
+    """
+    if sys.platform == "win32":
+        fields = package_version.split(".")
+        if len(fields) == 4:
+            n = int(fields[3])
+            pre = f"beta.{n}" if n < 100 else f"rc.{n - 100}"
+            return ".".join(fields[:3]) + "-" + pre
+        return package_version
+    return package_version.rsplit("-", 1)[0].replace("~", "-")
+
+
 def assert_package_build(service, payload, package_version):
     """The installed UI, CLI and answering host must report the package version."""
-    version = package_version.split("-", 1)[0]  # Debian also has a package revision.
+    version = build_version(package_version)
     suffix = ".exe" if sys.platform == "win32" else ""
     for name in ("edpp-host", "edpp-ctl"):
         reported = service.call(payload / (name + suffix), "--version").strip()
@@ -130,6 +146,14 @@ def deb_release():
         assert result.returncode == 0, f"apt-get exited {result.returncode}"
         version_next = deb.version()
         assert deb.status() == "ii" and version_next != version, (deb.status(), version_next)
+        # dpkg itself orders them: the release before the next build, and
+        # a beta or release candidate before its release.
+        ordered = [(version, version_next)]
+        if "~" in version:
+            ordered.append((version, version.split("~", 1)[0] + "-1"))
+        for older, newer in ordered:
+            deb.command("dpkg", "--compare-versions", older, "lt", newer)
+        print(f"dpkg orders {', '.join(f'{a} < {b}' for a, b in ordered)}", flush=True)
         deb.serving(service, "upgraded service")
         assert digest(service.host) == digest(deb.PAYLOAD / "edpp-host")
         assert_package_build(service, deb.PAYLOAD, version_next)

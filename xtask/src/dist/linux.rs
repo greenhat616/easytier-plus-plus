@@ -1,5 +1,6 @@
 //! The Linux packager (PK4, doc#16 v2): nfpm builds a .deb, an .rpm and an
-//! Arch package from one rendered `packaging/linux/nfpm.yaml.tmpl`, with the
+//! Arch package from `packaging/linux/nfpm.yaml.tmpl`, rendered once per
+//! format with that format's version syntax, with the
 //! maintainer scripts rendered per format and hook from
 //! `packaging/linux/scripts/maintainer.sh`.
 
@@ -13,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::{Payload, placeholders};
+use super::{Payload, Version, placeholders};
 
 const TEMPLATE: &str = "packaging/linux/nfpm.yaml.tmpl";
 const SCRIPT: &str = "packaging/linux/scripts/maintainer.sh";
@@ -125,6 +126,23 @@ fn packages(version: &str, arch: &Arch) -> [(&'static str, String); 3] {
     ]
 }
 
+/// The package version in `packager`'s syntax, so that betas and release
+/// candidates sort before their release: deb and rpm `0.2.0~beta.1`, Arch
+/// `0.2.0beta.1` (vercmp orders beta < rc < release). nfpm's own parsing
+/// is off (`version_schema: none`): its Arch packager drops the
+/// pre-release from `.PKGINFO` unless an epoch is set (nfpm 2.49.0).
+fn packager_version(version: &Version, packager: &str) -> String {
+    let [major, minor, patch] = version.release;
+    let release = format!("{major}.{minor}.{patch}");
+    match version.pre {
+        None => release,
+        Some((kind, n)) => {
+            let separator = if packager == "archlinux" { "" } else { "~" };
+            format!("{release}{separator}{}.{n}", kind.tag())
+        }
+    }
+}
+
 /// A value for a double-quoted YAML scalar.
 fn quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -226,11 +244,13 @@ fn glibc_floor<'a>(binaries: impl IntoIterator<Item = &'a [u8]>) -> Option<Strin
     })
 }
 
-/// Render `nfpm.yaml`: `payload_dir`, `root` and `scripts` are absolute;
-/// `glibc` is the oldest C library the binaries run on.
+/// Render one packager's `nfpm.yaml`: `version` is in its syntax;
+/// `payload_dir`, `root` and `scripts` are absolute; `glibc` is the oldest
+/// C library the binaries run on.
 fn render(
     template: &str,
     payload: &Payload,
+    version: &str,
     payload_dir: &str,
     root: &str,
     scripts: &str,
@@ -266,7 +286,7 @@ fn render(
     }
     let values = [
         ("@ARCH@", arch.nfpm.to_owned()),
-        ("@VERSION@", payload.version.clone()),
+        ("@VERSION@", version.to_owned()),
         ("@PAYLOAD@", quoted(payload_dir)),
         ("@ROOT@", quoted(root)),
         ("@SCRIPTS@", quoted(scripts)),
@@ -359,31 +379,36 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<V
     let glibc = glibc_floor(binaries.iter().map(Vec::as_slice))
         .context("the binaries name no GLIBC_ symbol version: not a glibc build")?;
     println!("the binaries need glibc {glibc} or newer");
-    let config = payload.out.join("nfpm.yaml");
-    fs::write(
-        &config,
-        render(
-            &template,
-            payload,
-            &utf8(&payload.dir)?,
-            &utf8(root)?,
-            &utf8(&scripts)?,
-            &glibc,
-        )?,
-    )?;
-    println!("rendered {}", config.display());
+    let version = super::check_version(&payload.version)?;
+    let mut configs = Vec::new();
+    for (packager, file) in packages(&payload.version, &arch) {
+        let config = payload.out.join(format!("nfpm-{packager}.yaml"));
+        fs::write(
+            &config,
+            render(
+                &template,
+                payload,
+                &packager_version(&version, packager),
+                &utf8(&payload.dir)?,
+                &utf8(root)?,
+                &utf8(&scripts)?,
+                &glibc,
+            )?,
+        )?;
+        println!("rendered {}", config.display());
+        configs.push((packager, config, file));
+    }
     if dry_run {
         return Ok(Vec::new());
     }
     check_nfpm()?;
-    let config = utf8(&config)?;
     let mut built = Vec::new();
-    for (packager, file) in packages(&payload.version, &arch) {
+    for (packager, config, file) in configs {
         let target = payload.out.join(file);
         let status = nfpm(&[
             "package",
             "--config",
-            &config,
+            &utf8(&config)?,
             "--packager",
             packager,
             "--target",
@@ -438,6 +463,7 @@ mod tests {
         let text = render(
             &template(),
             &payload(),
+            "0.2.3",
             "/b \"q\"/payload",
             "/r@x",
             "/s",
@@ -525,12 +551,46 @@ mod tests {
     }
 
     #[test]
+    fn each_format_orders_prereleases_before_the_release() {
+        let version = |text| super::super::check_version(text).unwrap();
+        for (text, deb, arch) in [
+            ("0.2.0", "0.2.0", "0.2.0"),
+            ("0.2.0-beta.1", "0.2.0~beta.1", "0.2.0beta.1"),
+            ("0.2.0-rc.12", "0.2.0~rc.12", "0.2.0rc.12"),
+        ] {
+            assert_eq!(packager_version(&version(text), "deb"), deb);
+            assert_eq!(packager_version(&version(text), "rpm"), deb);
+            assert_eq!(packager_version(&version(text), "archlinux"), arch);
+        }
+        // File names keep the SemVer form.
+        let arch = arch("x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(
+            packages("0.2.0-beta.1", &arch)[0].1,
+            "easytierpp_0.2.0-beta.1-1_amd64.deb"
+        );
+        let text = render(
+            &template(),
+            &payload(),
+            "0.2.0~beta.1",
+            "/p",
+            "/r",
+            "/s",
+            "2.35",
+        )
+        .unwrap();
+        assert!(
+            text.contains("version: 0.2.0~beta.1\nversion_schema: none\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn placeholders_are_checked_before_values_are_filled_in() {
         let broken = template().replace("@SCRIPTS@", "@SCRIPT@");
-        assert!(render(&broken, &payload(), "/p", "/r", "/s", "2.35").is_err());
+        assert!(render(&broken, &payload(), "0.2.3", "/p", "/r", "/s", "2.35").is_err());
         let mut other = payload();
         other.triple = "riscv64gc-unknown-linux-gnu".into();
-        assert!(render(&template(), &other, "/p", "/r", "/s", "2.35").is_err());
+        assert!(render(&template(), &other, "0.2.3", "/p", "/r", "/s", "2.35").is_err());
     }
 
     #[test]
