@@ -27,6 +27,8 @@ pub struct Image {
     pub digest: [u8; 32],
     /// Whether the file carries a certificate table.
     pub signed: bool,
+    /// The PKCS#7 SignedData DER of a signed file; empty when unsigned.
+    pub pkcs7: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -193,20 +195,23 @@ pub fn read(file: &mut (impl Read + Seek)) -> Result<Image, PeError> {
         return Err(PeError::Format("headers or sections lie outside the file"));
     }
 
-    let (hashed_end, signed) = match (cert_offset, cert_size) {
-        (0, 0) => (len, false),
+    let (hashed_end, signed, pkcs7) = match (cert_offset, cert_size) {
+        (0, 0) => (len, false, Vec::new()),
         (offset, size) => {
             if offset % 8 != 0 || offset < image_end || offset.checked_add(size) != Some(len) {
                 return Err(PeError::Signature(
                     "the certificate table must be 8-byte aligned, after the image and last in the file",
                 ));
             }
-            check_certificate_table(&read_at(
+            let mut table = read_at(
                 file,
                 offset,
                 usize::try_from(size).map_err(|_| PeError::Signature("table size"))?,
-            )?)?;
-            (offset, true)
+            )?;
+            let blob = check_certificate_table(&table)?;
+            table.truncate(8 + blob);
+            table.drain(..8);
+            (offset, true, table)
         }
     };
 
@@ -220,12 +225,13 @@ pub fn read(file: &mut (impl Read + Seek)) -> Result<Image, PeError> {
     Ok(Image {
         digest: hash.finalize().into(),
         signed,
+        pkcs7,
     })
 }
 
 /// Exactly one `WIN_CERTIFICATE` holding one PKCS#7 blob, followed by at
-/// most 7 zero bytes of alignment.
-fn check_certificate_table(table: &[u8]) -> Result<(), PeError> {
+/// most 7 zero bytes of alignment. Returns the blob's length.
+fn check_certificate_table(table: &[u8]) -> Result<usize, PeError> {
     let length = usize::try_from(u32_at(table, 0).map_err(|_| PeError::Signature("truncated"))?)
         .map_err(|_| PeError::Signature("length"))?;
     let revision = u16_at(table, 4).map_err(|_| PeError::Signature("truncated"))?;
@@ -250,7 +256,7 @@ fn check_certificate_table(table: &[u8]) -> Result<(), PeError> {
             "bytes other than alignment padding after the PKCS#7 blob",
         ));
     }
-    Ok(())
+    Ok(blob - 8)
 }
 
 /// A minimal PE32+ image for tests: headers, one section, optional
