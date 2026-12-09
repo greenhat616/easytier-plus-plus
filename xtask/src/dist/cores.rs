@@ -1,5 +1,6 @@
 //! The kernel bundle a package carries, checked against `cores.lock`.
 
+use super::pkcs7;
 use crate::fetch_cores::{LOCK, sha256};
 use crate::{authenticode, core_lock};
 use anyhow::{Context, Result, anyhow, ensure};
@@ -10,9 +11,10 @@ use std::path::Path;
 /// Check that `dir` holds exactly the `triple` `version` bundle of `lock`:
 /// the executable and every companion, with their digests, and nothing
 /// else. A `check_sign` file may instead be the same content signed: its
-/// Authenticode digest must equal the pin and its signature block be well
-/// formed (`signtool verify` checks the signature itself in CI). Returns
-/// the file names, the executable first.
+/// Authenticode digest must equal the pin, its signature block be well
+/// formed and carry the pinned issuing CA beside the signing certificate,
+/// so an offline PC can build the chain (`signtool verify` checks the
+/// signature itself in CI). Returns the file names, the executable first.
 pub(super) fn verify(
     lock: &str,
     triple: &str,
@@ -21,6 +23,7 @@ pub(super) fn verify(
     dir: &Path,
 ) -> Result<Vec<String>> {
     let table = core_lock::parse(lock).map_err(anyhow::Error::msg)?;
+    let signers = core_lock::signers(lock).map_err(anyhow::Error::msg)?;
     let row = table.get(&(triple, version)).with_context(|| {
         format!(
             "{LOCK} has no {triple} {version} rows; run `cargo xtask fetch-cores --update-lock`"
@@ -59,6 +62,16 @@ pub(super) fn verify(
         ensure!(
             image.signed && digest == *pin,
             "{name}: neither the upstream file ({pinned}) nor its signed copy (Authenticode {pin});              SHA-256 {actual}, Authenticode {digest}"
+        );
+        let signer = signers
+            .get(triple)
+            .with_context(|| format!("{LOCK} has no signer row for {triple}"))?;
+        let spkis = pkcs7::certificate_spkis(&image.pkcs7)
+            .with_context(|| format!("{name}: unreadable signature"))?;
+        ensure!(
+            spkis.len() >= 2 && spkis.iter().any(|spki| spki == signer.ca_spki),
+            "{name}: the signature does not carry the pinned issuing CA ({}) beside the              signing certificate; an offline PC could not build its chain",
+            signer.ca_spki
         );
         Ok(())
     };
@@ -164,37 +177,46 @@ mod tests {
 
     #[test]
     fn a_signed_copy_passes_only_for_check_sign_files_with_the_pinned_content() {
+        use super::pkcs7::fixture;
         use crate::authenticode::test_pe;
         let upstream = test_pe::unsigned(b"upstream kernel");
         let pin = authenticode::read(&mut std::io::Cursor::new(&upstream))
             .unwrap()
             .digest;
         let pin: String = pin.iter().map(|b| format!("{b:02x}")).collect();
-        let signed = test_pe::signed(upstream.clone(), &test_pe::sequence(90));
-        let signer = format!(
-            "signer {TRIPLE} {} {}
-",
-            "1".repeat(64),
-            "2".repeat(64)
-        );
+        let (leaf, ca) = (fixture::spki(1), fixture::spki(2));
         let table = format!(
-            "{}{TRIPLE} 2.7.1 check_sign:easytier-core.exe {pin}
-{signer}",
-            lock(&upstream, b"tun")
+            "{}{TRIPLE} 2.7.1 check_sign:easytier-core.exe {pin}\nsigner {TRIPLE} {} {}\n",
+            lock(&upstream, b"tun"),
+            "1".repeat(64),
+            sha256(&ca),
         );
-        let dir = bundle(&[("easytier-core.exe", &signed[..]), ("wintun.dll", b"tun")]);
+        let signed = |file: &[u8], certificates: &[Vec<u8>]| {
+            let signed = test_pe::signed(file.to_vec(), &fixture::signed_data(certificates));
+            bundle(&[("easytier-core.exe", &signed[..]), ("wintun.dll", b"tun")])
+        };
+        let error = |dir| format!("{:#}", check(&table, &dir).unwrap_err());
+
+        let dir = signed(&upstream, &[leaf.clone(), ca.clone()]);
         check(&table, &dir).unwrap();
         // Without the check_sign row, the signed copy is just a changed file.
-        let error = check(&lock(&upstream, b"tun"), &dir).unwrap_err();
-        assert!(format!("{error:#}").contains("SHA-256"), "{error:#}");
+        let refused = check(&lock(&upstream, b"tun"), &dir).unwrap_err();
+        assert!(format!("{refused:#}").contains("SHA-256"), "{refused:#}");
         // Other content, signed the same way.
-        let other = test_pe::signed(
-            test_pe::unsigned(b"another program"),
-            &test_pe::sequence(90),
-        );
-        let dir = bundle(&[("easytier-core.exe", &other[..]), ("wintun.dll", b"tun")]);
-        let error = check(&table, &dir).unwrap_err();
-        assert!(format!("{error:#}").contains("signed copy"), "{error:#}");
+        let other = test_pe::unsigned(b"another program");
+        assert!(error(signed(&other, &[leaf.clone(), ca.clone()])).contains("signed copy"));
+        // The issuing CA must travel in the signature.
+        for certificates in [
+            vec![leaf.clone()],
+            vec![leaf.clone(), fixture::spki(3)],
+            vec![ca],
+        ] {
+            let message = error(signed(&upstream, &certificates));
+            assert!(message.contains("pinned issuing CA"), "{message}");
+        }
+        let garbage = test_pe::signed(upstream.clone(), &test_pe::sequence(90));
+        let dir = bundle(&[("easytier-core.exe", &garbage[..]), ("wintun.dll", b"tun")]);
+        assert!(error(dir).contains("unreadable signature"));
     }
 
     #[test]

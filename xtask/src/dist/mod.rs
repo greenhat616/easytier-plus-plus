@@ -16,6 +16,7 @@
 
 mod cores;
 mod linux;
+mod pkcs7;
 mod sign;
 mod windows;
 
