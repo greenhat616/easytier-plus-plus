@@ -7,6 +7,11 @@
 # device name, leading/trailing dot, consecutive dots or executable name.
 # Companion names are unique ignoring ASCII case; executable hashes are
 # unique per target. Every file in the bundle directory must be listed.
+# Optional check_sign rows (Windows): the named file may also be its
+# upstream content signed by the target's signer; the hash is the
+# Authenticode SHA-256 of the upstream file:
+# target-triple version check_sign:<name> lowercase-authenticode-sha256
+# signer target-triple subject-sha256 issuing-ca-spki-sha256
 # Only the current Rust target's entries are embedded in etd-host.
 # An empty release table permits no kernels; no local manifest may add one.
 #
@@ -18,6 +23,7 @@ x86_64-pc-windows-msvc 2.7.1 f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b0
 x86_64-pc-windows-msvc 2.7.1 file:Packet.dll c7c03a87eac7243ccbe331554624b18803010b740e311fc8cfddb573096eacac
 x86_64-pc-windows-msvc 2.7.1 file:WinDivert64.sys 8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2
 x86_64-pc-windows-msvc 2.7.1 file:wintun.dll e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce
+x86_64-pc-windows-msvc 2.7.1 check_sign:easytier-core.exe 8d724517ffe14ee072f6f5734e25bbf413b663c5f15209df097e96d5a8df66db
 
 aarch64-pc-windows-msvc 2.7.1 c7775a91b5b9074ec79a96b0c61db682fb974572c209a711eda925e240300571
 aarch64-pc-windows-msvc 2.7.1 file:Packet.dll fe56bf638c1f05751a4f36377d71f48fb7f43446e92475eda32dc0f4f2ebd60c
@@ -30,3 +36,5 @@ aarch64-unknown-linux-gnu 2.7.1 ad9f26230ba5150af17be16e715522dbac2758995362f74b
 x86_64-apple-darwin 2.7.1 0ebc3972ffe8ab95962dc83907ad7db84d0761fb3109096663dfb399248c443f
 
 aarch64-apple-darwin 2.7.1 08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77
+
+signer x86_64-pc-windows-msvc 15fb70935bdd52f37156cd1542689289faa62217ec3a80e4a966246d58ffef89 e64d532cf987ee0260fda04a8251103cb650f7cf8fc92a7d3865f5d6e8992e50

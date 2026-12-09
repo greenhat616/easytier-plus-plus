@@ -37,6 +37,11 @@ const LOCK_HEADER: &str = "\
 # device name, leading/trailing dot, consecutive dots or executable name.
 # Companion names are unique ignoring ASCII case; executable hashes are
 # unique per target. Every file in the bundle directory must be listed.
+# Optional check_sign rows (Windows): the named file may also be its
+# upstream content signed by the target's signer; the hash is the
+# Authenticode SHA-256 of the upstream file:
+# target-triple version check_sign:<name> lowercase-authenticode-sha256
+# signer target-triple subject-sha256 issuing-ca-spki-sha256
 # Only the current Rust target's entries are embedded in etd-host.
 # An empty release table permits no kernels; no local manifest may add one.
 #
@@ -715,23 +720,19 @@ mod tests {
 
     #[test]
     fn check_sign_rows_and_the_signer_are_rendered_and_checked() {
-        let text = fs::read_to_string(repository(PIN)).unwrap().replacen(
-            "companions = [\"Packet.dll\", \"WinDivert64.sys\", \"wintun.dll\"]",
-            "companions = [\"Packet.dll\", \"WinDivert64.sys\", \"wintun.dll\"]
-check_sign = [\"easytier-core.exe\"]",
-            1,
-        );
+        // The committed pin signs the x86_64 Windows kernel; without its
+        // [signer] that is refused.
+        let text = fs::read_to_string(repository(PIN))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let unsigned = text[..text.find("\n[signer]").unwrap()].to_owned();
+        assert!(parse_pin(&unsigned).is_err(), "check_sign without a signer");
         let signer = format!(
-            "
-[signer]
-subject_sha256 = \"{}\"
-ca_spki_sha256 = \"{}\"
-",
+            "\n[signer]\nsubject_sha256 = \"{}\"\nca_spki_sha256 = \"{}\"\n",
             "1".repeat(64),
             "2".repeat(64)
         );
-        assert!(parse_pin(&text).is_err(), "check_sign without a signer");
-        let pin = parse_pin(&(text + &signer)).unwrap();
+        let pin = parse_pin(&(unsigned + &signer)).unwrap();
         let windows = &pin.target[0];
         assert_eq!(windows.check_sign, ["easytier-core.exe"]);
         let mut ok = bundle(
