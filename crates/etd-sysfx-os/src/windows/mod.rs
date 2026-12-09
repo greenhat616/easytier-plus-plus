@@ -35,8 +35,9 @@ pub fn firewall_fallback_active() -> Option<String> {
 /// does: `fw_<reason> build=<n>: <details>`. `fw_unavailable` is decided
 /// for the life of the process (the 2.27 rule layout does not read this
 /// build); every other reason may pass and is asked again on the next call.
-/// On an unlisted build the first call runs the read-only self-check in a
-/// child process and may take a few seconds.
+/// On an unlisted build the first call of the elevated session form runs
+/// the read-only self-check in a child process and may take a few seconds;
+/// the system service uses PowerShell there instead (topic#160).
 pub fn firewall_cleanup_supported() -> Result<String, crate::OsError> {
     native::firewall_supported().map_err(|e| crate::OsError::Os {
         code: e.code,

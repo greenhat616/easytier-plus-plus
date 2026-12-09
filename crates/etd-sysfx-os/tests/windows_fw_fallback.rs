@@ -1034,8 +1034,8 @@ fn through_the_fallback(expected: &str) {
     assert_ne!(one(json!({"shell": "any", "op": "pid"})), json!(0));
 }
 
-/// T-21 in the system service: a build whose layout the child reports
-/// unreadable is served through pwsh.
+/// T-21 in the system service: an unlisted build is served through pwsh,
+/// with no self-check first (topic#160), whatever the check would say.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn the_system_service_serves_an_unreadable_layout_through_pwsh() {
@@ -1057,9 +1057,10 @@ fn the_system_service_uses_windows_powershell_without_pwsh() {
     through_the_fallback("PowerShell fallback (Windows PowerShell, ");
 }
 
-/// Section 4.1 in the system service: a crash of the child leads to the
-/// fallback too. Then each shell lists and deletes there, with nothing of a
-/// user's profile in its environment.
+/// In the system service a crashing check changes nothing either: the
+/// service starts no check on an unlisted build (topic#160). Then each
+/// shell lists and deletes there, with nothing of a user's profile in its
+/// environment.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn the_system_service_falls_back_after_a_crash() {

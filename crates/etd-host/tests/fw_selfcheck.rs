@@ -713,7 +713,7 @@ fn doctor_names_the_powershell_fallback() {
         let line = firewall_line(&stdout);
         assert!(
             line.starts_with(&format!("Firewall cleanup: PowerShell fallback ({shell}"))
-                && line.contains("cannot be read reliably"),
+                && line.contains("is not listed, and the system service does not self-check"),
             "{line}"
         );
         let next = stdout

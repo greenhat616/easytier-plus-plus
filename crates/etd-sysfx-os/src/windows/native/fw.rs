@@ -8,17 +8,19 @@
 //! ever passed: both resolve through the process environment.
 //!
 //! Which Windows builds (doc#27 section 3): the ones the parity gate has
-//! passed on are used as they are. On any other build the 2.27 layout is
-//! first judged in a child process ([`check`]), by counts over the whole
-//! store ([`verdict`]); only an unreadable layout makes cleanup unavailable,
-//! and a failure that may pass (a stopped service, a timeout, a killed
-//! child) is never remembered.
+//! passed on are used as they are. On any other build the system service
+//! goes straight to the firewall cmdlets of a PowerShell this host starts
+//! ([`ps`]; topic#160, human ruling msg#6241), and the elevated session
+//! form, which may not use PowerShell, first judges the 2.27 layout in a
+//! child process ([`check`]), by counts over the whole store ([`verdict`]);
+//! only an unreadable layout makes cleanup unavailable, and a failure that
+//! may pass (a stopped service, a timeout, a killed child) is never
+//! remembered.
 //!
-//! A build whose layout the child reported unreadable is not left without
-//! cleanup (section 4, human ruling msg#2390): the two operations then go
-//! through the firewall cmdlets of a PowerShell this host starts ([`ps`]).
-//! Only a verdict the child returned leads there; in the system service a
-//! crash of the child does too. Missing evidence never does.
+//! In the system service a build without a usable PowerShell is left
+//! without cleanup (section 4, human ruling msg#2390). In the session form
+//! only a verdict the child returned leads to PowerShell, which that form
+//! then refuses; missing evidence never does.
 //!
 //! On every call (section 3.3) a rule that could be ours and cannot be read
 //! stops the call, a foreign one is skipped, and a rule is absent only when
@@ -1062,6 +1064,8 @@ trait Platform {
     fn build(&self) -> Result<(u32, u32, u32), WinError>;
     /// CI only: treat a listed build as unlisted.
     fn unlisted(&self) -> bool;
+    /// Whether this host is the system service.
+    fn service(&self) -> bool;
     fn load(&self) -> Result<(Api, String), LoadError>;
     /// Run the self-check child once.
     fn check(&self) -> check::Outcome;
@@ -1076,6 +1080,10 @@ impl Platform for System {
     }
     fn unlisted(&self) -> bool {
         check::ci("unlisted")
+    }
+    fn service(&self) -> bool {
+        crate::windows::token::host_token()
+            .is_ok_and(|form| form == crate::windows::token::HostToken::System)
     }
     fn load(&self) -> Result<(Api, String), LoadError> {
         load_api()
@@ -1149,6 +1157,17 @@ fn decide(platform: &impl Platform) -> Decision {
     };
     if listed && !platform.unlisted() {
         return lasting(Ok((api.into(), Acceptance::Listed)));
+    }
+    // The system service starts no self-check child (topic#160, human
+    // ruling msg#6241): it goes straight to PowerShell. The elevated session
+    // form may not use PowerShell (ps.rs), so it keeps the self-check.
+    if platform.service() {
+        return not_accepted(
+            format!(
+                "Windows build {build} is not listed, and the system service does not self-check"
+            ),
+            false,
+        );
     }
     let report = match platform.check() {
         check::Outcome::Reported(report) => report,
@@ -2142,6 +2161,8 @@ mod tests {
     struct Plat {
         build: u32,
         unlisted: bool,
+        /// The system service rather than the elevated session form.
+        service: bool,
         dll: &'static str,
         missing: bool,
         outcome: check::Outcome,
@@ -2157,6 +2178,9 @@ mod tests {
         }
         fn unlisted(&self) -> bool {
             self.unlisted
+        }
+        fn service(&self) -> bool {
+            self.service
         }
         fn load(&self) -> Result<(Api, String), LoadError> {
             if self.missing {
@@ -2194,6 +2218,7 @@ mod tests {
         Plat {
             build,
             unlisted: false,
+            service: false,
             dll: "10.0.26300.7",
             missing: false,
             outcome,
@@ -2299,6 +2324,9 @@ mod tests {
             fn unlisted(&self) -> bool {
                 false
             }
+            fn service(&self) -> bool {
+                self.0.service
+            }
             fn load(&self) -> Result<(Api, String), LoadError> {
                 self.0.load()
             }
@@ -2350,6 +2378,38 @@ mod tests {
             Acceptance::Fallback { .. }
         ));
         assert_eq!(*p.asked.borrow(), [true]);
+    }
+
+    /// The system service on an unlisted build starts no self-check: it uses
+    /// PowerShell, or has no cleanup without one. On a listed build it
+    /// stays native (topic#160).
+    #[test]
+    fn the_service_uses_powershell_on_an_unlisted_build() {
+        let service = |build, shell| Plat {
+            service: true,
+            shell,
+            ..plat(build, report(check::Kind::Accepted, ""))
+        };
+        let p = service(26300, Some(pwsh()));
+        let d = decide(&p);
+        assert!(d.lasting);
+        let (backend, acceptance) = d.result.unwrap();
+        assert!(matches!(backend, Backend::Shell(shell) if *shell == pwsh()));
+        assert_eq!(
+            acceptance.to_string(),
+            "PowerShell fallback (pwsh 7.5.2, C:\\Program Files\\PowerShell\\7\\pwsh.exe): Windows build 26300 is not listed, and the system service does not self-check"
+        );
+        assert_eq!(p.checks.get(), 0);
+        assert_eq!(*p.asked.borrow(), [false]);
+
+        let p = service(26300, None);
+        let d = decide(&p);
+        assert_eq!(refused(&d), (reason::UNAVAILABLE, true));
+        assert_eq!(p.checks.get(), 0);
+
+        let p = service(26100, Some(pwsh()));
+        assert_eq!(decide(&p).result.unwrap().1, Acceptance::Listed);
+        assert!(p.asked.borrow().is_empty());
     }
 
     /// Nothing but a verdict asks for PowerShell: not a listed build, not an

@@ -428,10 +428,13 @@ fn same_user() -> Result<(), String> {
 }
 
 /// What others may do with the child process and its thread (opus m2,
-/// msg#2369): SYSTEM and Administrators everything, nobody else anything,
-/// and nothing below High integrity may read or write it. The child runs as
-/// the user at Medium integrity, and by default every process of that user
-/// could open it and make it print a result of their own.
+/// msg#2369): SYSTEM and Administrators everything, nobody else anything.
+/// The child runs as the user at Medium integrity, and by default every
+/// process of that user could open it and make it print a result of their
+/// own. Under this access list nothing below High integrity can: the user's
+/// Medium token holds Administrators only as deny-only, an owner's implicit
+/// rights need that group enabled, and a user who is not an administrator
+/// matches no entry.
 ///
 /// This covers the process and its first thread, not the threads the child
 /// starts later (opus m2', msg#2377). Those take their access list from the
@@ -446,13 +449,15 @@ fn same_user() -> Result<(), String> {
 /// rules are deleted by recorded id only.
 ///
 /// The owner and the access list are given when the process is created, so
-/// there is no moment it is open. The label is not: with it in the
-/// creation call, Windows Server 2022 and 2025 refuse to create the process
-/// (ERROR_PRIVILEGE_NOT_HELD; why is not established). It is set on the
-/// suspended process and its thread before they run.
+/// there is no moment it is open. There is no High mandatory label besides
+/// (topic#160, human ruling msg#6241): in the creation call Windows Server
+/// 2022 and 2025 refuse it (ERROR_PRIVILEGE_NOT_HELD), and setting it on the
+/// suspended child before it runs is the start-suspended, change, resume
+/// sequence behaviour blockers take for process hollowing. The label was a
+/// second layer under this access list, which already refuses every token
+/// below High.
 struct Guard {
     open: Descriptor,
-    label: Descriptor,
 }
 struct Descriptor(::windows::Win32::Security::PSECURITY_DESCRIPTOR);
 impl Descriptor {
@@ -490,7 +495,6 @@ impl Guard {
         }
         Ok(Some(Self {
             open: Descriptor::new("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)")?,
-            label: Descriptor::new("S:(ML;;NWNR;;;HI)")?,
         }))
     }
     fn attributes(&self) -> ::windows::Win32::Security::SECURITY_ATTRIBUTES {
@@ -499,37 +503,6 @@ impl Guard {
             lpSecurityDescriptor: self.open.0.0,
             bInheritHandle: false.into(),
         }
-    }
-    /// Put the label on a process or thread this host created.
-    fn label(&self, object: HANDLE) -> io::Result<()> {
-        use ::windows::Win32::Security::{
-            Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo},
-            GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION,
-        };
-        let (mut present, mut defaulted) = (false.into(), false.into());
-        let mut sacl = std::ptr::null_mut();
-        // SAFETY: a descriptor made by `Descriptor::new`; the list points
-        // into it and is used while it lives. The handle is one the process
-        // creation returned, with every access.
-        let code = unsafe {
-            GetSecurityDescriptorSacl(self.label.0, &mut present, &mut sacl, &mut defaulted)?;
-            SetSecurityInfo(
-                object,
-                SE_KERNEL_OBJECT,
-                LABEL_SECURITY_INFORMATION,
-                None,
-                None,
-                None,
-                Some(sacl),
-            )
-        };
-        if code.0 != 0 {
-            return Err(io::Error::other(format!(
-                "the child could not be labelled: {}",
-                io::Error::from_raw_os_error(code.0 as i32)
-            )));
-        }
-        Ok(())
     }
 }
 
@@ -622,10 +595,10 @@ impl Job {
         }?;
         Ok(job)
     }
-    pub(super) fn assign(&self, child: HANDLE) -> io::Result<()> {
-        // SAFETY: both handles are open for the call.
-        unsafe { ::windows::Win32::System::JobObjects::AssignProcessToJobObject(self.0, child) }?;
-        Ok(())
+    /// For a process created straight into this job
+    /// (`PROC_THREAD_ATTRIBUTE_JOB_LIST`).
+    pub(super) fn handle(&self) -> HANDLE {
+        self.0
     }
     /// End every process of the job now.
     pub(super) fn terminate(&self) -> io::Result<()> {
@@ -661,33 +634,37 @@ impl Drop for Job {
     }
 }
 
-/// The attribute list that limits what the child inherits to one handle.
+/// The attribute list of the child's creation: the one handle it inherits,
+/// and the job it is created in.
 struct Inherit {
     /// The list's storage; `u64` for its alignment.
     list: Vec<u64>,
-    /// The handle array the list points at, which must outlive it.
+    /// What the list points at, which must outlive it.
     _handles: Box<[HANDLE; 1]>,
+    _job: Box<[HANDLE; 1]>,
 }
 impl Inherit {
-    fn only(handle: HANDLE) -> io::Result<Self> {
+    fn only(handle: HANDLE, job: &Job) -> io::Result<Self> {
         use ::windows::Win32::System::Threading::{
             InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, UpdateProcThreadAttribute,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            UpdateProcThreadAttribute,
         };
         let mut size = 0usize;
         // SAFETY: the sizing call, which fails by design and sets `size`.
-        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
+        let _ = unsafe { InitializeProcThreadAttributeList(None, 2, None, &mut size) };
         if size == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut list = vec![0u64; size.div_ceil(8)];
         let handles = Box::new([handle]);
+        let jobs = Box::new([job.handle()]);
         let pointer = LPPROC_THREAD_ATTRIBUTE_LIST(list.as_mut_ptr().cast());
         // SAFETY: the buffer has the size the sizing call asked for; the
-        // handle array is boxed and kept beside the list, so the pointer
-        // stored in the list stays valid while the list is used.
+        // handle and job arrays are boxed and kept beside the list, so the
+        // pointers stored in the list stay valid while the list is used.
         unsafe {
-            InitializeProcThreadAttributeList(Some(pointer), 1, None, &mut size)?;
+            InitializeProcThreadAttributeList(Some(pointer), 2, None, &mut size)?;
             UpdateProcThreadAttribute(
                 pointer,
                 0,
@@ -697,10 +674,20 @@ impl Inherit {
                 None,
                 None,
             )?;
+            UpdateProcThreadAttribute(
+                pointer,
+                0,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                Some(jobs.as_ptr().cast()),
+                size_of::<[HANDLE; 1]>(),
+                None,
+                None,
+            )?;
         }
         Ok(Self {
             list,
             _handles: handles,
+            _job: jobs,
         })
     }
     fn pointer(&mut self) -> ::windows::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST {
@@ -773,7 +760,8 @@ impl Drop for Child {
 /// Like every child of an elevated process it is started by absolute path,
 /// with a fixed environment (the user's is untrusted), in System32, without
 /// a window. It inherits one handle, the pipe it writes to. It is created
-/// suspended and put in a kill-on-close job before it runs.
+/// in a kill-on-close job, so it never runs outside it, and is not created
+/// suspended or changed after its creation (topic#160).
 ///
 /// `image` is held until the child exists and released then, before the
 /// wait: the child runs from the file by then.
@@ -781,8 +769,8 @@ fn spawn(image: Held) -> io::Result<Raw> {
     use ::windows::Win32::{
         Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle},
         System::Threading::{
-            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
-            EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, PROCESS_INFORMATION, ResumeThread,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+            EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, PROCESS_INFORMATION,
             STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     };
@@ -814,7 +802,8 @@ fn spawn(image: Held) -> io::Result<Raw> {
         OwnedHandle::from_raw_handle(copy.0)
     };
     let write_handle = HANDLE(write.as_raw_handle());
-    let mut inherit = Inherit::only(write_handle)?;
+    let job = Job::new()?;
+    let mut inherit = Inherit::only(write_handle, &job)?;
 
     let application = wide(image.path.as_os_str());
     // A final path holds no quote: the file system has no such names.
@@ -845,7 +834,6 @@ fn spawn(image: Held) -> io::Result<Raw> {
     // No input and no error stream; the output is the pipe.
     startup.StartupInfo.hStdOutput = write_handle;
     startup.lpAttributeList = inherit.pointer();
-    let job = Job::new()?;
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: every buffer outlives the call and the command line is
     // mutable, as the call requires; the security attributes point at
@@ -860,10 +848,7 @@ fn spawn(image: Held) -> io::Result<Raw> {
             attributes,
             attributes,
             true,
-            CREATE_NO_WINDOW
-                | CREATE_UNICODE_ENVIRONMENT
-                | CREATE_SUSPENDED
-                | EXTENDED_STARTUPINFO_PRESENT,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
             Some(environment.as_ptr().cast()),
             PCWSTR(directory.as_ptr()),
             (&raw const startup).cast(),
@@ -881,15 +866,6 @@ fn spawn(image: Held) -> io::Result<Raw> {
     // The child holds its own copy; with ours closed, the pipe ends when
     // the child does.
     drop(write);
-    job.assign(child.handle())?;
-    if let Some(guard) = &guard {
-        guard.label(child.handle())?;
-        guard.label(HANDLE(thread.as_raw_handle()))?;
-    }
-    // SAFETY: the suspended main thread of the child.
-    if unsafe { ResumeThread(HANDLE(thread.as_raw_handle())) } == u32::MAX {
-        return Err(io::Error::last_os_error());
-    }
     #[cfg(feature = "ci-test-fixtures")]
     if ci("openchild") {
         // SAFETY: an open thread handle.
