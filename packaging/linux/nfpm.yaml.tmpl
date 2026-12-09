@@ -1,7 +1,8 @@
 # Easytier++ Linux packages (PK4, doc#16 v2). `cargo xtask dist`
-# renders this file into <out>/<triple>/nfpm.yaml: it fills in the at-sign
-# placeholders (version, architecture, payload folder, kernel files,
-# maintainer scripts) and runs nfpm once per format (deb, rpm, archlinux).
+# renders this file into <out>/<triple>/nfpm-<format>.yaml: it fills in the
+# at-sign placeholders (version in that format's syntax, architecture,
+# payload folder, kernel files, maintainer scripts) and runs nfpm once per
+# format (deb, rpm, archlinux).
 #
 # The package owns only /usr/lib/easytierpp, the two /usr/bin links,
 # the desktop entry and the icons. The systemd unit, the protected folder
@@ -12,6 +13,7 @@ name: easytierpp
 arch: @ARCH@
 platform: linux
 version: @VERSION@
+version_schema: none
 release: 1
 section: net
 priority: optional

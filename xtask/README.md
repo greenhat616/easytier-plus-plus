@@ -119,8 +119,9 @@ cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out o
    the en-US one as language transform 2052, giving
    `easytier-desktop-<version>-<arch>.msi`. On Linux
    (`dist/linux.rs`) it renders the maintainer scripts and
-   `packaging/linux/nfpm.yaml.tmpl` into `<out>/<triple>/` and, unless `--dry-run`, runs
-   nfpm 2.49.0 once per format into a `.deb`, an `.rpm` and a `.pkg.tar.zst`. Other
+   `packaging/linux/nfpm.yaml.tmpl` into `<out>/<triple>/nfpm-<format>.yaml`, one per
+   format with that format's version syntax, and, unless `--dry-run`, runs nfpm 2.49.0
+   once per format into a `.deb`, an `.rpm` and a `.pkg.tar.zst`. Other
    targets fail.
 4. Runs the sign hook; `none`, the only one, leaves the package unsigned.
 
@@ -130,7 +131,7 @@ cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out o
 | `--bin-dir <dir>` | Built binaries. Default `<target dir>/<triple>/release`, else `<target dir>/release` |
 | `--cores <dir>` | Kernel bundle. Default `<target dir>/etd-cores/<triple>/<kernel version>` (`fetch-cores` output) |
 | `--out <dir>` | Default `<target dir>/dist` |
-| `--package-version <x.y.z>` | Default the workspace version; no pre-release tag (installers order versions numerically) |
+| `--package-version <x.y.z[-beta.N\|-rc.N]>` | Default the workspace version; N 1-99. Each format writes it in its own syntax ([Versions](../docs/packaging/README.md#versions)) |
 | `--dry-run` | Skip the packaging tool |
 | `--sign-hook none` | Default; v1 packages are unsigned (issue #2) |
 | `--allow-test-fixtures` | CI test packages only: accept an `etd-host` built with `ci-test-fixtures` and a debug `etd-ui` |

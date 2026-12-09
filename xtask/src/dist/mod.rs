@@ -46,7 +46,8 @@ pub struct Args {
     /// Default: <target dir>/dist.
     #[arg(long, value_name = "OUT")]
     out: Option<PathBuf>,
-    /// Package version, <major>.<minor>.<patch>. Default: the workspace's.
+    /// Package version, <major>.<minor>.<patch>[-beta.N|-rc.N] with N in
+    /// 1..=99. Default: the workspace's.
     #[arg(long, value_name = "VERSION")]
     package_version: Option<String>,
     /// Stage, verify and render the package definition; skip the packaging
@@ -119,26 +120,74 @@ fn is_windows(triple: &str) -> bool {
     triple.contains("-windows-")
 }
 
-/// A plain release version: three dot-separated decimal numbers without
-/// leading zeros. Installers compare versions numerically and cannot order
-/// pre-release tags.
-fn check_version(version: &str) -> Result<[u32; 3]> {
-    let parts: Vec<&str> = version.split('.').collect();
-    let valid = parts.len() == 3
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && part.bytes().all(|b| b.is_ascii_digit())
-                && (*part == "0" || !part.starts_with('0'))
-        });
-    ensure!(
-        valid,
-        "package version {version:?} must be <major>.<minor>.<patch> (no pre-release tag)"
-    );
-    let number = |part: &str| {
-        part.parse::<u32>()
-            .with_context(|| format!("package version {version:?} is out of range"))
+/// A package version: a release, or one of its betas or release
+/// candidates. Each package format orders them in its own syntax.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Version {
+    pub release: [u32; 3],
+    pub pre: Option<(PreRelease, u32)>,
+}
+
+/// A pre-release channel; betas come before release candidates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PreRelease {
+    Beta,
+    Rc,
+}
+
+impl PreRelease {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Beta => "beta",
+            Self::Rc => "rc",
+        }
+    }
+}
+
+/// A decimal number without leading zeros.
+fn number(part: &str) -> Option<u32> {
+    let plain = !part.is_empty()
+        && part.bytes().all(|b| b.is_ascii_digit())
+        && (part == "0" || !part.starts_with('0'));
+    plain.then(|| part.parse().ok()).flatten()
+}
+
+/// Parse `<major>.<minor>.<patch>[-beta.N|-rc.N]`, N in 1..=99: three
+/// decimal numbers without leading zeros and at most one pre-release tag.
+/// Installers compare versions numerically, so nothing else is accepted.
+fn check_version(version: &str) -> Result<Version> {
+    let usage = || {
+        anyhow::anyhow!(
+            "package version {version:?} must be <major>.<minor>.<patch> or \
+             <major>.<minor>.<patch>-beta.N / -rc.N (N 1-99)"
+        )
     };
-    Ok([number(parts[0])?, number(parts[1])?, number(parts[2])?])
+    let (release, pre) = match version.split_once('-') {
+        Some((release, pre)) => (release, Some(pre)),
+        None => (version, None),
+    };
+    let parts: Vec<u32> = release
+        .split('.')
+        .map(number)
+        .collect::<Option<_>>()
+        .ok_or_else(usage)?;
+    let release: [u32; 3] = parts.try_into().map_err(|_| usage())?;
+    let pre = match pre {
+        None => None,
+        Some(pre) => {
+            let (tag, n) = pre.split_once('.').ok_or_else(usage)?;
+            let kind = match tag {
+                "beta" => PreRelease::Beta,
+                "rc" => PreRelease::Rc,
+                _ => return Err(usage()),
+            };
+            let n = number(n)
+                .filter(|n| (1..=99).contains(n))
+                .ok_or_else(usage)?;
+            Some((kind, n))
+        }
+    };
+    Ok(Version { release, pre })
 }
 
 /// Copy one regular file; links and directories are refused.
@@ -323,13 +372,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn package_versions_are_plain_release_numbers() {
-        assert_eq!(check_version("0.1.0").unwrap(), [0, 1, 0]);
-        assert_eq!(check_version("10.20.300").unwrap(), [10, 20, 300]);
+    fn package_versions_are_releases_betas_or_release_candidates() {
+        let release = |release| Version { release, pre: None };
+        assert_eq!(check_version("0.1.0").unwrap(), release([0, 1, 0]));
+        assert_eq!(check_version("10.20.300").unwrap(), release([10, 20, 300]));
+        assert_eq!(
+            check_version("0.2.0-beta.1").unwrap().pre,
+            Some((PreRelease::Beta, 1))
+        );
+        assert_eq!(
+            check_version("0.2.0-rc.99").unwrap().pre,
+            Some((PreRelease::Rc, 99))
+        );
         for bad in [
             "0.1",
             "0.1.0.0",
-            "0.1.0-rc.1",
+            "0.1.0-rc",
+            "0.1.0-rc.0",
+            "0.1.0-rc.100",
+            "0.1.0-rc.01",
+            "0.1.0-alpha.1",
+            "0.1.0-beta.1-x",
+            "0.1.0-beta.1.2",
+            "0.1.0+build",
             "01.1.0",
             "0.1.x",
             "",

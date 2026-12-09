@@ -37,15 +37,25 @@ const LOCALIZATION_DIR: &str = "packaging/windows";
 const EMBED_SCRIPT: &str = "packaging/windows/embed-language.ps1";
 
 /// MSI ProductVersion: <major>.<minor>.<build> with major and minor below
-/// 256 and build below 65536. Windows Installer ignores a fourth field when
-/// comparing versions, so none is written.
+/// 256 and build below 65536. A beta N adds a fourth field N, a release
+/// candidate N adds 100+N. Windows Installer ignores the fourth field when
+/// comparing versions, so every build of one release is the same version
+/// to it and upgrades through `AllowSameVersionUpgrades`; the field only
+/// makes each build's ProductVersion unique.
 fn msi_version(version: &str) -> Result<String> {
-    let [major, minor, patch] = super::check_version(version)?;
+    let super::Version {
+        release: [major, minor, patch],
+        pre,
+    } = super::check_version(version)?;
     ensure!(
         major < 256 && minor < 256 && patch < 65536,
         "package version {version} does not fit an MSI ProductVersion (255.255.65535)"
     );
-    Ok(format!("{major}.{minor}.{patch}"))
+    Ok(match pre {
+        None => format!("{major}.{minor}.{patch}"),
+        Some((super::PreRelease::Beta, n)) => format!("{major}.{minor}.{patch}.{n}"),
+        Some((super::PreRelease::Rc, n)) => format!("{major}.{minor}.{patch}.{}", 100 + n),
+    })
 }
 
 /// The architecture part of the package file name and `wix build -arch`.
@@ -584,6 +594,9 @@ mod tests {
     fn msi_versions_fit_windows_installer() {
         assert_eq!(msi_version("0.1.0").unwrap(), "0.1.0");
         assert_eq!(msi_version("255.255.65535").unwrap(), "255.255.65535");
+        assert_eq!(msi_version("0.2.0-beta.1").unwrap(), "0.2.0.1");
+        assert_eq!(msi_version("0.2.0-beta.99").unwrap(), "0.2.0.99");
+        assert_eq!(msi_version("0.2.0-rc.1").unwrap(), "0.2.0.101");
         assert!(msi_version("256.0.0").is_err());
         assert!(msi_version("0.256.0").is_err());
         assert!(msi_version("0.0.65536").is_err());
