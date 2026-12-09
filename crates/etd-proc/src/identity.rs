@@ -597,6 +597,50 @@ impl Drop for Pin {
     }
 }
 
+/// Every running process and its image path, `None` where the image cannot
+/// be read. Each process is opened for limited query only: unlike a sysinfo
+/// snapshot, nothing here reads another process's memory (topic#160).
+#[cfg(windows)]
+pub(crate) fn images() -> io::Result<Vec<(u32, Option<PathBuf>)>> {
+    use windows::Win32::{
+        Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    struct Snapshot(HANDLE);
+    impl Drop for Snapshot {
+        fn drop(&mut self) {
+            // SAFETY: CreateToolhelp32Snapshot returned this owned handle.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+    // SAFETY: a process snapshot of the whole system; no process is opened.
+    let snapshot =
+        Snapshot(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(pin_io_error)?);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut listed = Vec::new();
+    // SAFETY: an owned snapshot handle and an entry whose size is set.
+    let mut next = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    loop {
+        match next {
+            Ok(()) => {
+                let pid = entry.th32ProcessID;
+                let image = Pin::open(pid, false).and_then(|pin| pin.image()).ok();
+                listed.push((pid, image));
+            }
+            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(listed),
+            Err(e) => return Err(pin_io_error(e)),
+        }
+        // SAFETY: as above.
+        next = unsafe { Process32NextW(snapshot.0, &mut entry) };
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) struct Pin(std::os::fd::OwnedFd);
 

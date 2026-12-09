@@ -1,7 +1,8 @@
 //! The PowerShell fallback (doc#27 sections 4 and 5, human ruling msg#2390):
-//! on a Windows build whose rules the 2.27 layout does not read, the two
-//! firewall operations go through the firewall cmdlets of a PowerShell this
-//! host starts. Never on a listed or self-checked build.
+//! in the system service on a Windows build the parity gate has not passed
+//! (topic#160, human ruling msg#6241), the two firewall operations go
+//! through the firewall cmdlets of a PowerShell this host starts. Never on
+//! a listed or self-checked build.
 //!
 //! Which executable ([`choose`]): `<ProgramFiles>\PowerShell\<N>\pwsh.exe`,
 //! highest `N` first, then Windows PowerShell in System32. Both roots are
@@ -814,36 +815,39 @@ fn ascii_json(request: &Value) -> String {
 // ---- The process ----
 
 /// The attribute list of the shell's creation: the three handles it
-/// inherits, and its mitigation policy.
+/// inherits, its mitigation policy, and the job it is created in.
 struct Attributes {
     /// The list's storage; `u64` for its alignment.
     list: Vec<u64>,
     /// What the list points at, which must outlive it.
     _handles: Box<[HANDLE; 3]>,
     _policy: Box<u64>,
+    _job: Box<[HANDLE; 1]>,
 }
 impl Attributes {
-    fn new(handles: [HANDLE; 3], policy: u64) -> io::Result<Self> {
+    fn new(handles: [HANDLE; 3], policy: u64, job: &Job) -> io::Result<Self> {
         use ::windows::Win32::System::Threading::{
             InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-            UpdateProcThreadAttribute,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, UpdateProcThreadAttribute,
         };
         let mut size = 0usize;
         // SAFETY: the sizing call, which fails by design and sets `size`.
-        let _ = unsafe { InitializeProcThreadAttributeList(None, 2, None, &mut size) };
+        let _ = unsafe { InitializeProcThreadAttributeList(None, 3, None, &mut size) };
         if size == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut list = vec![0u64; size.div_ceil(8)];
         let handles = Box::new(handles);
         let policy = Box::new(policy);
+        let jobs = Box::new([job.handle()]);
         let pointer = LPPROC_THREAD_ATTRIBUTE_LIST(list.as_mut_ptr().cast());
         // SAFETY: the buffer has the size the sizing call asked for; the
-        // handle array and the policy are boxed and kept beside the list,
-        // so the pointers stored in the list stay valid while it is used.
+        // handle array, the policy and the job array are boxed and kept
+        // beside the list, so the pointers stored in the list stay valid
+        // while it is used.
         unsafe {
-            InitializeProcThreadAttributeList(Some(pointer), 2, None, &mut size)?;
+            InitializeProcThreadAttributeList(Some(pointer), 3, None, &mut size)?;
             UpdateProcThreadAttribute(
                 pointer,
                 0,
@@ -862,11 +866,21 @@ impl Attributes {
                 None,
                 None,
             )?;
+            UpdateProcThreadAttribute(
+                pointer,
+                0,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                Some(jobs.as_ptr().cast()),
+                size_of::<[HANDLE; 1]>(),
+                None,
+                None,
+            )?;
         }
         Ok(Self {
             list,
             _handles: handles,
             _policy: policy,
+            _job: jobs,
         })
     }
     fn pointer(&mut self) -> ::windows::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST {
@@ -982,14 +996,15 @@ pub(super) fn ci_slow_start(time: Duration) {
 
 /// Start `shell` with the script, in `job`, for the operation of `budget`.
 /// The checks before it take from the operation's time and end with it.
-/// The process is created suspended and put in the job; it runs only if,
-/// after that, the operation still has time and no [`stop`] has run since
-/// it began. Otherwise it is ended before it executed anything.
+/// The process is created only if the operation still has time and no
+/// [`stop`] has run since it began, and it is created in the job, so it
+/// never runs outside it. It is not created suspended (topic#160): if a
+/// stop or the end of the time comes in the instant of its creation, it is
+/// ended before it is sent anything.
 fn start(shell: &Shell, job: &Arc<Job>, budget: Budget) -> Result<Process, WinError> {
     use ::windows::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-        EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-        STARTUPINFOEXW,
+        CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
+        PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
     use ::windows::core::{PCWSTR, PWSTR};
     let system32 = system32().map_err(failed)?;
@@ -1008,8 +1023,17 @@ fn start(shell: &Shell, job: &Arc<Job>, budget: Budget) -> Result<Process, WinEr
     std::thread::sleep(Duration::from_millis(
         SLOW_START_MS.load(std::sync::atomic::Ordering::Relaxed),
     ));
-    if Instant::now() >= budget.until {
-        return Err(used_up());
+    let refused = || {
+        if state().stops != budget.stops {
+            Some(ended_by_host())
+        } else if Instant::now() >= budget.until {
+            Some(used_up())
+        } else {
+            None
+        }
+    };
+    if let Some(refused) = refused() {
+        return Err(refused);
     }
     let temp = temp(&system32).map_err(failed)?;
     let variables = environment(shell, &system32, &temp).map_err(failed)?;
@@ -1031,7 +1055,7 @@ fn start(shell: &Shell, job: &Arc<Job>, budget: Budget) -> Result<Process, WinEr
     if shell.options.microsoft_only {
         policy |= MICROSOFT_ONLY;
     }
-    let mut attributes = Attributes::new(handles, policy).map_err(io)?;
+    let mut attributes = Attributes::new(handles, policy, job).map_err(io)?;
 
     let application = wide(shell.exe.as_os_str());
     let mut command_line = wide(std::ffi::OsStr::new(&command_line(shell)));
@@ -1056,10 +1080,7 @@ fn start(shell: &Shell, job: &Arc<Job>, budget: Budget) -> Result<Process, WinEr
             None,
             None,
             true,
-            CREATE_NO_WINDOW
-                | CREATE_UNICODE_ENVIRONMENT
-                | CREATE_SUSPENDED
-                | EXTENDED_STARTUPINFO_PRESENT,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
             Some(environment.as_ptr().cast()),
             PCWSTR(directory.as_ptr()),
             (&raw const startup).cast(),
@@ -1083,24 +1104,13 @@ fn start(shell: &Shell, job: &Arc<Job>, budget: Budget) -> Result<Process, WinEr
     // The shell holds its own copies; with ours closed, each pipe ends when
     // the shell does.
     drop((input_read, output_write, error_write));
-    // Suspended until it is in the job: it never runs outside it.
-    job.assign(child.handle()).map_err(|e| {
-        failed(format_args!(
-            "PowerShell could not be placed in the host's job: {e}"
-        ))
-    })?;
+    drop(thread);
     #[cfg(feature = "ci-test-fixtures")]
     LAST_PID.store(info.dwProcessId, std::sync::atomic::Ordering::Relaxed);
-    // It is in the job now, so a stop from here on ends it with the job.
-    // One that ran before, or time used up meanwhile: it never runs.
-    let refused = if state().stops != budget.stops {
-        Some(ended_by_host())
-    } else if Instant::now() >= budget.until {
-        Some(used_up())
-    } else {
-        None
-    };
-    if let Some(refused) = refused {
+    // It is in the job, so a stop from here on ends it with the job. One
+    // that came, or time used up, in the instant of its creation: it is sent
+    // nothing.
+    if let Some(refused) = refused() {
         child.end();
         if child
             .wait(Instant::now() + Duration::from_secs(2))
@@ -1110,19 +1120,6 @@ fn start(shell: &Shell, job: &Arc<Job>, budget: Budget) -> Result<Process, WinEr
         }
         return Err(refused);
     }
-    // SAFETY: the suspended main thread of the child.
-    if unsafe { ResumeThread(HANDLE(thread.as_raw_handle())) } == u32::MAX {
-        let error = io(io::Error::last_os_error());
-        child.end();
-        if child
-            .wait(Instant::now() + Duration::from_secs(2))
-            .is_none()
-        {
-            UNCONFIRMED.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        return Err(error);
-    }
-    drop(thread);
 
     let (events_tx, events) = mpsc::channel();
     let (requests, requests_rx) = mpsc::channel::<String>();

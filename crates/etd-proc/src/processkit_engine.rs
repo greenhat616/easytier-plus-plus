@@ -415,12 +415,39 @@ fn argv_under(argv: &[OsString], dir: &Path) -> Option<bool> {
     })
 }
 
+/// Windows: the processes the marker snapshot looks at. A sysinfo snapshot
+/// opens each process it covers for memory reads and reads its command line
+/// from there, which behaviour blockers take for malware (topic#160). A
+/// process whose image is read here and lies outside the marker's image
+/// root is foreign whatever its owner or arguments say
+/// ([`orphan_discovery::marker_evidence`]), so it is left out; a process
+/// whose image cannot be read stays in, and so does this host for its user.
+#[cfg(windows)]
+fn windows_candidates(marker: &ProcessMarker) -> Result<Vec<sysinfo::Pid>, ProcessError> {
+    let own = std::process::id();
+    Ok(identity::images()
+        .map_err(|e| ProcessError::Enumeration(format!("process list: {e}")))?
+        .into_iter()
+        .filter(|(pid, image)| {
+            *pid == own
+                || image
+                    .as_deref()
+                    .and_then(|image| marker_image::under(image, &marker.exe_root))
+                    != Some(false)
+        })
+        .map(|(pid, _)| identity::pid(pid))
+        .collect())
+}
+
 fn marked(marker: &ProcessMarker) -> Result<Vec<ProcessIdentity>, ProcessError> {
     // Listed before the snapshot: a PID missing from the later snapshot has
     // either exited meanwhile or was dropped by sysinfo as uninspectable.
     #[cfg(target_os = "macos")]
     let listed = identity::all_pids()
         .map_err(|e| ProcessError::Enumeration(format!("kernel PID list: {e}")))?;
+    #[cfg(windows)]
+    let snapshot = identity::snapshot(ProcessesToUpdate::Some(&windows_candidates(marker)?))?;
+    #[cfg(not(windows))]
     let snapshot = identity::snapshot(ProcessesToUpdate::All)?;
     let own = snapshot
         .process(identity::pid(std::process::id()))

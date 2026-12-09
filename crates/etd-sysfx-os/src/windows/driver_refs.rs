@@ -395,14 +395,21 @@ fn registry_images() -> Result<Images, WinError> {
     Ok(images)
 }
 
-/// Image paths of every loaded driver. SeDebugPrivilege comes first; a token
-/// that cannot enable it, such as a Windows Installer custom action (the
-/// msiserver service's RequiredPrivileges omit it), reads the kernel module
-/// list instead. Either way an incomplete list fails closed.
+/// Image paths of every loaded driver. The kernel module list comes first: it
+/// needs no privilege, which a Windows Installer custom action cannot enable
+/// anyway (the msiserver service's RequiredPrivileges omit SeDebugPrivilege),
+/// and enabling SeDebugPrivilege is what behaviour blockers watch for
+/// (topic#160). Only when that list cannot be read is SeDebugPrivilege
+/// enabled for the loaded-driver bases. Either way an incomplete list fails
+/// closed.
 fn loaded_images() -> Result<Vec<String>, WinError> {
+    let modules = match module_images() {
+        Ok(images) => return Ok(images),
+        Err(e) => e,
+    };
     match debug_images()? {
         Some(images) => Ok(images),
-        None => module_images(),
+        None => Err(modules),
     }
 }
 
