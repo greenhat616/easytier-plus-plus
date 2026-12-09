@@ -67,6 +67,14 @@ first start) needs `cores/2.7.1/` beside the image: stage it with
 accepted targets and validation rules are in the header of `cores.lock` and in
 `core_lock.rs`.
 
+A Windows file may also carry a `check_sign:<name>` row, the Authenticode digest of
+its upstream copy, with one `signer <target> <subject-sha256> <ca-spki-sha256>` row
+per target (topic#159). Such a file passes either as the exact upstream file
+(SHA-256) or as that content signed by us: its Authenticode digest equals the pin, its
+signature block is strictly formed, and `etd_sysfx_os::windows::authenticode::verify`
+accepts the signature from the pinned subject and issuing CA. The manifest, store
+folder and kernel identity stay the upstream SHA-256.
+
 ## Dependencies and boundaries
 
 - **Used by:** nothing (binary). `etd-testkit` re-executes its own test binary under
