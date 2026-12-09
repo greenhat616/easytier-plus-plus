@@ -4,7 +4,7 @@ use super::pkcs7;
 use crate::fetch_cores::{LOCK, sha256};
 use crate::{authenticode, core_lock};
 use anyhow::{Context, Result, anyhow, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -94,6 +94,26 @@ pub(super) fn verify(
     let mut names = vec![executable.to_owned()];
     names.extend(found.into_keys());
     Ok(names)
+}
+
+/// The kernel bundle files `lock` pins for `triple` `version` by checksum
+/// only (no `check_sign` row), as payload paths `cores/<version>/<name>`:
+/// the files a signing step must not touch.
+pub(super) fn checksum_only(
+    lock: &str,
+    triple: &str,
+    version: &str,
+    executable: &str,
+) -> Result<BTreeSet<String>> {
+    let table = core_lock::parse(lock).map_err(anyhow::Error::msg)?;
+    let row = table
+        .get(&(triple, version))
+        .with_context(|| format!("{LOCK} has no {triple} {version} rows"))?;
+    Ok(std::iter::once(executable)
+        .chain(row.files.keys().copied())
+        .filter(|name| !row.signed.contains_key(name))
+        .map(|name| format!("cores/{version}/{name}"))
+        .collect())
 }
 
 /// The SHA-256 digests `lock` pins for `triple` `version`: the executable
@@ -217,6 +237,25 @@ mod tests {
         let garbage = test_pe::signed(upstream.clone(), &test_pe::sequence(90));
         let dir = bundle(&[("easytier-core.exe", &garbage[..]), ("wintun.dll", b"tun")]);
         assert!(error(dir).contains("unreadable signature"));
+    }
+
+    #[test]
+    fn checksum_only_files_are_those_without_check_sign() {
+        let table = format!(
+            "{}{TRIPLE} 2.7.1 check_sign:easytier-core.exe {}\nsigner {TRIPLE} {} {}\n",
+            lock(b"core", b"tun"),
+            "e".repeat(64),
+            "1".repeat(64),
+            "2".repeat(64)
+        );
+        let pinned = checksum_only(&table, TRIPLE, "2.7.1", "easytier-core.exe").unwrap();
+        assert_eq!(
+            pinned,
+            BTreeSet::from(["cores/2.7.1/wintun.dll".to_owned()])
+        );
+        let all =
+            checksum_only(&lock(b"core", b"tun"), TRIPLE, "2.7.1", "easytier-core.exe").unwrap();
+        assert_eq!(all.len(), 2);
     }
 
     #[test]

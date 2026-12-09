@@ -53,7 +53,8 @@ pub struct Args {
     /// tool.
     #[arg(long)]
     dry_run: bool,
-    /// Signing step for the built package.
+    /// Signing: `signtool` signs the payload's unsigned files, then the
+    /// package (Windows; ETD_SIGN_THUMBPRINT names the certificate).
     #[arg(long, value_enum, default_value = "none")]
     sign_hook: sign::SignHook,
     /// Package a test build: an etd-host built with ci-test-fixtures and a
@@ -245,6 +246,24 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
         "staged {} with the {triple} {core_version} kernel bundle matching {LOCK}",
         dir.display()
     );
+    if args.sign_hook != sign::SignHook::None {
+        ensure!(
+            is_windows(&triple),
+            "--sign-hook signtool signs Windows packages only"
+        );
+        let pinned = cores::checksum_only(&lock, &triple, &core_version, target.executable())?;
+        sign::payload(args.sign_hook, &dir, &pinned)?;
+        // Signed check_sign files must still be their upstream content,
+        // with a well-formed signature that carries the pinned CA.
+        cores::verify(
+            &lock,
+            &triple,
+            &core_version,
+            target.executable(),
+            &dir.join("cores").join(&core_version),
+        )?;
+        println!("signed the payload; the kernel bundle still matches {LOCK}");
+    }
 
     let payload = Payload {
         triple,
