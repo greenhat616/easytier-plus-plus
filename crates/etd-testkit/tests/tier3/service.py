@@ -134,9 +134,9 @@ class Service:
                 expected[name] = digest(source / name)
             # A signed release ships our signed copy of the upstream kernel;
             # the host accepted it through check_sign and keeps it under the
-            # upstream SHA-256 (topic#159).
+            # upstream SHA-256 (topic#159). Unsigned runs ship it unchanged.
             signed = digest(source / self.core.name)
-            if signed != expected[self.core.name]:
+            if os.environ.get("ETD_SIGNING_ENABLED") == "true" and signed != expected[self.core.name]:
                 expected[self.core.name] = signed
                 print(f"the payload kernel is a signed copy ({signed}) of {os.environ['ETD_G2_SHA']}",
                       flush=True)
