@@ -75,6 +75,17 @@ pub struct Args {
 pub(crate) struct Pin {
     pub release: Release,
     pub target: Vec<Target>,
+    /// The signer of every `check_sign` file (topic#159).
+    pub signer: Option<Signer>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Signer {
+    /// SHA-256 of the signing certificate's DER subject.
+    pub subject_sha256: String,
+    /// SHA-256 of the issuing CA's DER SubjectPublicKeyInfo.
+    pub ca_spki_sha256: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -94,6 +105,10 @@ pub(crate) struct Target {
     pub sha256: String,
     #[serde(default)]
     pub companions: Vec<String>,
+    /// Files we sign (Windows): pinned by checksum and by the Authenticode
+    /// digest of the upstream file.
+    #[serde(default)]
+    pub check_sign: Vec<String>,
 }
 
 impl Target {
@@ -106,11 +121,13 @@ impl Target {
     }
 }
 
-/// SHA-256 of every extracted file, executable first.
+/// SHA-256 of every extracted file, executable first, and the Authenticode
+/// digest of every `check_sign` file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Extracted {
     exe: String,
     files: BTreeMap<String, String>,
+    signed: BTreeMap<String, String>,
 }
 
 fn is_plain(name: &str) -> bool {
@@ -184,6 +201,27 @@ pub(crate) fn parse_pin(text: &str) -> Result<Pin> {
                 target.triple
             );
         }
+        let mut signed = BTreeSet::new();
+        for name in &target.check_sign {
+            ensure!(
+                target.triple.contains("-windows-"),
+                "{PIN}: check_sign is for Windows targets only ({})",
+                target.triple
+            );
+            ensure!(
+                (name == target.executable() || target.companions.contains(name))
+                    && signed.insert(name.as_str()),
+                "{PIN}: check_sign {name} for {} is not a bundle file, or is listed twice",
+                target.triple
+            );
+            ensure!(pin.signer.is_some(), "{PIN}: check_sign needs a [signer]");
+        }
+    }
+    if let Some(signer) = &pin.signer {
+        ensure!(
+            is_hex(&signer.subject_sha256, 64) && is_hex(&signer.ca_spki_sha256, 64),
+            "{PIN}: signer digests must be lowercase SHA-256"
+        );
     }
     Ok(pin)
 }
@@ -207,6 +245,9 @@ fn lock_rows(triple: &str, version: &str, bundle: &Extracted) -> String {
     for (name, hash) in &bundle.files {
         let _ = writeln!(rows, "{triple} {version} file:{name} {hash}");
     }
+    for (name, digest) in &bundle.signed {
+        let _ = writeln!(rows, "{triple} {version} check_sign:{name} {digest}");
+    }
     rows
 }
 
@@ -219,6 +260,23 @@ fn render_lock(pin: &Pin, bundles: &[(&Target, Extracted)]) -> String {
     for (target, bundle) in bundles {
         text.push('\n');
         text.push_str(&lock_rows(&target.triple, &release.version, bundle));
+    }
+    if let Some(signer) = &pin.signer {
+        let triples = bundles
+            .iter()
+            .filter(|(target, _)| !target.check_sign.is_empty())
+            .map(|(target, _)| &target.triple);
+        let mut first = true;
+        for triple in triples {
+            if std::mem::take(&mut first) {
+                text.push('\n');
+            }
+            let _ = writeln!(
+                text,
+                "signer {triple} {} {}",
+                signer.subject_sha256, signer.ca_spki_sha256
+            );
+        }
     }
     text
 }
@@ -351,6 +409,7 @@ fn extract(archive: &Path, target: &Target, dest: &Path) -> Result<Extracted> {
     let mut extracted = Extracted {
         exe: String::new(),
         files: BTreeMap::new(),
+        signed: BTreeMap::new(),
     };
     for (name, bytes) in found {
         let path = dest.join(name);
@@ -362,6 +421,17 @@ fn extract(archive: &Path, target: &Target, dest: &Path) -> Result<Extracted> {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
         }
         let hash = sha256(&bytes);
+        if target.check_sign.iter().any(|signed| signed == name) {
+            let image = crate::authenticode::read(&mut std::io::Cursor::new(&bytes))
+                .with_context(|| format!("{name} in {}", target.archive))?;
+            ensure!(
+                !image.signed,
+                "{name} in {} is already signed: keep its own signature (checksum) instead of check_sign",
+                target.archive
+            );
+            let digest = image.digest.iter().map(|b| format!("{b:02x}")).collect();
+            extracted.signed.insert(name.to_owned(), digest);
+        }
         if name == exe {
             extracted.exe = hash;
         } else {
@@ -381,8 +451,13 @@ fn check_lock(lock: &str, triple: &str, version: &str, bundle: &Extracted) -> Re
         .iter()
         .map(|(name, hash)| (name.as_str(), hash.as_str()))
         .collect();
+    let signed: BTreeMap<&str, &str> = bundle
+        .signed
+        .iter()
+        .map(|(name, digest)| (name.as_str(), digest.as_str()))
+        .collect();
     ensure!(
-        row.exe == Some(bundle.exe.as_str()) && row.files == files,
+        row.exe == Some(bundle.exe.as_str()) && row.files == files && row.signed == signed,
         "{triple} {version}: extracted files differ from {LOCK}:\n{}",
         lock_rows(triple, version, bundle)
     );
@@ -583,6 +658,7 @@ mod tests {
                 .iter()
                 .map(|(name, hash)| (name.to_string(), hash.repeat(64)))
                 .collect(),
+            signed: BTreeMap::new(),
         }
     }
 
@@ -635,6 +711,56 @@ mod tests {
         );
         assert!(check_lock(&text, &windows.triple, version, &extra).is_err());
         assert!(check_lock(&text, "x86_64-unknown-linux-gnu", version, &ok).is_err());
+    }
+
+    #[test]
+    fn check_sign_rows_and_the_signer_are_rendered_and_checked() {
+        let text = fs::read_to_string(repository(PIN)).unwrap().replacen(
+            "companions = [\"Packet.dll\", \"WinDivert64.sys\", \"wintun.dll\"]",
+            "companions = [\"Packet.dll\", \"WinDivert64.sys\", \"wintun.dll\"]
+check_sign = [\"easytier-core.exe\"]",
+            1,
+        );
+        let signer = format!(
+            "
+[signer]
+subject_sha256 = \"{}\"
+ca_spki_sha256 = \"{}\"
+",
+            "1".repeat(64),
+            "2".repeat(64)
+        );
+        assert!(parse_pin(&text).is_err(), "check_sign without a signer");
+        let pin = parse_pin(&(text + &signer)).unwrap();
+        let windows = &pin.target[0];
+        assert_eq!(windows.check_sign, ["easytier-core.exe"]);
+        let mut ok = bundle(
+            "a",
+            &[
+                ("Packet.dll", "b"),
+                ("WinDivert64.sys", "d"),
+                ("wintun.dll", "c"),
+            ],
+        );
+        ok.signed.insert("easytier-core.exe".into(), "e".repeat(64));
+        let lock = render_lock(&pin, &[(windows, ok.clone())]);
+        assert!(lock.contains(&format!(
+            "signer {} {} {}",
+            windows.triple,
+            "1".repeat(64),
+            "2".repeat(64)
+        )));
+        let table = core_lock::parse(&lock).unwrap();
+        assert_eq!(
+            table[&(windows.triple.as_str(), pin.release.version.as_str())].signed["easytier-core.exe"],
+            "e".repeat(64)
+        );
+        check_lock(&lock, &windows.triple, &pin.release.version, &ok).unwrap();
+        let mut other = ok.clone();
+        other
+            .signed
+            .insert("easytier-core.exe".into(), "f".repeat(64));
+        assert!(check_lock(&lock, &windows.triple, &pin.release.version, &other).is_err());
     }
 
     #[test]
@@ -695,6 +821,7 @@ mod tests {
             archive: "a.zip".into(),
             sha256: "0".repeat(64),
             companions: vec!["lib.so".into()],
+            check_sign: Vec::new(),
         };
         let dest = dir.path().join("out");
         let extracted = extract(&archive, &target, &dest).unwrap();
@@ -708,6 +835,7 @@ mod tests {
         assert_eq!(names, ["easytier-core", "lib.so"]);
         let missing = Target {
             companions: vec!["absent.dll".into()],
+            check_sign: Vec::new(),
             ..target
         };
         assert!(extract(&archive, &missing, &dir.path().join("out2")).is_err());

@@ -1,7 +1,7 @@
 //! The kernel bundle a package carries, checked against `cores.lock`.
 
-use crate::core_lock;
 use crate::fetch_cores::{LOCK, sha256};
+use crate::{authenticode, core_lock};
 use anyhow::{Context, Result, anyhow, ensure};
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,7 +9,10 @@ use std::path::Path;
 
 /// Check that `dir` holds exactly the `triple` `version` bundle of `lock`:
 /// the executable and every companion, with their digests, and nothing
-/// else. Returns the file names, the executable first.
+/// else. A `check_sign` file may instead be the same content signed: its
+/// Authenticode digest must equal the pin and its signature block be well
+/// formed (`signtool verify` checks the signature itself in CI). Returns
+/// the file names, the executable first.
 pub(super) fn verify(
     lock: &str,
     triple: &str,
@@ -39,24 +42,35 @@ pub(super) fn verify(
             "{}: {name} is not a regular file",
             dir.display()
         );
-        found.insert(name, sha256(&fs::read(entry.path())?));
+        found.insert(name, fs::read(entry.path())?);
     }
 
+    let matches = |name: &str, bytes: &[u8], pinned: &str| -> Result<()> {
+        let actual = sha256(bytes);
+        if actual == pinned {
+            return Ok(());
+        }
+        let Some(pin) = row.signed.get(name) else {
+            anyhow::bail!("{name}: SHA-256 {actual} differs from {LOCK} ({pinned})");
+        };
+        let image = authenticode::read(&mut std::io::Cursor::new(bytes))
+            .map_err(|error| anyhow!("{name}: {error}"))?;
+        let digest: String = image.digest.iter().map(|b| format!("{b:02x}")).collect();
+        ensure!(
+            image.signed && digest == *pin,
+            "{name}: neither the upstream file ({pinned}) nor its signed copy (Authenticode {pin});              SHA-256 {actual}, Authenticode {digest}"
+        );
+        Ok(())
+    };
     let exe = found
         .remove(executable)
         .with_context(|| format!("{}: no {executable}", dir.display()))?;
-    ensure!(
-        exe == pinned,
-        "{executable}: SHA-256 {exe} differs from {LOCK} ({pinned})"
-    );
+    matches(executable, &exe, pinned)?;
     for (name, digest) in &row.files {
         let actual = found
             .get(*name)
             .with_context(|| format!("{}: no {name}, listed in {LOCK}", dir.display()))?;
-        ensure!(
-            actual == digest,
-            "{name}: SHA-256 {actual} differs from {LOCK} ({digest})"
-        );
+        matches(name, actual, digest)?;
     }
     if let Some(extra) = found
         .keys()
@@ -146,6 +160,41 @@ mod tests {
             format!("{error:#}").contains("easytier-core.exe: SHA-256"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn a_signed_copy_passes_only_for_check_sign_files_with_the_pinned_content() {
+        use crate::authenticode::test_pe;
+        let upstream = test_pe::unsigned(b"upstream kernel");
+        let pin = authenticode::read(&mut std::io::Cursor::new(&upstream))
+            .unwrap()
+            .digest;
+        let pin: String = pin.iter().map(|b| format!("{b:02x}")).collect();
+        let signed = test_pe::signed(upstream.clone(), &test_pe::sequence(90));
+        let signer = format!(
+            "signer {TRIPLE} {} {}
+",
+            "1".repeat(64),
+            "2".repeat(64)
+        );
+        let table = format!(
+            "{}{TRIPLE} 2.7.1 check_sign:easytier-core.exe {pin}
+{signer}",
+            lock(&upstream, b"tun")
+        );
+        let dir = bundle(&[("easytier-core.exe", &signed[..]), ("wintun.dll", b"tun")]);
+        check(&table, &dir).unwrap();
+        // Without the check_sign row, the signed copy is just a changed file.
+        let error = check(&lock(&upstream, b"tun"), &dir).unwrap_err();
+        assert!(format!("{error:#}").contains("SHA-256"), "{error:#}");
+        // Other content, signed the same way.
+        let other = test_pe::signed(
+            test_pe::unsigned(b"another program"),
+            &test_pe::sequence(90),
+        );
+        let dir = bundle(&[("easytier-core.exe", &other[..]), ("wintun.dll", b"tun")]);
+        let error = check(&table, &dir).unwrap_err();
+        assert!(format!("{error:#}").contains("signed copy"), "{error:#}");
     }
 
     #[test]
