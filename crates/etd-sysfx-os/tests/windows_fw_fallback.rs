@@ -789,11 +789,13 @@ fn a_slow_start_takes_from_the_operation_s_time() {
 }
 
 /// Ending the shells does not wait for a start under way, and the shell of
-/// that start never runs (sol, msg#2416).
+/// that start never runs (sol, msg#2416): a stop during the checks before
+/// it is created means it is never created (topic#160).
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn a_stop_during_a_start_does_not_wait_and_nothing_runs() {
     for shell in SHELLS {
+        let before = one(json!({"shell": shell, "op": "pid"}));
         run(json!({"shell": shell, "op": "slow_start", "ms": 6_000})).unwrap();
         let starter = std::thread::spawn(move || {
             let started = Instant::now();
@@ -817,7 +819,15 @@ fn a_stop_during_a_start_does_not_wait_and_nothing_runs() {
                 .is_err_and(|e| e.contains("fw_powershell_failed") && e.contains("the host ended")),
             "{answer:?}"
         );
-        assert!(!alive(pid), "{shell}: the refused shell {pid} runs");
+        assert_eq!(
+            json!(pid),
+            before,
+            "{shell}: the refused start created a shell"
+        );
+        assert!(
+            pid == 0 || !alive(pid),
+            "{shell}: the refused shell {pid} runs"
+        );
         // Nothing is left unconfirmed, and the next operation starts anew.
         run(json!({"shell": shell, "op": "slow_start", "ms": 0})).unwrap();
         run(json!({"shell": shell, "op": "quiesce"})).unwrap();
