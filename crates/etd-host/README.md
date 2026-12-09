@@ -76,9 +76,12 @@ accepts the signature from the pinned subject and issuing CA. The manifest, stor
 folder and kernel identity stay the upstream SHA-256.
 
 The chain is judged at the timestamp's time, so a kernel signed before our
-certificate expired keeps starting offline afterwards. `cargo xtask dist` refuses a
-signed file whose signature does not carry the pinned issuing CA, which an offline PC
-needs to build the chain.
+certificate expired keeps starting offline afterwards. The timestamp authority is not
+pinned, so that time is not authenticated: expiry is simply not a reason to refuse,
+and neither expiry nor revocation is enforced. Safety comes from the content pin (a
+signed file can only be the upstream content); the signer pin is the second line.
+`cargo xtask dist` refuses a signed file whose signature does not carry the pinned
+issuing CA, which an offline PC needs to build the chain.
 
 Rotating the signer: the pin is the issuing CA's key and our certificate's subject,
 so a new certificate from another Certum intermediate (or with another subject) is
