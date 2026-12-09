@@ -721,6 +721,9 @@ def upgrade_running():
 if __name__ == "__main__":
     require_runner()
     {"recovery": recovery, "clean_install": lambda: recovery(with_fixtures=False),
+     # The release smoke: the release package's own host runs a network
+     # with the kernel it ships (our signed copy when signed, topic#159).
+     "release_network": lambda: recovery(with_fixtures=False, configuration=spec()),
      "magic_dns": magic_dns, "inventory": inventory_case,
      "driver_conflict": driver_conflict, "driver_uninstall": lambda: driver_conflict(through_uninstall=True),
      "program_rule_conflict": program_rule_conflict, "stop_running": stop_running,

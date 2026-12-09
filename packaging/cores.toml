@@ -21,6 +21,9 @@ triple = "x86_64-pc-windows-msvc"
 archive = "easytier-windows-x86_64-v2.7.1.zip"
 sha256 = "6279ce18906f345345780b2f0c507125fcae861a54c45cc62efe58d5312de46b"
 companions = ["Packet.dll", "WinDivert64.sys", "wintun.dll"]
+# Upstream ships the kernel unsigned; the release signs it (topic#159).
+# The lock pins its upstream Authenticode digest beside its SHA-256.
+check_sign = ["easytier-core.exe"]
 
 [[target]]
 triple = "aarch64-pc-windows-msvc"
@@ -49,3 +52,15 @@ sha256 = "26693f4aa684b4420c04dccfe282120df670dcb1100ead4ad82fe09c1a93ce15"
 triple = "aarch64-apple-darwin"
 archive = "easytier-macos-aarch64-v2.7.1.zip"
 sha256 = "3a1f660237de475cba4a9644b95e04469c4f78c617c9a68e9cd7f41d9706f94d"
+
+# The certificate every check_sign file must be signed with (topic#159,
+# signing spike msg#6188): Certum "Open Source Developer" code signing,
+# thumbprint 3716309807d965acfd8de92e7b817d4ae076913f, valid until
+# 2027-12-09, issued by Certum Code Signing 2021 CA. A new certificate from
+# the same CA with the same subject needs no change; anything else does
+# (crates/etd-host/README.md, rotating the signer).
+[signer]
+# SHA-256 of the certificate's DER subject.
+subject_sha256 = "15fb70935bdd52f37156cd1542689289faa62217ec3a80e4a966246d58ffef89"
+# SHA-256 of the issuing CA's DER SubjectPublicKeyInfo.
+ca_spki_sha256 = "e64d532cf987ee0260fda04a8251103cb650f7cf8fc92a7d3865f5d6e8992e50"

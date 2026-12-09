@@ -1,12 +1,21 @@
 name: Release packages
 
-# PK5 (doc#16 v2): build the unsigned release packages, check them, smoke
-# test them on fresh runners, and on a v* tag attach them with SHA256SUMS.txt
-# to a draft GitHub release, which a maintainer publishes.
+# PK5 (doc#16 v2): build the release packages, check them, smoke test them
+# on fresh runners, and on a v* tag attach them with SHA256SUMS.txt to a
+# draft GitHub release, which a maintainer publishes. On a v* tag, or a
+# dispatch with `sign`, the Windows payload and MSI are signed with the
+# Certum certificate (topic#159) after the human approves the
+# release-signing environment; other builds and the Linux packages stay
+# unsigned.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign the Windows packages (waits for release-signing approval)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,9 +27,9 @@ concurrency:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_BUILD_JOBS: '4'
-  # Signing is a placeholder this release (issue #2): dist runs
-  # `--sign-hook none`, and the step below refuses to pretend otherwise.
-  ETD_SIGNING_ENABLED: 'false'
+  # A v* tag signs; a dispatch only when asked (package-windows).
+  ETD_SIGNING_ENABLED: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.sign == true }}
+  SIMPLYSIGN_VERSION: '9.4.4.92'
   NFPM_VERSION: '2.49.0'
   NFPM_SHA256: '2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7'
   # The independent check for the CI test-fixtures marker in the packages.
@@ -70,6 +79,14 @@ jobs:
     needs: version
     runs-on: windows-2025
     timeout-minutes: 90
+    # A signing run waits here for the human's approval of release-signing,
+    # whose secrets sign in to SimplySign and whose deployment policy names
+    # the refs that may sign. Other runs use no environment.
+    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.sign == true) && 'release-signing' || '' }}
+    # Each one-time code works once: never two signing sessions at a time.
+    concurrency:
+      group: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.sign == true) && 'certum-signing' || format('package-windows-{0}', github.run_id) }}
+      cancel-in-progress: false
     outputs:
       core-sha: ${{ steps.build.outputs.core-sha }}
     env:
@@ -145,18 +162,116 @@ jobs:
             } finally { $zip.Dispose() }
           }
           Write-Output "WiX 7.0.1, WixToolset.Util.wixext and WixToolset.UI.wixext 7.0.1 installed from SHA-256-checked packages"
+          "$(Join-Path $env:USERPROFILE '.dotnet/tools')" >> $env:GITHUB_PATH
+      # Signing (tag runs only): SimplySign login automation (Apache-2.0),
+      # pinned to the reviewed commit; only its scripts are used.
+      - if: env.ETD_SIGNING_ENABLED == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jay0lee/certum-cloud-code-sign
+          ref: a3324503499c49090869856eeeecfe95fb613d87
+          path: .certum
+          persist-credentials: false
+      - name: Install SimplySign Desktop (publisher checked)
+        if: env.ETD_SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP "SimplySignDesktop-$env:SIMPLYSIGN_VERSION.msi"
+          Invoke-WebRequest -Uri "https://files.certum.eu/software/SimplySignDesktop/Windows/$env:SIMPLYSIGN_VERSION/SimplySignDesktop-$env:SIMPLYSIGN_VERSION-64-bit-en.msi" -OutFile $msi
+          $sig = Get-AuthenticodeSignature -LiteralPath $msi
+          Write-Output "MSI SHA-256 $((Get-FileHash -LiteralPath $msi).Hash.ToLower()); signature $($sig.Status) by $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Asseco|Certum') { throw 'the SimplySign Desktop MSI is not validly signed by Asseco/Certum' }
+          $process = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+          if ($process.ExitCode -notin 0, 3010) { throw "msiexec exited $($process.ExitCode)" }
+      # The only step that sees the login secrets. The otpauth URI carries
+      # the seed and its parameters; nothing derived from it is printed.
+      - name: Sign in to SimplySign
+        if: env.ETD_SIGNING_ENABLED == 'true'
+        shell: pwsh
+        env:
+          CERTUM_USERNAME: ${{ secrets.CERTUM_USER }}
+          CERTUM_OTPAUTH_URI: ${{ secrets.CERTUM_OTPAUTH_URI }}
+          INPUT_CERT_SHA1: ${{ secrets.CERTUM_CERT_SHA1 }}
+          INPUT_TIMEOUT: '90'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:CERTUM_USERNAME -or -not $env:CERTUM_OTPAUTH_URI -or -not $env:INPUT_CERT_SHA1) { throw 'CERTUM_USER, CERTUM_OTPAUTH_URI and CERTUM_CERT_SHA1 must be set in the release-signing environment' }
+          $uri = [Uri]$env:CERTUM_OTPAUTH_URI
+          if ($uri.Scheme -ne 'otpauth' -or $uri.Host -ne 'totp') { throw 'CERTUM_OTPAUTH_URI is not an otpauth://totp URI' }
+          $query = @{}
+          foreach ($pair in $uri.Query.TrimStart('?').Split('&')) {
+            $kv = $pair.Split('=', 2)
+            if ($kv.Count -eq 2) { $query[$kv[0].ToLowerInvariant()] = [Uri]::UnescapeDataString($kv[1]) }
+          }
+          if (-not $query['secret']) { throw 'CERTUM_OTPAUTH_URI has no secret parameter' }
+          Write-Output "::add-mask::$($query['secret'])"
+          # RFC 6238 / Key Uri Format defaults when a parameter is absent.
+          $env:CERTUM_TOTP_SECRET = $query['secret']
+          $env:CERTUM_TOTP_ALGORITHM = if ($query['algorithm']) { $query['algorithm'] } else { 'SHA1' }
+          $env:CERTUM_TOTP_DIGITS = if ($query['digits']) { $query['digits'] } else { '6' }
+          $env:CERTUM_TOTP_PERIOD = if ($query['period']) { $query['period'] } else { '30' }
+          node .certum/scripts/auth.mjs
+          if ($LASTEXITCODE -ne 0) { throw "SimplySign sign-in failed ($LASTEXITCODE)" }
+          # Waits for exactly the pinned certificate in the user's store.
+          & ./.certum/scripts/verify.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the pinned code-signing certificate did not appear ($LASTEXITCODE)" }
+      # dist signs the payload's unsigned files, checks the kernel bundle
+      # again (check_sign), builds the MSI and signs it.
+      - name: Package the MSI (signed when signing)
+        shell: pwsh
+        env:
+          ETD_SIGN_THUMBPRINT: ${{ secrets.CERTUM_CERT_SHA1 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $hook = if ($env:ETD_SIGNING_ENABLED -eq 'true') { 'signtool' } else { 'none' }
           $out = Join-Path $env:RUNNER_TEMP 'release'
-          cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:VERSION --out $out --sign-hook none
-          # Re-stamp the test-only upgrade build so its binaries also match
-          # the package and the upgrade replaces the host image.
+          cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:VERSION --out $out --sign-hook $hook
+      # Right after the signing dist: nothing else runs while the session
+      # can sign.
+      - name: Sign out of SimplySign
+        if: always() && env.ETD_SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: ./.certum/scripts/teardown.ps1
+      # Re-stamp the test-only upgrade build so its binaries also match the
+      # package and the upgrade replaces the host image. It is never
+      # published and stays unsigned.
+      - name: Package the upgrade MSI (test only, unsigned)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $env:ETD_BUILD_VERSION = $env:NEXT
           cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
           cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
-      - name: Sign (not implemented, issue #2)
+      # Every PE file in the MSI and the MSI itself verify, timestamped;
+      # the files we signed carry exactly the pinned certificate, the others
+      # keep their vendors' signatures.
+      - name: Check the signatures
         if: env.ETD_SIGNING_ENABLED == 'true'
+        shell: pwsh
+        env:
+          THUMBPRINT: ${{ secrets.CERTUM_CERT_SHA1 }}
         run: |
-          echo "release signing is not implemented yet (issue #2)"
-          exit 1
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP "release/x86_64-pc-windows-msvc/easytierpp-$env:VERSION-x86_64.msi"
+          $extract = Join-Path $env:RUNNER_TEMP 'msi-signed'
+          $process = Start-Process msiexec.exe -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$extract`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "msiexec /a exited $($process.ExitCode)" }
+          $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName | Select-Object -Last 1).FullName
+          $ours = 'edpp-ui.exe', 'edpp-host.exe', 'edpp-ctl.exe', 'easytier-core.exe'
+          $files = @(Get-Item -LiteralPath $msi) + @(Get-ChildItem -LiteralPath $extract -Recurse -File -Include *.exe, *.dll, *.sys)
+          foreach ($file in $files) {
+            & $signtool verify /pa /all /tw /v $file.FullName | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify $($file.Name) exited $LASTEXITCODE" }
+            $thumbprint = (Get-AuthenticodeSignature -LiteralPath $file.FullName).SignerCertificate.Thumbprint
+            $mine = $thumbprint -eq $env:THUMBPRINT
+            if (($file.Extension -eq '.msi' -or $file.Name -in $ours) -ne $mine) {
+              throw "$($file.Name): signed by $thumbprint, which is $(if ($mine) { '' } else { 'not ' })our certificate"
+            }
+            Write-Output "$($file.Name): $(if ($mine) { 'signed by us' } else { 'vendor signature kept' })"
+          }
       - name: Check the MSI carries no CI test fixtures and no dynamic C runtime
         shell: pwsh
         run: |
@@ -230,11 +345,6 @@ jobs:
           ETD_BUILD_VERSION="$NEXT" cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
           cargo xtask dist --target x86_64-unknown-linux-gnu --package-version "$NEXT" \
             --out "$RUNNER_TEMP/next" --sign-hook none
-      - name: Sign (not implemented, issue #2)
-        if: env.ETD_SIGNING_ENABLED == 'true'
-        run: |
-          echo "release signing is not implemented yet (issue #2)"
-          exit 1
       - name: Check the packages' C library floor and test fixtures
         run: |
           set -euo pipefail
@@ -356,6 +466,9 @@ jobs:
           $env:ETD_G2_BIN = (Get-ChildItem -LiteralPath $extract -Recurse -Filter edpp-host.exe | Select-Object -First 1).DirectoryName
           Write-Output "release payload: $env:ETD_G2_BIN"
           & $python -B -u crates/etd-testkit/tests/tier3/release.py msi_release
+          # The release payload's own host runs a network with the kernel it
+          # ships: when signed, our signed copy, accepted through check_sign.
+          & $python -B -u crates/etd-testkit/tests/tier3/product.py release_network
       - name: Keep the MSI logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -535,8 +648,9 @@ jobs:
           cat > notes.md <<EOF
           Easytier++ ${VERSION}: Windows MSI and Linux deb, rpm and Arch packages.
 
-          These packages are **unsigned** (issue #2): Windows SmartScreen warns about an
-          unknown publisher. Check downloads against SHA256SUMS.txt.
+          The Windows MSI and the programs in it are signed with our Certum code-signing
+          certificate ("Open Source Developer"). The Linux packages are not signed.
+          Check downloads against SHA256SUMS.txt.
           EOF
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Easytier++ ${VERSION}" \
             --notes-file notes.md release/*
