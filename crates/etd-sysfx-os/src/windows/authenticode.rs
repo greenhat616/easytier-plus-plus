@@ -14,7 +14,11 @@
 //! The chain is judged at the timestamp's time, by [`judge`] itself: a
 //! certificate that has expired since is accepted when the timestamp lies
 //! inside its validity, even when an offline PC cannot anchor the
-//! timestamp authority and Windows falls back to the current time.
+//! timestamp authority and Windows falls back to the current time. The
+//! timestamp authority is neither pinned nor anchored, so the time is not
+//! authenticated: expiry is simply not a reason to refuse, and neither
+//! expiry nor revocation is enforced. Safety comes from the content pin;
+//! the signer pin is the second line.
 
 use crate::OsError;
 use ::windows::{
@@ -204,13 +208,15 @@ fn chain_status(status: i32) -> bool {
 
 /// A chain judged at time `at`: every error is an anchor error, or a
 /// certificate's NOT_TIME_VALID while `at` lies inside its window. The leaf
-/// must be valid at `at` whatever Windows reported, and a chain needs the
-/// leaf and its issuer (the intermediate must travel in the signature).
-fn chain_valid_at(chain: &Chain, at: u64) -> Result<(), String> {
+/// must be valid at `at` whatever Windows reported. `with_issuer`: the
+/// chain must hold the leaf's issuer too, because the issuer is what is
+/// pinned (the intermediate travels in the signature). The timestamp's
+/// chain has no pin and no anchor, so it need not reach its issuer.
+fn chain_valid_at(chain: &Chain, at: u64, with_issuer: bool) -> Result<(), String> {
     let [leaf, ..] = chain.elements.as_slice() else {
         return Err("empty certificate chain".into());
     };
-    if chain.elements.len() < 2 {
+    if with_issuer && chain.elements.len() < 2 {
         return Err("the signer has no issuing CA in its chain".into());
     }
     if !(leaf.not_before..=leaf.not_after).contains(&at) {
@@ -267,8 +273,9 @@ fn judge(facts: &Facts, pin: &SignerPin) -> Result<(), String> {
     {
         return Err(format!("timestamp error {:#x}", timestamp.error));
     }
-    chain_valid_at(&timestamp.chain, timestamp.at).map_err(|why| format!("timestamp: {why}"))?;
-    chain_valid_at(&facts.chain, timestamp.at)
+    chain_valid_at(&timestamp.chain, timestamp.at, false)
+        .map_err(|why| format!("timestamp: {why}"))?;
+    chain_valid_at(&facts.chain, timestamp.at, true)
 }
 
 fn filetime(time: FILETIME) -> u64 {
@@ -531,6 +538,16 @@ mod tests {
     #[test]
     fn an_expired_leaf_passes_when_the_timestamp_is_inside_its_validity() {
         judge(&expired(), &PIN).unwrap();
+    }
+
+    #[test]
+    fn a_timestamp_without_its_issuing_ca_passes() {
+        // The TSA did not embed its CA and this PC has none cached.
+        let mut facts = expired();
+        let timestamp = facts.timestamp.as_mut().unwrap();
+        timestamp.chain.elements.truncate(1);
+        timestamp.chain.errors = CERT_TRUST_IS_PARTIAL_CHAIN;
+        judge(&facts, &PIN).unwrap();
     }
 
     #[test]
