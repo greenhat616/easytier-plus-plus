@@ -228,16 +228,23 @@ jobs:
           $hook = if ($env:ETD_SIGNING_ENABLED -eq 'true') { 'signtool' } else { 'none' }
           $out = Join-Path $env:RUNNER_TEMP 'release'
           cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:VERSION --out $out --sign-hook $hook
-          # Re-stamp the test-only upgrade build so its binaries also match
-          # the package and the upgrade replaces the host image. It is never
-          # published and stays unsigned.
-          $env:ETD_BUILD_VERSION = $env:NEXT
-          cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
-          cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
+      # Right after the signing dist: nothing else runs while the session
+      # can sign.
       - name: Sign out of SimplySign
         if: always() && env.ETD_SIGNING_ENABLED == 'true'
         shell: pwsh
         run: ./.certum/scripts/teardown.ps1
+      # Re-stamp the test-only upgrade build so its binaries also match the
+      # package and the upgrade replaces the host image. It is never
+      # published and stays unsigned.
+      - name: Package the upgrade MSI (test only, unsigned)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:ETD_BUILD_VERSION = $env:NEXT
+          cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
+          cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
       # Every PE file in the MSI and the MSI itself verify, timestamped;
       # the files we signed carry exactly the pinned certificate, the others
       # keep their vendors' signatures.
