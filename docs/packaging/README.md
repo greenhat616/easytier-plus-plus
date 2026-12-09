@@ -48,8 +48,7 @@ verifies against its embedded `cores.lock`; the service never runs them from the
 ## Windows MSI
 
 `packaging/windows/Product.wxs.tmpl` is rendered by `cargo xtask dist` and built with
-**WiX 7.0.1**: a per-machine MSI, unsigned this release (msg#1395, issue #2: users see an
-unknown-publisher warning), with a fixed UpgradeCode for major upgrades and a Start menu
+**WiX 7.0.1**: a per-machine MSI, signed on a release (see [Release workflow](#release-workflow)), with a fixed UpgradeCode for major upgrades and a Start menu
 shortcut to `etd-ui.exe`. Users see the product as **Easytier++** (product name in Add or
 Remove Programs, Start menu folder and shortcut, service display name); the internal
 names stay: payload folder `EasyTier Desktop`, service `easytier-desk-host`, pipe,
@@ -239,7 +238,7 @@ App Paths, product registration). What happens to the service:
 `packaging/linux/nfpm.yaml.tmpl` is rendered by `cargo xtask dist` and built with
 **nfpm 2.49.0** into three packages from one definition: `easytier-desktop_<v>-1_amd64.deb`,
 `easytier-desktop-<v>-1.x86_64.rpm` and `easytier-desktop-<v>-1-x86_64.pkg.tar.zst` (Arch).
-They are unsigned this release (the sign hook is a no-op).
+They are not signed (the sign hook is `none` for Linux).
 
 | Path | What |
 | --- | --- |
@@ -425,15 +424,15 @@ cache:
 
 | Job | Runner | What |
 | --- | --- | --- |
-| `package-windows` | windows-latest | release binaries, WiX 7.0.1, `cargo xtask dist` → the MSI; in its administrative image (`msiexec /a`) no file may carry the CI test-fixtures marker and no `.exe` or `.dll` may import the VC++ runtime or the UCRT (`.github/scripts/check-pe-imports.py`) |
+| `package-windows` | windows-latest | release binaries, WiX 7.0.1, `cargo xtask dist` → the MSI, signed on a tag or a `sign` dispatch (`--sign-hook signtool`, then every PE file and the MSI verified with the pinned certificate or the vendor's); in its administrative image (`msiexec /a`) no file may carry the CI test-fixtures marker and no `.exe` or `.dll` may import the VC++ runtime or the UCRT (`.github/scripts/check-pe-imports.py`) |
 | `package-linux` | **ubuntu-22.04** | release binaries, nfpm 2.49.0 (SHA-256 checked) → deb, rpm and Arch; the C library floor must be 2.35 or older, and the extracted deb, rpm and Arch contents must carry no CI test-fixtures marker |
 | `smoke-windows-clean` | windows-2022, Server Core ltsc2022 container (by digest) | `.github/scripts/clean-windows-check.ps1`: in an image without the VC++ runtime (checked), `etd-host`, `etd-ctl` and `easytier-core` run `--version` and `etd-ui` gets past the loader |
-| `smoke-windows` | windows-latest | `tests/tier3/release.py msi_release`: install, upgrade, uninstall, machine compared with before |
+| `smoke-windows` | windows-latest | `tests/tier3/release.py msi_release`: install, upgrade, uninstall, machine compared with before; then `product.py release_network`: the package's own host runs a network with the kernel it ships |
 | `smoke-linux` | ubuntu-22.04 | `release.py deb_release`: the same with apt, on the oldest supported Ubuntu |
 | `smoke-rpm` | Fedora 43 container | `.github/scripts/rpm-smoke.sh`: scriptlets parse, root-owned files and modes, upgrade, and erasing leaves the file system as before the install (empty folders included); no systemd, so the hooks only print their notice |
 | `smoke-arch` | Arch Linux container (`base-20261122.0.629543`, by digest) | `.github/scripts/arch-smoke.sh`: the same for the Arch package with pacman (`.INSTALL` parses, files, upgrade, removal leaves nothing) |
 | `checksums` | ubuntu-latest | read-only: the two package artifacts by name, which must hold exactly the four release packages, and `SHA256SUMS.txt` over them |
-| `release` | ubuntu-latest | only on a `v*` tag, and the only job with `contents: write`: a **draft** GitHub release with the packages, the sums and an unsigned-package notice, which a maintainer reviews and publishes |
+| `release` | ubuntu-latest | only on a `v*` tag, and the only job with `contents: write`: a **draft** GitHub release with the packages, the sums and notes saying the MSI is signed and the Linux packages are not (a beta or release candidate is drafted as a prerelease, never latest), which a maintainer reviews and publishes |
 
 Every action is pinned by commit SHA and the Fedora image by digest; nfpm, the WiX
 7.0.1, WixToolset.Util.wixext 7.0.1 and WixToolset.UI.wixext 7.0.1 packages (installed through a NuGet
@@ -451,9 +450,14 @@ builds of its line and refused as a downgrade where one is installed. The
 maximum.
 
 The smoke upgrades go to a test-only package of the next patch version (the same
-binaries with bytes appended to `etd-host`), which is never published. The packages
-are unsigned (issue #2): `dist` runs `--sign-hook none`, and a placeholder step fails
-if `ETD_SIGNING_ENABLED` is set.
+binaries with bytes appended to `etd-host`), which is never published and never signed.
+
+A `v*` tag, or a dispatch with `sign`, signs the Windows package (topic#159): the job
+runs in the `release-signing` environment, which needs a maintainer's approval and
+allows only `v*` tags, and in the `certum-signing` concurrency group. It signs in to
+Certum SimplySign, runs `dist --sign-hook signtool` (the payload's unsigned programs,
+including our signed copy of the kernel, which must still pass `check_sign`, then the
+MSI), and signs out before anything else runs. The Linux packages are not signed.
 
 ## Application icons
 
