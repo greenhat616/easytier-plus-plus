@@ -126,12 +126,16 @@ class Service:
         for pid, _ in workers:
             del snapshot.rows["process", str(pid)]
 
-    def verify_bundle(self):
+    def verify_bundle(self, *, packaged=False):
         expected = {self.core.name: os.environ["ETD_G2_SHA"]}
         if os.name == "nt":
             source = self.installer.parent / "cores" / "2.7.1"
-            for name in ("Packet.dll", "wintun.dll", "WinDivert64.sys"):
+            for name in ("Packet.dll", "wintun.dll"):
                 expected[name] = digest(source / name)
+            # Only the raw upstream fixture includes the packet filter.
+            # Exact equality below also rejects a driver in an MSI install.
+            if not packaged:
+                expected["WinDivert64.sys"] = digest(source / "WinDivert64.sys")
             # A signed release ships our signed copy of the upstream kernel;
             # the host accepted it through check_sign and keeps it under the
             # upstream SHA-256 (topic#159). Unsigned runs ship it unchanged.
@@ -245,7 +249,7 @@ class Service:
         else:
             install()
         try:
-            self.verify_bundle()
+            self.verify_bundle(packaged=install is not None)
             version = self.call(self.core, "--version").strip()
             assert re.fullmatch(r"easytier-core 2\.7\.1-0d9c52b1(?:-\S+)?", version), version
             status = eventually("installed service self-check", lambda: self.ctl("status"),
