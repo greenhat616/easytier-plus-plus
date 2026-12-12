@@ -511,6 +511,8 @@ mod tests {
             .split("!(loc.")
             .skip(1)
             .map(|rest| rest.split_once(')').unwrap().0)
+            // The WiX UI extension references this string in its failure dialog.
+            .chain(["FatalErrorDescription1"])
             .collect();
         // "background service", never the internal names; the one command
         // an administrator types is quoted literally.

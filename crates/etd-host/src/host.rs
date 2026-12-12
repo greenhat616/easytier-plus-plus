@@ -412,7 +412,7 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         layout.cores.clone(),
         mode,
         driver.clone(),
-        storage::trusted_cores(),
+        storage::trusted_cores(&layout.cores)?,
     )?;
     // Privileged hosts may load drivers from a kernel directory.
     let privileged = match mode {
@@ -1012,22 +1012,20 @@ pub async fn install(users: &[String], owner: Option<String>, replace_legacy: bo
         "administrator privileges required"
     );
     let command = lock_install_command(&layout).await?;
+    #[cfg(windows)]
     if let Some(journal) = LifecycleJournal::open(&layout)? {
         // An installation whose service registration is gone (deleted by
         // hand, or by an uninstall that failed later and was rolled back by
         // its installer, topic#131). The MSI installing over it runs
         // install, as for a machine without the service.
-        if cfg!(windows)
-            && journal.phase() != Phase::Installing
-            && !NativeServiceManager.is_registered()?
+        if journal.phase() != Phase::Installing
+            && !NativeServiceManager.registered_for_install(&layout)?
         {
             if journal.phase() == Phase::Installed && !install_files_gone(&layout)? {
                 // Keep its networks and records: upgrade from this payload
                 // registers the service again and starts it.
                 println!("the installed service is not registered; repairing it");
-                drop(journal);
-                drop(command);
-                return upgrade::upgrade(None).await;
+                return upgrade::upgrade_locked(layout, command, journal).await;
             }
             // Removal had begun (the records are already reclaimed), or the
             // installed files are gone too: finish removing it, reclaiming

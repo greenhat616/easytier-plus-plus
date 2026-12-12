@@ -228,6 +228,19 @@ fn stage(bins: &Path, bundle: &Path, core_version: &str, windows: bool, dir: &Pa
     Ok(())
 }
 
+fn omit_windivert(triple: &str, staged: &Path, files: &mut Vec<String>) -> Result<()> {
+    if triple != "x86_64-pc-windows-msvc" {
+        return Ok(());
+    }
+    let index = files
+        .iter()
+        .position(|name| name == "WinDivert64.sys")
+        .context("no WinDivert64.sys in the verified bundle")?;
+    fs::remove_file(staged.join("WinDivert64.sys"))?;
+    files.remove(index);
+    Ok(())
+}
+
 pub fn run(root: &Path, args: Args) -> Result<()> {
     let pin = fetch_cores::parse_pin(&fs::read_to_string(root.join(PIN)).context(PIN)?)?;
     let triple = if args.target == "host" {
@@ -277,7 +290,7 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
 
     stage(&bins, &bundle, &core_version, is_windows(&triple), &dir)?;
     let lock = fs::read_to_string(root.join(LOCK)).context(LOCK)?;
-    let core_files = cores::verify(
+    let mut core_files = cores::verify(
         &lock,
         &triple,
         &core_version,
@@ -314,6 +327,12 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
         println!("signed the payload; the kernel bundle still matches {LOCK}");
     }
 
+    // Keep the pinned digest for upgrades, but ship no packet filter driver.
+    omit_windivert(
+        &triple,
+        &dir.join("cores").join(&core_version),
+        &mut core_files,
+    )?;
     let payload = Payload {
         triple,
         version,
@@ -403,6 +422,25 @@ mod tests {
         ] {
             assert!(check_version(bad).is_err(), "{bad} accepted");
         }
+    }
+
+    #[test]
+    fn msi_omits_only_the_staged_x64_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = vec![
+            "easytier-core.exe".into(),
+            "WinDivert64.sys".into(),
+            "wintun.dll".into(),
+        ];
+        for name in &files {
+            fs::write(dir.path().join(name), b"fixture").unwrap();
+        }
+        omit_windivert("aarch64-pc-windows-msvc", dir.path(), &mut files).unwrap();
+        assert!(dir.path().join("WinDivert64.sys").exists());
+        omit_windivert("x86_64-pc-windows-msvc", dir.path(), &mut files).unwrap();
+        assert_eq!(files, ["easytier-core.exe", "wintun.dll"]);
+        assert!(!dir.path().join("WinDivert64.sys").exists());
+        assert!(files.iter().all(|name| dir.path().join(name).exists()));
     }
 
     #[test]

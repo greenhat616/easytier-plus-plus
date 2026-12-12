@@ -198,11 +198,13 @@ def probe_loaded_driver_paths(service):
     """A WinDivert driver loaded from a path as long as the protected store's
     is reported completely to a process without SeDebugPrivilege."""
     root = Path(os.environ["ProgramFiles"]) / "EasytierPP-driver-probe"
-    store = service.cores / os.environ["ETD_G2_SHA"]
+    # Use the verified upstream fixture beside the test binary. The MSI
+    # deliberately leaves the driver out of the installed kernel store.
+    source = service.installer.parent / "cores" / "2.7.1"
     directory = root / "cores" / os.environ["ETD_G2_SHA"]
     directory.mkdir(parents=True)
     driver = directory / "WinDivert64.sys"
-    shutil.copy2(store / "WinDivert64.sys", driver)
+    shutil.copy2(source / "WinDivert64.sys", driver)
     name = "etd-driver-probe"
     command("sc.exe", "create", name, "type=", "kernel", "start=", "demand", "binPath=", driver)
     try:

@@ -8,4 +8,5 @@
   <String Id="ServiceAlreadyInstalled" Value="The Easytier++ background service is already installed on this computer. Uninstall it first (command: edpp-host uninstall), or install a package that upgrades the installed product. If you just uninstalled it, restart Windows first." />
   <String Id="AllowUserInvalid" Value="ETD_ALLOW_USER must be one account SID (S-1-5-21-...) without quotes or spaces." />
   <String Id="LaunchApp" Value="Launch Easytier++" />
+  <String Id="FatalErrorDescription1" Value="If you recently removed Easytier++ or its background service, restart Windows and try again. If setup still fails, check the installation log." />
 </WixLocalization>

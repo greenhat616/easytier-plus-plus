@@ -91,7 +91,44 @@ pub(super) fn replace(
         ));
     }
     check(&paths.executable)?;
-    remove_checked(&paths.staging, &check)?;
+    stage(paths, copy, seal, &check)?;
+    // Renaming a running or just-stopped image is allowed on every
+    // platform; the name is free for the new image afterwards.
+    rename(&paths.executable, &paths.backup)?;
+    if let Err(error) = rename(&paths.staging, &paths.executable) {
+        let _ = rename(&paths.backup, &paths.executable);
+        return Err(error);
+    }
+    sync_dir(&paths.executable)
+}
+
+/// Publish a verified copy without replacing an existing image. MoveFileW
+/// fails if the destination appeared while the copy was in progress.
+#[cfg(windows)]
+pub(super) fn publish_missing(
+    paths: &ImagePaths,
+    copy: impl FnOnce(&mut File) -> io::Result<[u8; 32]>,
+    check: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    use ::windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
+
+    if exists(&paths.executable)? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    stage(paths, copy, &check, &check)?;
+    let from = HSTRING::from(paths.staging.as_path());
+    let to = HSTRING::from(paths.executable.as_path());
+    // SAFETY: both paths are live, NUL-terminated strings.
+    unsafe { MoveFileW(&from, &to) }.map_err(io::Error::other)
+}
+
+fn stage(
+    paths: &ImagePaths,
+    copy: impl FnOnce(&mut File) -> io::Result<[u8; 32]>,
+    seal: impl Fn(&Path) -> io::Result<()>,
+    check: &impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    remove_checked(&paths.staging, check)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -118,14 +155,7 @@ pub(super) fn replace(
         let _ = fs::remove_file(&paths.staging);
         return Err(error);
     }
-    // Renaming a running or just-stopped image is allowed on every
-    // platform; the name is free for the new image afterwards.
-    rename(&paths.executable, &paths.backup)?;
-    if let Err(error) = rename(&paths.staging, &paths.executable) {
-        let _ = rename(&paths.backup, &paths.executable);
-        return Err(error);
-    }
-    sync_dir(&paths.executable)
+    Ok(())
 }
 
 /// Put the backup back as the executable. `Ok(false)`: there is no backup
@@ -184,6 +214,23 @@ mod tests {
     fn from(source: &Path) -> impl FnOnce(&mut File) -> io::Result<[u8; 32]> {
         let source = source.to_owned();
         move |out| super::super::running::copy_hashing(File::open(source)?, out)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn repair_publishes_only_a_verified_missing_image() {
+        let (_root, paths, source) = fixture();
+        assert!(publish_missing(&paths, from(&source), ok).is_err());
+        assert_eq!(fs::read(&paths.executable).unwrap(), b"old image");
+        fs::remove_file(&paths.executable).unwrap();
+        fs::write(&paths.staging, b"interrupted copy").unwrap();
+        assert!(publish_missing(&paths, |_| Ok([0; 32]), ok).is_err());
+        assert!(!paths.executable.exists());
+        assert!(!paths.staging.exists());
+        publish_missing(&paths, from(&source), ok).unwrap();
+        assert_eq!(fs::read(&paths.executable).unwrap(), b"new image");
+        assert!(!paths.staging.exists());
+        assert!(!paths.backup.exists());
     }
 
     #[test]

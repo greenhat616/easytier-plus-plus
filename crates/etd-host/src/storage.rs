@@ -17,13 +17,31 @@ use etd_host_core::core_store::manifest::{
 
 include!(concat!(env!("OUT_DIR"), "/trusted_cores.rs"));
 
-pub fn trusted_cores() -> HashMap<String, TrustedBundle> {
+pub fn trusted_cores(root: &Path) -> Result<HashMap<String, TrustedBundle>> {
     TRUSTED_CORES
         .iter()
         .map(|&(version, hash, files, signed)| {
-            (version.to_string(), trusted_bundle(hash, files, signed))
+            let bundle = trusted_bundle(hash, files, signed);
+            Ok((version.to_string(), bundle_at(&root.join(hash), bundle)?))
         })
         .collect()
+}
+
+/// Windows x64 packages can omit WinDivert. The core hash names the same
+/// directory in either case. Select the exact file set before verification,
+/// keeping the embedded digest whenever the driver exists.
+fn bundle_at(dir: &Path, mut bundle: TrustedBundle) -> Result<TrustedBundle> {
+    const DRIVER: &str = "WinDivert64.sys";
+    if cfg!(all(windows, target_arch = "x86_64")) && bundle.companions.contains_key(DRIVER) {
+        match fs::symlink_metadata(dir.join(DRIVER)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                bundle.companions.remove(DRIVER);
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => (),
+        }
+    }
+    Ok(bundle)
 }
 
 fn trusted_bundle(hash: &str, files: &[(&str, &str)], signed: &[(&str, &str)]) -> TrustedBundle {
@@ -184,7 +202,7 @@ async fn install_bundles(
     let result = async {
         for &(version, expected, files, signed) in table {
             let source = bundle_root.join("cores").join(version);
-            let bundle = trusted_bundle(expected, files, signed);
+            let bundle = bundle_at(&source, trusted_bundle(expected, files, signed))?;
             let (staged, created) = stage_bundle_core(&source, target, &bundle)
                 .with_context(|| format!("bundled core {version}"))?;
             if created {
@@ -332,12 +350,9 @@ fn current_with(target: &Path, table: &[TrustedCoreRow]) -> Result<bool> {
         return Ok(false);
     }
     for &(_, expected, files, signed) in table {
-        if verify_directory(
-            &target.join(expected),
-            &trusted_bundle(expected, files, signed),
-        )
-        .is_err()
-        {
+        let dir = target.join(expected);
+        let bundle = bundle_at(&dir, trusted_bundle(expected, files, signed))?;
+        if verify_directory(&dir, &bundle).is_err() {
             return Ok(false);
         }
     }
@@ -364,11 +379,13 @@ async fn merge_bundles(
                 .iter()
                 .any(|entry| entry.version == version && entry.sha256 == expected)
             {
-                verify_directory(&target.join(expected), &bundle)
+                let dir = target.join(expected);
+                verify_directory(&dir, &bundle_at(&dir, bundle)?)
                     .with_context(|| format!("installed core {version}"))?;
                 continue;
             }
             let source = bundle_root.join("cores").join(version);
+            let bundle = bundle_at(&source, bundle)?;
             let (staged, created) = stage_bundle_core(&source, target, &bundle)
                 .with_context(|| format!("bundled core {version}"))?;
             if created {
@@ -769,6 +786,28 @@ mod tests {
             target,
             trusted_bundle(&hash, &[("runtime.dll", &companion)], &[]),
         )
+    }
+
+    #[test]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn both_windows_bundles_require_exact_pinned_files() {
+        let (_root, dir, _, mut bundle) = fixture();
+        let driver = dir.join("WinDivert64.sys");
+        fs::write(&driver, b"pinned driver").unwrap();
+        bundle
+            .companions
+            .insert("WinDivert64.sys".into(), hash_file(&driver).unwrap());
+        let verify = || verify_directory(&dir, &bundle_at(&dir, bundle.clone())?);
+        verify().unwrap();
+        fs::write(&driver, b"modified").unwrap();
+        assert!(verify().is_err());
+        fs::remove_file(driver).unwrap();
+        verify().unwrap();
+        fs::write(dir.join("extra.sys"), b"unexpected").unwrap();
+        assert!(verify().is_err());
+        fs::remove_file(dir.join("extra.sys")).unwrap();
+        fs::remove_file(dir.join("runtime.dll")).unwrap();
+        assert!(verify().is_err());
     }
 
     #[test]
