@@ -4,7 +4,7 @@ cargo-nextest = "0.9.152"
 cargo-deny = "0.22.3"
 buf = "1.76.0"
 just = "1.59.0"
-python = "3.15.2"
+python = "3.15.3"
 
 [settings]
 python.compile = false
