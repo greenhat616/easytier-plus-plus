@@ -19,8 +19,8 @@ use super::{
 };
 use anyhow::{Context, bail, ensure};
 use etd_sysfx_os::service::{
-    HostFilesystem, HostLayout, LifecycleJournal, ServiceManager, UpgradeStage, ci_upgrade_fault,
-    running_image_matches,
+    HostFilesystem, HostLayout, LifecycleJournal, MaintenanceLock, ServiceManager, UpgradeStage,
+    ci_upgrade_fault, running_image_matches,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -191,6 +191,25 @@ pub async fn upgrade(only_owner: Option<&str>) -> Result<()> {
         NativeServiceManager.entry_is_elevated()?,
         "administrator privileges required"
     );
+    let command = NativeHostFilesystem.lock_maintenance(&layout)?;
+    let journal = LifecycleJournal::open(&layout)?;
+    if let Some(owner) = only_owner
+        && journal.as_ref().and_then(LifecycleJournal::owner) != Some(owner)
+    {
+        println!("no installation owned by {owner}; nothing upgraded");
+        return Ok(());
+    }
+    let journal = journal.context("no service installation; run edpp-host install")?;
+    upgrade_locked(layout, command, journal).await
+}
+
+/// Keep the same maintenance transaction from the install decision through
+/// service handoff. A second installer must not replace the journal in between.
+pub(super) async fn upgrade_locked(
+    layout: HostLayout,
+    _command: MaintenanceLock,
+    mut journal: LifecycleJournal,
+) -> Result<()> {
     ensure!(
         !NativeHostFilesystem
             .is_installed_image(&layout)
@@ -203,15 +222,6 @@ pub async fn upgrade(only_owner: Option<&str>) -> Result<()> {
         .parent()
         .context("missing payload directory")?
         .to_owned();
-    let _command = NativeHostFilesystem.lock_maintenance(&layout)?;
-    let journal = LifecycleJournal::open(&layout)?;
-    if let Some(owner) = only_owner
-        && journal.as_ref().and_then(LifecycleJournal::owner) != Some(owner)
-    {
-        println!("no installation owned by {owner}; nothing upgraded");
-        return Ok(());
-    }
-    let mut journal = journal.context("no service installation; run edpp-host install")?;
     ensure!(
         journal.phase() == Phase::Installed,
         "service is not installed (phase {:?}); finish uninstall or resume the service first",
@@ -261,12 +271,18 @@ pub async fn upgrade(only_owner: Option<&str>) -> Result<()> {
             !ci_upgrade_fault(&layout, "fail-before-replacing"),
             "CI fault: failing before the upgrade replaces anything"
         );
+        #[cfg(windows)]
+        let repaired = NativeServiceManager.repair_missing_image(&layout, &journal)?;
+        #[cfg(not(windows))]
+        let repaired = false;
         NativeHostFilesystem.validate_service(&layout)?;
         // Leftovers of an earlier, committed upgrade.
         NativeServiceManager.discard_host_backup(&layout)?;
         storage::discard_manifest_backup(&manifest_backup(&layout))?;
         journal.set_upgrade_stage(Some(UpgradeStage::Replacing))?;
-        NativeServiceManager.replace_host_image(&layout)?;
+        if !repaired {
+            NativeServiceManager.replace_host_image(&layout)?;
+        }
         let merge =
             storage::upgrade_bundled_cores(&bundle_root, &layout.cores, &manifest_backup(&layout))
                 .await?;

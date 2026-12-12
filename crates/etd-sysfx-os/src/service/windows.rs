@@ -68,6 +68,16 @@ fn other(error: impl std::fmt::Display) -> io::Error {
 fn scm(call: &'static str) -> impl FnOnce(windows_service::Error) -> io::Error {
     move |error| match error {
         windows_service::Error::Winapi(inner)
+            if call == "QueryServiceConfig" && inner.raw_os_error() == Some(2) =>
+        {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{call}: {inner}: Windows still lists the service but its configuration is missing; restart Windows and retry installation"
+                ),
+            )
+        }
+        windows_service::Error::Winapi(inner)
             if inner.raw_os_error() == Some(MARKED_FOR_DELETE) =>
         {
             io::Error::new(
@@ -519,12 +529,20 @@ fn verify_tree(path: &Path, readable: bool) -> io::Result<()> {
 }
 
 pub(super) fn validate_service(layout: &HostLayout) -> io::Result<()> {
+    validate_service_tree(layout)?;
+    if !layout.executable.is_file() {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+fn validate_service_tree(layout: &HostLayout) -> io::Result<()> {
     let install = layout.executable.parent().ok_or_else(denied)?;
     validate_acl(install, true, true)?;
     validate_acl(&layout.state, false, true)?;
     verify_tree(&layout.state, false)?;
     verify_tree(install, true)?;
-    if !layout.executable.is_file() || !layout.cores.is_dir() || !layout.run.is_dir() {
+    if !layout.cores.is_dir() || !layout.run.is_dir() {
         return Err(denied());
     }
     Ok(())
@@ -659,6 +677,47 @@ fn open_service(access: ServiceAccess) -> io::Result<Service> {
             windows_service::Error::Winapi(inner) => inner,
             error => scm("OpenService")(error),
         })
+}
+
+impl NativeServiceManager {
+    /// A stale SCM handle can outlive the registry key used by MSI AppSearch.
+    /// Only ERROR_SERVICE_DOES_NOT_EXIST permits an install to re-register.
+    pub fn registered_for_install(&self, layout: &HostLayout) -> io::Result<bool> {
+        match open_service(ServiceAccess::QUERY_CONFIG) {
+            Ok(svc) => {
+                verify_service(&svc, layout)?;
+                Ok(true)
+            }
+            Err(error) if error.raw_os_error() == Some(1060) => Ok(false),
+            Err(error) => Err(scm("OpenService")(windows_service::Error::Winapi(error))),
+        }
+    }
+
+    /// Under both locks, after restoring any interrupted upgrade, recover
+    /// only the missing image of a journalled, unregistered installation.
+    pub fn repair_missing_image(
+        &self,
+        layout: &HostLayout,
+        journal: &LifecycleJournal,
+    ) -> io::Result<bool> {
+        match fs::symlink_metadata(&layout.executable) {
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        if journal.phase() != Phase::Installed
+            || !journal.planned(Resource::HostImage)
+            || !journal.planned(Resource::Registration)
+            || self.registered_for_install(layout)?
+        {
+            return Err(denied());
+        }
+        validate_service_tree(layout)?;
+        let mut source = super::running::RunningImage::open()?;
+        super::image::publish_missing(&image_paths(layout)?, |out| source.copy_to(out), image_acl)?;
+        validate_service(layout)?;
+        Ok(true)
+    }
 }
 
 pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
@@ -1590,6 +1649,22 @@ fn run_service() -> io::Result<()> {
     drop(heartbeat);
     stopped.map_err(other)?;
     result
+}
+
+#[cfg(test)]
+mod registration_tests {
+    use super::*;
+
+    #[test]
+    fn missing_configuration_is_not_an_absent_service() {
+        for code in [2, MARKED_FOR_DELETE, 5] {
+            let error = scm("QueryServiceConfig")(windows_service::Error::Winapi(
+                io::Error::from_raw_os_error(code),
+            ));
+            assert_eq!(error.to_string().contains("restart"), code != 5);
+            assert!(error.to_string().contains("QueryServiceConfig"));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -8,4 +8,5 @@
   <String Id="ServiceAlreadyInstalled" Value="此电脑上已安装 Easytier++ 后台服务。请先卸载它（命令：edpp-host uninstall），或安装能升级现有产品的安装包。如果刚刚卸载过，请先重启 Windows。" />
   <String Id="AllowUserInvalid" Value="ETD_ALLOW_USER 必须是一个账户 SID（S-1-5-21-...），不能包含引号或空格。" />
   <String Id="LaunchApp" Value="启动 Easytier++" />
+  <String Id="FatalErrorDescription1" Value="如果刚卸载过 Easytier++ 或移除过后台服务，请重启 Windows 后重新安装。若仍然失败，请查看安装日志。" />
 </WixLocalization>

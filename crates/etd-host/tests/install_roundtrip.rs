@@ -694,6 +694,34 @@ impl Installed {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "privileged service repair on a disposable Windows runner"]
+async fn install_repairs_a_missing_registration_and_host_image() {
+    if !ci_install_enabled() {
+        return;
+    }
+    let service = Installed::install();
+    let (_, before) = service.served().await;
+    NativeServiceManager
+        .unregister(&service.layout, false)
+        .unwrap();
+    std::fs::remove_file(&service.image).unwrap();
+    let repaired = command(&service.binary)
+        .args(["install", "--owner", "replacement-msi"])
+        .output()
+        .unwrap();
+    assert!(
+        repaired.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repaired.stderr)
+    );
+    let (_, after) = service.served().await;
+    assert!(before == after);
+    assert!(service.leftovers().is_empty());
+    service.uninstall(&service.binary).await;
+}
+
 #[cfg(target_os = "linux")]
 const UNIT: &str = "/etc/systemd/system/edpp-host.service";
 #[cfg(target_os = "macos")]
