@@ -33,12 +33,14 @@ ever executed as code.
 System queries and changes use native APIs (IP Helper, CfgMgr, WFP, registry, SCM,
 ToolHelp, and FirewallAPI.dll's flat functions for firewall rules). The System
 service also uses PowerShell to preflight Magic DNS and for the firewall fallback
-on Windows builds whose rules the native layout cannot read.
+on Windows builds outside the tested list.
 
 **Firewall rules and the Windows build (doc#27).** Rules are read through a hand-written
 layout of `FW_RULE` at binary version 2.27; no SDK header declares it. On the builds the
-gate has passed on (20348, 26100, 26200) it is used as it is. On any other build it is
-judged first, read-only:
+gate has passed on (20348, 26100, 26200) it is used as it is. On other 64-bit
+Windows 10/11 builds, LocalSystem selects the PowerShell fallback before loading
+FirewallAPI.dll. Other callers, including the elevated session host, first check
+the native layout read-only:
 
 - The host starts its own image as `etd-host fw-selfcheck` (a hidden command) and reads
   one line from it. A layout that does not fit can fault or damage the heap, so the host
@@ -118,15 +120,13 @@ and the app words what the user sees from it:
 While cleanup is unavailable the host refuses to start a network whose plan has
 firewall rules, so it never creates a rule it could not remove.
 
-**The PowerShell fallback (doc#27 section 4; human ruling, topic#51 msg#2390).** In the
-system service, a build whose layout the child reported unreadable is not left without
-cleanup. Listing and deleting firewall rules then go through the firewall cmdlets
-(`Get-NetFirewallRule`, `Remove-NetFirewallRule`) of a PowerShell the host starts. No
-build known today needs it.
+**The PowerShell fallback (topic#160).** On an unlisted build the system service
+skips the self-check child and uses the firewall cmdlets (`Get-NetFirewallRule`,
+`Remove-NetFirewallRule`) for listing and deleting rules. If no suitable shell is
+available, cleanup is unavailable.
 
-- *When.* Only after a verdict the child returned, or a crash of the child. A timeout, a
-  stopped service, a missing function or any other missing evidence never leads to
-  PowerShell. Product code has no switch that forces the fallback.
+- *When.* The choice depends on the Windows build and the host token. A failure
+  of the native backend on a listed build never switches it to PowerShell.
 - *Not under a user's token.* The elevated session host never starts PowerShell; there
   the build stays without cleanup (`fw_unavailable`, which says so). The ruling allowed
   both host forms on one condition (doc#27 section 5.2): a shell that, with the user's

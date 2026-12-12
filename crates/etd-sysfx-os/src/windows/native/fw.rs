@@ -384,7 +384,7 @@ impl From<Api> for Timed {
     }
 }
 
-/// `Some(true)`: a listed build. `Some(false)`: the self-check decides.
+/// `Some(true)`: a listed build. `Some(false)`: fallback or self-check.
 /// `None`: never (not Windows 10/11, or a 32-bit build whose layout is
 /// unchecked).
 fn check_build((major, minor, build): (u32, u32, u32)) -> Option<bool> {
@@ -1142,6 +1142,17 @@ fn decide(platform: &impl Platform) -> Decision {
             format_args!("Windows {major}.{minor}.{build} is not a 64-bit Windows 10 or 11"),
         )));
     };
+    // On unlisted builds the system service uses only the cmdlets
+    // (topic#160). It needs neither the DLL exports nor a self-check.
+    let listed = listed && !platform.unlisted();
+    if !listed && platform.service() {
+        return not_accepted(
+            format!(
+                "Windows build {build} is not listed, and the system service does not self-check"
+            ),
+            false,
+        );
+    }
     let (api, dll) = match platform.load() {
         Ok(loaded) => loaded,
         Err(LoadError::MissingExport(name)) => {
@@ -1155,19 +1166,8 @@ fn decide(platform: &impl Platform) -> Decision {
             return interrupted(format!("{} (status {})", e.message, e.code));
         }
     };
-    if listed && !platform.unlisted() {
+    if listed {
         return lasting(Ok((api.into(), Acceptance::Listed)));
-    }
-    // The system service starts no self-check child (topic#160, human
-    // ruling msg#6241): it goes straight to PowerShell. The elevated session
-    // form may not use PowerShell (ps.rs), so it keeps the self-check.
-    if platform.service() {
-        return not_accepted(
-            format!(
-                "Windows build {build} is not listed, and the system service does not self-check"
-            ),
-            false,
-        );
     }
     let report = match platform.check() {
         check::Outcome::Reported(report) => report,
@@ -1219,8 +1219,7 @@ fn answers(reached: Instant, asked: Instant) -> bool {
 }
 
 /// FirewallAPI and how the build was accepted, for a call made at `asked`.
-/// Runs on the firewall thread; on an unlisted build the first call (host
-/// start) runs the self-check.
+/// The first call on the firewall thread selects the backend.
 fn loaded(asked: Instant) -> Result<(Backend, Acceptance), WinError> {
     if let Some(decided) = lock(&DECIDED).clone() {
         return decided;
@@ -2390,7 +2389,11 @@ mod tests {
             shell,
             ..plat(build, report(check::Kind::Accepted, ""))
         };
-        let p = service(26300, Some(pwsh()));
+        // The service does not need any FirewallAPI.dll exports on this build.
+        let p = Plat {
+            missing: true,
+            ..service(26300, Some(pwsh()))
+        };
         let d = decide(&p);
         assert!(d.lasting);
         let (backend, acceptance) = d.result.unwrap();
