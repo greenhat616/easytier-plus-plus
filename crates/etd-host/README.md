@@ -54,7 +54,7 @@ Flows, locks, paths and the per-OS install steps are described in
 ## Trusted kernels
 
 `build.rs` parses `cores.lock` with `core_lock.rs` and embeds only the rows for the
-current Rust target (`TRUSTED_CORES`). `storage::trusted_cores()` hands that table to
+current Rust target (`TRUSTED_CORES`). `storage::trusted_cores` hands that table to
 `ManifestCoreStore`. A kernel can be installed or launched only if its version and
 SHA-256 (and every companion file's hash) appear in this table; the on-disk manifest
 is an inventory, never a source of trust. The checked-in `cores.lock` lists the
@@ -66,6 +66,12 @@ first start) needs `cores/2.7.1/` beside the image: stage it with
 `cargo xtask fetch-cores --target host --bundle <image dir>/cores`. Row format,
 accepted targets and validation rules are in the header of `cores.lock` and in
 `core_lock.rs`.
+
+On Windows x64, `cargo xtask dist` omits only
+`WinDivert64.sys` from the staged payload after verification. A repair keeps
+the existing kernel directory. Both layouts use the same kernel hash, and
+any driver present must still match the embedded digest. See the
+[Windows packaging notes](../../README.md#why-the-windows-msi-omits-windivert).
 
 A Windows file may also carry a `check_sign:<name>` row, the Authenticode digest of
 its upstream copy, with one `signer <target> <subject-sha256> <ca-spki-sha256>` row

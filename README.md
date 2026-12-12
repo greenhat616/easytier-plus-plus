@@ -33,12 +33,12 @@ kernel is expected to make before it starts, and removes those changes again aft
 normal stop, a kernel crash, a host crash or a power cut.
 
 > [!WARNING]
-> EasyTier Desktop is in early development and has **no release yet**. The trusted
-> kernel table (`crates/etd-host/cores.lock`) lists the official EasyTier v2.7.1 release
-> kernels pinned in `packaging/cores.toml`; a build from source starts one only after
-> `cargo xtask fetch-cores` has put the matching `cores/2.7.1/` bundle beside the host
-> binary, and there are no installers yet. Interfaces, on-disk formats and the UI are
-> still changing. Do not use it to manage networks you depend on.
+> EasyTier Desktop is in beta. Interfaces, on-disk formats and the UI are still
+> changing. Do not use it to manage networks you depend on.
+>
+> For prebuilt packages, see [Releases](https://github.com/greenhat616/easytier-plus-plus/releases).
+> For source builds, use `cargo xtask fetch-cores` to stage the pinned EasyTier
+> v2.7.1 bundle beside the host as described below.
 
 ## Features
 
@@ -77,7 +77,7 @@ What exists in the code today:
   with `--json` output and documented exit codes.
 
 Planned, not implemented: the Windows elevated session host (one UAC prompt per
-session, no service), installer packages, the simple "game lobby" mode, and further
+session, no service), the simple "game lobby" mode, and further
 EasyTier options that need contract extensions.
 
 ## Platform support
@@ -90,10 +90,26 @@ EasyTier options that need contract extensions.
 | Kernel port fence | WFP | nftables, by uid | PF, by user |
 | Magic DNS | One instance at a time | systemd-resolved | Disabled in the first release |
 | Elevated session host | Planned | No | No |
-| Installer package | Planned (MSI) | Planned (deb, rpm, Arch) | Not planned yet |
+| Installer package | MSI | deb, rpm, Arch | Not planned yet |
 
 Privileged behaviour on each platform is covered by CI jobs on disposable runners; see
 [Testing](docs/testing/README.md).
+
+### Why the Windows MSI omits WinDivert
+
+`WinDivert64.sys` is an optional packet filtering driver. Some antivirus products
+can block an installer that includes it, even before the setup wizard opens.
+The MSI leaves it out so ordinary TCP and UDP connections can work without
+installing this extra driver. The package still includes `wintun.dll` for the
+virtual network adapter.
+
+On Windows x64, if WinDivert is unavailable, EasyTier v2.7.1 tries a raw socket
+for UDP broadcast relay and PnetTun for FakeTCP. Game discovery over LAN and
+FakeTCP may fail if those alternatives are unavailable. For games that support
+direct connections, try the other player's virtual IP address.
+
+Upgrades leave existing copies of the driver in place because another application
+may depend on them. The host still checks the hash of any copy in its kernel bundle.
 
 ## Architecture
 

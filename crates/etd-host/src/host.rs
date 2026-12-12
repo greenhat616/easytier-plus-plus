@@ -412,7 +412,7 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         layout.cores.clone(),
         mode,
         driver.clone(),
-        storage::trusted_cores(),
+        storage::trusted_cores(&layout.cores)?,
     )?;
     // Privileged hosts may load drivers from a kernel directory.
     let privileged = match mode {

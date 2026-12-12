@@ -108,7 +108,11 @@ cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out o
    that feature compiles in); on
    Windows `etd-ui.exe` must be a GUI-subsystem (release) build, so it opens no console.
    `--allow-test-fixtures` lifts the last two checks for CI test packages.
-3. Runs the target's packager: on Windows (`dist/windows.rs`) it renders
+3. On Windows x64, after verification and any payload signing, removes
+   `WinDivert64.sys` from the staged files and the MSI file list. The source
+   bundle and its digest in the host stay intact for existing installations.
+   See [why the MSI omits WinDivert](../README.md#why-the-windows-msi-omits-windivert).
+   Runs the target's packager: on Windows (`dist/windows.rs`) it renders
    `packaging/windows/Product.wxs.tmpl` into `<out>/<triple>/Product.wxs` (MSI version,
    payload paths, one component per kernel file, `packaging/assets/icons/app.ico` as the
    Add/Remove Programs icon) and, unless `--dry-run`, runs
