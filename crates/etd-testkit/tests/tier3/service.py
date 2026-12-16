@@ -236,11 +236,12 @@ class Service:
               f"{status.stdout.strip()} {status.stderr.strip()}", flush=True)
 
     @contextmanager
-    def installed(self, *, fixture_tunnel=False, install=None, uninstall=None):
+    def installed(self, *, fixture_tunnel=False, install=None, uninstall=None, packaged=False):
         """Install, yield, uninstall, then compare the machine with before
         the install. `install` and `uninstall` replace `etd-host install`
         and `etd-host uninstall` (the MSI runs them itself); `uninstall`
-        returns a CompletedProcess."""
+        returns a CompletedProcess. Set `packaged` when running the host
+        directly from an extracted MSI."""
         if self.state.exists() or self.host.exists() or self.cores.exists():
             raise RuntimeError("test needs a fresh service installation")
         before = self.inventory()
@@ -249,7 +250,7 @@ class Service:
         else:
             install()
         try:
-            self.verify_bundle(packaged=install is not None)
+            self.verify_bundle(packaged=packaged or install is not None)
             version = self.call(self.core, "--version").strip()
             assert re.fullmatch(r"easytier-core 2\.7\.1-0d9c52b1(?:-\S+)?", version), version
             status = eventually("installed service self-check", lambda: self.ctl("status"),
