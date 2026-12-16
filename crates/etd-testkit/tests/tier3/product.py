@@ -129,7 +129,7 @@ def recovery_fixtures(service, instance, stack, native_keys=None):
     return inventory, keys
 
 
-def recovery(with_fixtures=True, *, configuration=None, verify_configuration=None,
+def recovery(with_fixtures=True, *, packaged=False, configuration=None, verify_configuration=None,
              replacement=None, verify_replacement=None):
     service = Service()
     instance = str(uuid.uuid4())
@@ -141,7 +141,8 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
         native_keys = (lifetime.enter_context(foreign.macos())
                        if with_fixtures and configuration is not None and sys.platform == "darwin"
                        else None)
-        lifetime.enter_context(service.installed(fixture_tunnel=with_fixtures and os.name == "nt"))
+        lifetime.enter_context(service.installed(fixture_tunnel=with_fixtures and os.name == "nt",
+                                                 packaged=packaged))
         stack = lifetime.enter_context(ExitStack())
         inventory, keys = (recovery_fixtures(service, instance, stack, native_keys) if with_fixtures
                            else (service.inventory, set()))
@@ -209,7 +210,7 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
             old_dir = service.runtime / instance / str(old_epoch)
             old_pid = service.crash_installed(image)
             first = service.ready(instance, after=old_epoch)
-            service.verify_bundle()
+            service.verify_bundle(packaged=packaged)
             wait_for_firewall_readback(service, instance, first["epoch"])
             after = inventory()
             check_closed(service, instance, old_epoch)
@@ -723,7 +724,7 @@ if __name__ == "__main__":
     {"recovery": recovery, "clean_install": lambda: recovery(with_fixtures=False),
      # The release smoke: the release package's own host runs a network
      # with the kernel it ships (our signed copy when signed, topic#159).
-     "release_network": lambda: recovery(with_fixtures=False, configuration=spec()),
+     "release_network": lambda: recovery(with_fixtures=False, packaged=True, configuration=spec()),
      "magic_dns": magic_dns, "inventory": inventory_case,
      "driver_conflict": driver_conflict, "driver_uninstall": lambda: driver_conflict(through_uninstall=True),
      "program_rule_conflict": program_rule_conflict, "stop_running": stop_running,
