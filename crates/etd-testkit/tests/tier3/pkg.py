@@ -153,8 +153,9 @@ def lifecycle():
         original = install_key(index)
         with (MAINTENANCE / "pkg.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            assert remove().returncode != 0
-            install(first, success=False)
+            blocked = remove()
+            assert blocked.returncode != 0 and "Easytier++: package maintenance busy" in blocked.stderr
+            install(first, success=False, rejection="package maintenance busy")
         # Simulate the interval between Installer scripts.
         intent = MAINTENANCE / "package-installing"
         intent.write_text("enabled")

@@ -2,6 +2,17 @@
 # Use the real functions without opening the machine lock or touching launchd.
 source "$1"
 maintenance=$2
+
+# The parent shell must still hold the lock after Perl exits.
+(
+    acquire_lock "$maintenance/pkg.lock"
+    if error=$(acquire_lock "$maintenance/pkg.lock" 2>&1); then
+        fail "second maintenance lock succeeded"
+    fi
+    [[ $error == *"Easytier++: package maintenance busy"* ]] || fail "$error"
+)
+(acquire_lock "$maintenance/pkg.lock")
+
 launchctl() {
     if [[ $* == "print-disabled system" ]]; then
         printf '%s\n' "$response"

@@ -36,10 +36,20 @@ lock_package() {
     [[ $(stat -f %Lp "$maintenance") == 700 ]] || fail "unsafe maintenance directory"
     lock="$maintenance/pkg.lock"
     if present "$lock"; then regular "$lock"; fi
-    exec 9>>"$lock"
-    /usr/bin/env -i /usr/bin/perl -MFcntl=:flock -e 'open(my $fd, ">&=9") && flock($fd, LOCK_EX|LOCK_NB) or die "package maintenance busy\n"'
+    acquire_lock "$lock"
     installing="$maintenance/package-installing"
     removing="$maintenance/package-removing"
+}
+
+acquire_lock() {
+    exec 9>>"$1" || fail "cannot open package maintenance lock"
+    /usr/bin/env -i /usr/bin/perl -Mstrict -MFcntl=:flock -MErrno=EWOULDBLOCK -e '
+        open(my $fd, ">>&=9") or die "Easytier++: cannot open inherited lock descriptor: $!\n";
+        unless (flock($fd, LOCK_EX | LOCK_NB)) {
+            die "Easytier++: package maintenance busy\n" if $! == EWOULDBLOCK;
+            die "Easytier++: cannot lock package maintenance file: $!\n";
+        }
+    '
 }
 
 policy() {
