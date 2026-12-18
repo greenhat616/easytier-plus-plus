@@ -8,7 +8,7 @@ $stream = [IO.Compression.GZipStream]::new($buffer, [IO.Compression.CompressionM
 $stream.Write($source, 0, $source.Length)
 $stream.Dispose()
 $data = [Convert]::ToBase64String($buffer.ToArray())
-$lines = foreach ($action in 'WaitForDeletion','CheckInstalledRank','PrepareService','StopPackage',
+$lines = foreach ($action in 'ClearEvidence','WaitForDeletion','CheckInstalledRank','PrepareService','StopPackage',
     'RollbackAuto','RollbackManual','CleanupRuntime','ProtectPayload','VerifyServing') {
     $command = @'
 $ErrorActionPreference = 'Stop'

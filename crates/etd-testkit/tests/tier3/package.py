@@ -6,10 +6,12 @@ import os
 import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 import winreg
 from pathlib import Path
 
+import psutil
 from service import (
     Service,
     command,
@@ -118,6 +120,13 @@ def msiexec(action, target, name, *properties):
             continue
         if "WixQuietExec" in line or "Return value 3" in line or "Product: Easytier++" in line:
             print(f"  {line.strip()[:400]}", flush=True)
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\EasytierPP.MsiPreflight") as key:
+            winreg.QueryValueEx(key, "Evidence")
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError(f"{name} left service evidence behind")
     return result
 
 
@@ -280,6 +289,24 @@ def refuse_redirected_state(msi):
         link.unlink()
 
 
+def service_process():
+    pid = psutil.win_service_get(SERVICE).pid()
+    assert pid
+    return pid, psutil.Process(pid).create_time()
+
+
+def refuse_restarted_service(msi):
+    with tempfile.TemporaryDirectory() as temp:
+        transform = Path(temp) / "restart.mst"
+        command(POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", Path(__file__).with_name("msi_transform.ps1"),
+                "-Msi", msi, "-Restart", "-Out", transform)
+        original = service_process()
+        assert msiexec("/i", msi, "restart-after-check", f"TRANSFORMS={transform}").returncode == 1603
+    failed_action("restart-after-check", "PrepareService")
+    assert service_process() != original and not products()
+
+
 def replace_previous(service, older, current, beta):
     """An older MSI cannot stop a newer CLI service. Same-version replacement
     and a real beta.2 upgrade both start with fresh credentials and grants."""
@@ -309,6 +336,10 @@ def replace_previous(service, older, current, beta):
             assert digest(index) == before
             previous.start()
             eventually("CLI service restarted", lambda previous=previous: previous.ctl("status"),
+                       lambda body: body["host"]["phase"] == "serving")
+            refuse_restarted_service(current)
+            assert digest(index) == before
+            eventually("replacement refused after restart", lambda previous=previous: previous.ctl("status"),
                        lambda body: body["host"]["phase"] == "serving")
         target = current if kind == "cli" else rc
         assert msiexec("/i", target, f"replace-{kind}").returncode == 0
@@ -366,6 +397,12 @@ def retry_cleanup(service, msi):
     assert msiexec("/i", msi, "retry-install").returncode == 0
     serving(service, "before cleanup fault")
     [(code, _)] = products()
+    original = service_process()
+    assert msiexec("/x", code, "rollback-disabled", "DISABLEROLLBACK=1").returncode == 1603
+    assert service_process() == original and products()
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{SERVICE}") as key:
+        assert winreg.QueryValueEx(key, "Start")[0] == 2
+    serving(service, "rollback disabled removal refused")
     service.stop()
     index = service.state / "repair-index.json"
     backup = index.with_suffix(".saved")

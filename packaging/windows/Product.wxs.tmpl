@@ -30,6 +30,7 @@
       <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\edpp-host"
                       Name="Start" Type="raw" Bitness="always64" />
     </Property>
+    <Launch Condition="NOT RollbackDisabled AND NOT DISABLEROLLBACK" Message="!(loc.RollbackRequired)" />
     <Launch Condition="Installed OR NOT ETD_INSTALLED_SERVICE_RANK OR ETD_INSTALLED_SERVICE_RANK &lt;= &quot;@RANK@&quot;"
             Message="!(loc.NewerInstalled)" />
     <!-- Never mark ETD_ALLOW_USER Secure. Only an elevated administrator
@@ -154,6 +155,11 @@
                   Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="CheckDrivers" BinaryRef="MsiPreflight" ExeCommand="--msi-check drivers"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="RequireRollback" Execute="immediate" Error="!(loc.RollbackRequired)" />
+    <SetProperty Id="ClearEvidence" Sequence="execute" Before="ClearEvidence"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(ClearEvidence)" />
+    <CustomAction Id="ClearEvidence" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec" Execute="rollback" Impersonate="no" Return="check" />
     <SetProperty Id="WaitForDeletion" Sequence="execute" Before="WaitForDeletion"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(WaitForDeletion)" />
     <CustomAction Id="WaitForDeletion" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
@@ -190,6 +196,9 @@
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(VerifyServing)" />
     <CustomAction Id="VerifyServing" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="RestoreStart" Action="SetAutoStart" Sequence="execute" Before="RestoreStart"
+                 Condition="ETD_SERVICE_START = &quot;#2&quot;"
+                 Value="&quot;[System64Folder]sc.exe&quot; config edpp-host start= auto" />
     <SetProperty Id="RestoreStart" Action="SetManualStart" Sequence="execute" Before="RestoreStart"
                  Condition="ETD_SERVICE_START = &quot;#3&quot;"
                  Value="&quot;[System64Folder]sc.exe&quot; config edpp-host start= demand" />
@@ -200,18 +209,21 @@
                   DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
     <InstallExecuteSequence>
       <Custom Action="RestoreStart" Before="StartServices"
-              Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ETD_INSTALLED_SERVICE_RANK AND (ETD_SERVICE_START = &quot;#3&quot; OR ETD_SERVICE_START = &quot;#4&quot;)" />
-      <Custom Action="CheckRoots" Before="WaitForDeletion" />
+              Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ETD_INSTALLED_SERVICE_RANK AND (ETD_SERVICE_START = &quot;#2&quot; OR ETD_SERVICE_START = &quot;#3&quot; OR ETD_SERVICE_START = &quot;#4&quot;)" />
+      <!-- Recheck machine policy after InstallInitialize, before scheduling mutation. -->
+      <Custom Action="RequireRollback" Before="CheckRoots" Condition="RollbackDisabled OR DISABLEROLLBACK" />
+      <Custom Action="CheckRoots" Before="ClearEvidence" />
+      <Custom Action="ClearEvidence" Before="WaitForDeletion" />
       <Custom Action="WaitForDeletion" Before="CheckInstalledRank" />
       <Custom Action="CheckInstalledRank" Before="CheckVersions"
               Condition="Installed AND (NOT (REMOVE~=&quot;ALL&quot;) OR UPGRADINGPRODUCTCODE)" />
-      <Custom Action="CheckVersions" Before="PrepareService"
+      <Custom Action="CheckVersions" Before="RollbackAuto"
               Condition="NOT (REMOVE~=&quot;ALL&quot;) OR UPGRADINGPRODUCTCODE" />
-      <Custom Action="PrepareService" Before="RollbackAuto" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="RollbackAuto" Before="RollbackManual"
-              Condition="(REMOVE~=&quot;ALL&quot;) AND ETD_SERVICE_START = &quot;#2&quot;" />
-      <Custom Action="RollbackManual" Before="StopPackage"
-              Condition="(REMOVE~=&quot;ALL&quot;) AND ETD_SERVICE_START = &quot;#3&quot;" />
+              Condition="Installed AND ETD_SERVICE_START = &quot;#2&quot;" />
+      <Custom Action="RollbackManual" Before="PrepareService"
+              Condition="Installed AND ETD_SERVICE_START = &quot;#3&quot;" />
+      <Custom Action="PrepareService" Before="StopPackage" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="StopPackage" Before="StopServices" Condition="REMOVE~=&quot;ALL&quot;" />
       <Custom Action="CheckDrivers" Before="CleanupRuntime" />
       <Custom Action="CleanupRuntime" Before="DeleteServices"

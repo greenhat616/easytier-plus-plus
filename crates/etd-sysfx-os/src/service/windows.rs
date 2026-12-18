@@ -674,10 +674,10 @@ pub fn validate_msi_paths() -> io::Result<()> {
     Ok(())
 }
 
-/// Return the fixed image directories and SCM PIDs requiring an authenticated
+/// Pin the SCM processes from the MSI snapshot requiring an authenticated
 /// handshake before replacement. Only an explicitly stopped service may use
 /// offline version evidence. A transitional service must settle first.
-pub fn msi_online_services() -> io::Result<Vec<(PathBuf, u32)>> {
+pub fn msi_online_services() -> io::Result<Vec<(PathBuf, u32, ProcessPin)>> {
     validate_msi_paths()?;
     let files = program_files()?;
     let access = ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS;
@@ -686,31 +686,48 @@ pub fn msi_online_services() -> io::Result<Vec<(PathBuf, u32)>> {
         Err(error) if error.raw_os_error() == Some(1060) => None,
         Err(error) => return Err(error),
     };
+    let expected = hklm_string(r"SOFTWARE\EasytierPP.MsiPreflight", "Evidence")?;
+    let mut snapshot = Vec::new();
     let mut online = Vec::new();
     for (service, legacy) in [(open_legacy_service(access)?, true), (current, false)] {
-        let Some(service) = service else { continue };
-        let image = if legacy {
-            files.join(r"EasyTierDesk\etd-host.exe")
+        let Some(service) = service else {
+            snapshot.push("absent".to_owned());
+            continue;
+        };
+        let (layout, image) = if legacy {
+            ("legacy", files.join(r"EasyTierDesk\etd-host.exe"))
         } else {
             let package = files.join(r"Easytier++\edpp-host.exe");
             if verify_service_exe(&service, &package).is_ok() {
-                package
+                ("package", package)
             } else {
-                files.join(r"EasytierPP\edpp-host.exe")
+                ("cli", files.join(r"EasytierPP\edpp-host.exe"))
             }
         };
         verify_service_exe(&service, &image)?;
         let status = service.query_status().map_err(scm("QueryServiceStatus"))?;
         match status.current_state {
-            ServiceState::Stopped => continue,
+            ServiceState::Stopped => snapshot.push(format!("{layout}:0:0")),
             ServiceState::Running => {
                 let directory = image.parent().ok_or_else(denied)?;
                 validate_acl(directory, true, true)?;
                 validate_acl(&image, true, false)?;
-                online.push((directory.to_owned(), status.process_id.ok_or_else(denied)?));
+                let pid = status.process_id.ok_or_else(denied)?;
+                let pin = ProcessPin::open(pid)?;
+                // Match Process.StartTime.ToFileTimeUtc() in service.ps1.
+                let since_epoch = pin
+                    .created()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io::Error::other)?;
+                let ticks = 116_444_736_000_000_000 + since_epoch.as_nanos() / 100;
+                snapshot.push(format!("{layout}:{pid}:{ticks}"));
+                online.push((directory.to_owned(), pid, pin));
             }
             _ => return Err(io::Error::other("service state is changing; retry setup")),
         }
+    }
+    if snapshot.join("|") != expected {
+        return Err(io::Error::other("service changed before version check"));
     }
     Ok(online)
 }

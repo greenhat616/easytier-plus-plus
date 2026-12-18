@@ -4,6 +4,7 @@
 <WixLocalization Culture="zh-CN" Codepage="936" xmlns="http://wixtoolset.org/schemas/v4/wxl">
   <String Id="ProductLanguage" Value="2052" />
   <String Id="UIFont" Value="Microsoft YaHei UI" />
+  <String Id="RollbackRequired" Value="请先启用 Windows Installer 回滚功能，再更改 Easytier++。" />
   <String Id="NewerInstalled" Value="此电脑上已安装更新版本的 Easytier++。" />
   <String Id="WelcomeDlgDescription" Value="替换旧版或命令行安装的后台服务会清除其中的网络和额外授权。请先备好配置和凭据，安装后需重新连接。" />
   <String Id="LaunchApp" Value="启动 Easytier++" />

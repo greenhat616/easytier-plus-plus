@@ -4,6 +4,7 @@
 <WixLocalization Culture="en-US" Codepage="1252" xmlns="http://wixtoolset.org/schemas/v4/wxl">
   <String Id="ProductLanguage" Value="1033" />
   <String Id="UIFont" Value="Tahoma" />
+  <String Id="RollbackRequired" Value="Enable Windows Installer rollback before changing Easytier++." />
   <String Id="NewerInstalled" Value="A newer version of Easytier++ is already installed." />
   <String Id="WelcomeDlgDescription" Value="Replacing an older or command-line background service erases its networks and extra permissions. Save your settings and credentials first. You will need them to reconnect." />
   <String Id="LaunchApp" Value="Launch Easytier++" />

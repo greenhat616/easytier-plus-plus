@@ -20,6 +20,7 @@ $payload = "$programs\Easytier++"
 $exe = "$payload\edpp-host.exe"
 $maintenance = "$data\EasytierPP.maintenance"
 $packageKey = 'HKEY_LOCAL_MACHINE\SOFTWARE\EasytierPP\Package'
+$snapshotKey = 'SOFTWARE\EasytierPP.MsiPreflight'
 $admins = 'S-1-5-32-544','S-1-5-18'
 $trusted = $admins + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 $env:PSModulePath = "$system\WindowsPowerShell\v1.0\Modules"
@@ -165,6 +166,61 @@ function Assert-Registration($Service, $File) {
     }
 }
 
+# MSI serializes execute scripts. Each run overwrites this machine-only
+# volatile value before CheckVersions and consumes it before mutation.
+function Take-Snapshot {
+    $machine = [Microsoft.Win32.Registry]::LocalMachine
+    $key = $machine.OpenSubKey($snapshotKey, $true)
+    if (!$key) { return }
+    try {
+        $value = $key.GetValue('Evidence')
+        $key.DeleteValue('Evidence', $false)
+        $empty = !$key.ValueCount -and !$key.SubKeyCount
+    } finally { $key.Dispose() }
+    if ($empty) { $machine.DeleteSubKey($snapshotKey, $false) }
+    return $value
+}
+
+function Get-Identity($Service) {
+    if (!$Service) { return 'absent' }
+    if ($Service.Name -eq 'easytier-desk-host') {
+        $layout = 'legacy'
+        $file = "$programs\EasyTierDesk\etd-host.exe"
+    } elseif ($Service.PathName -eq """$exe"" run --mode service") {
+        $layout = 'package'
+        $file = $exe
+    } else {
+        $layout = 'cli'
+        $file = "$programs\EasytierPP\edpp-host.exe"
+    }
+    Assert-Registration $Service $file
+    if ($Service.State -eq 'Stopped' -and !$Service.ProcessId) { return "$($layout):0:0" }
+    if ($Service.State -ne 'Running' -or !$Service.ProcessId) { throw 'Service state is changing' }
+    $process = [Diagnostics.Process]::GetProcessById($Service.ProcessId)
+    try {
+        if ($process.MainModule.FileName -ne $file) { throw 'Unexpected running service image' }
+        return "$($layout):$($Service.ProcessId):$($process.StartTime.ToFileTimeUtc())"
+    } finally { $process.Dispose() }
+}
+
+function Get-CheckedRegistration($Name) {
+    $service = Get-Registration $Name
+    if ((Get-Identity $service) -cne $evidence[$Name]) {
+        throw "Service changed after version verification: $Name"
+    }
+    return $service
+}
+
+function Disable-AndStop($Name, $File) {
+    $service = Get-CheckedRegistration $Name
+    if (!$service) { return }
+    Assert-Registration $service $File
+    Invoke-Tool "$system\sc.exe" "config $Name start= disabled" 10000
+    $service = Get-CheckedRegistration $Name
+    if ($service.StartMode -ne 'Disabled') { throw 'Service restart is not inhibited' }
+    Stop-VerifiedService $service $File
+}
+
 function Stop-VerifiedService($Service, $File) {
     Assert-Registration $Service $File
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -197,7 +253,7 @@ function Stop-VerifiedService($Service, $File) {
 function Get-PreviousInstall($Name, $Folder, $Binary) {
     $root = "$programs\$Folder"
     $file = "$root\$Binary.exe"
-    $service = Get-Registration $Name
+    $service = Get-CheckedRegistration $Name
     if ($Name -eq 'edpp-host' -and $service -and $service.PathName -eq """$exe"" run --mode service") {
         Assert-Registration $service $exe
         Assert-PackageRank
@@ -226,13 +282,32 @@ function Get-PreviousInstall($Name, $Folder, $Binary) {
 }
 
 function Remove-PreviousInstall($Old) {
+    # Older CLI registrations have no MSI rollback action of their own.
+    $mode = $Old.Service.StartMode
+    try {
+        Disable-AndStop $Old.Name $Old.File
+        Remove-PreviousFiles $Old
+    } catch {
+        if ($mode -in 'Auto','Manual') {
+            $service = Get-Registration $Old.Name
+            if ($service -and $service.StartMode -eq 'Disabled') {
+                Assert-Registration $service $Old.File
+                $start = if ($mode -eq 'Auto') { 'auto' } else { 'demand' }
+                Invoke-Tool "$system\sc.exe" "config $($Old.Name) start= $start" 10000
+            }
+        }
+        throw
+    }
+}
+
+function Remove-PreviousFiles($Old) {
     $folder = $Old.Folder
-    if ($Old.Service) { Stop-VerifiedService $Old.Service $Old.File }
     if ($folder -eq 'EasyTierDesk' -and ((Test-Path -LiteralPath "$data\$folder.session") -or
         (Test-Path -LiteralPath "$data\$folder.results"))) {
         Invoke-Tool $Old.File 'reclaim --mode elevated-session --all-users --purge' 120000
     }
     # The old command takes both locks. Its helper may outlive the parent.
+    if (!$Old.Service) { $null = Get-CheckedRegistration $Old.Name }
     Invoke-Tool $Old.File 'uninstall' 300000
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ((Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$($Old.Name)") -or
@@ -260,6 +335,16 @@ function Assert-Quiescent {
 if ($Action -eq 'WaitForDeletion') {
     Wait-PendingDeletion 'edpp-host'
     Wait-PendingDeletion 'easytier-desk-host'
+    $legacy = Get-Identity (Get-Registration 'easytier-desk-host')
+    $current = Get-Identity (Get-Registration 'edpp-host')
+    $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($snapshotKey,
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        [Microsoft.Win32.RegistryOptions]::Volatile)
+    try { $key.SetValue('Evidence', "$legacy|$current") } finally { $key.Dispose() }
+    return
+}
+if ($Action -eq 'ClearEvidence') {
+    $null = Take-Snapshot
     return
 }
 if ($Action -in 'RollbackAuto','RollbackManual') {
@@ -272,6 +357,12 @@ if ($Action -in 'RollbackAuto','RollbackManual') {
     return
 }
 
+if ($Action -in 'PrepareService','StopPackage') {
+    $snapshot = Take-Snapshot
+    if (!$snapshot -or $snapshot.Split('|').Count -ne 2) { throw 'Missing service snapshot' }
+    $legacy, $current = $snapshot.Split('|')
+    $evidence = @{ 'easytier-desk-host'=$legacy; 'edpp-host'=$current }
+}
 if (Test-Path -LiteralPath $payload) { Assert-SafeTree $payload }
 switch ($Action) {
     'ProtectPayload' { Protect-Payload }
@@ -304,14 +395,7 @@ switch ($Action) {
     }
     'CheckInstalledRank' { Assert-PackageRank }
     'StopPackage' {
-        $service = Get-Registration 'edpp-host'
-        if ($service) {
-            Assert-Registration $service $exe
-            # Keep SCM unable to restart this service even after cleanup
-            # releases the runtime lock. MSI rollback restores the policy.
-            Invoke-Tool "$system\sc.exe" 'config edpp-host start= disabled' 10000
-            Stop-VerifiedService (Get-Registration 'edpp-host') $exe
-        }
+        Disable-AndStop 'edpp-host' $exe
         Assert-Quiescent
     }
     'PrepareService' {
@@ -320,8 +404,7 @@ switch ($Action) {
         $current = Get-PreviousInstall 'edpp-host' 'EasytierPP' 'edpp-host'
         if ($old) { Remove-PreviousInstall $old }
         if ($current) { Remove-PreviousInstall $current }
-        $service = Get-Registration 'edpp-host'
-        if ($service) { Stop-VerifiedService $service $exe }
+        else { Disable-AndStop 'edpp-host' $exe }
         Assert-Quiescent
     }
     default { throw 'Unknown maintenance action' }

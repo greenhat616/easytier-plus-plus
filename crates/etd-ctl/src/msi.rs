@@ -30,10 +30,11 @@ pub(super) fn check() -> Result<()> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            for (directory, pid) in service::msi_online_services()? {
+            for (directory, pid, pin) in service::msi_online_services()? {
                 let packaged = directory == service::packaged_host_dir()?;
                 let connector = MsiServiceConnector { directory, pid };
                 let build = runtime.block_on(online_build(connector))?;
+                ensure!(pin.alive()?, "service exited during version check");
                 let current = rank(&build)?;
                 // During early major removal this is the outgoing package's
                 // check. Its live version must match its own MSI registration.
