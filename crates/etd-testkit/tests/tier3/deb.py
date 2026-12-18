@@ -129,7 +129,11 @@ def assert_native(service):
     assert not GUARD.exists()
     assert not (MAINTENANCE / "lifecycle.json").exists()
     assert json.loads((MAINTENANCE / "packaged-runtime.json").read_text()) == "Ready"
-    assert systemctl("show", "--value", "-p", "FragmentPath") == str(UNIT)
+    fragment = Path(systemctl("show", "--value", "-p", "FragmentPath"))
+    print(f"systemd FragmentPath={fragment}", flush=True)
+    if fragment != UNIT:
+        assert fragment == Path("/lib/systemd/system") / UNIT.name, fragment
+        assert Path("/lib").samefile("/usr/lib") and fragment.samefile(UNIT), fragment
     assert systemctl("show", "--value", "-p", "KillMode") == "control-group"
     assert systemctl("is-enabled") == "enabled"
     assert command("getent", "group", PACKAGE).stdout.split(":")[2] == (MAINTENANCE / "package-gid").read_text().strip()

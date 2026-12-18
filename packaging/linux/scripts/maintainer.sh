@@ -77,7 +77,14 @@ policy() {
 # Check the manager's effective command, not just the vendor file. A
 # running process must still be the same inode we are about to version.
 verify_unit() {
-    [ "$(property FragmentPath "$1")" = "$2" ] || fail "unexpected $1 fragment"
+    fragment=$(property FragmentPath "$1")
+    # Ubuntu 22.04 can report the merged-/usr vendor unit through /lib.
+    # Accept only that spelling, never an alias of a legacy /etc unit.
+    if [ "$fragment" != "$2" ]; then
+        [ "$2" = "$VENDOR" ] && [ "$fragment" = "/lib/systemd/system/$UNIT" ] &&
+            [ /lib -ef /usr/lib ] && [ "$fragment" -ef "$VENDOR" ] ||
+            fail "unexpected $1 fragment (expected $2, got ${fragment:-empty})"
+    fi
     start=$(property ExecStart "$1")
     case "$start" in
         *"} {"*) fail "multiple ExecStart commands" ;;
