@@ -23,6 +23,8 @@ pub enum SignHook {
     None,
     /// Sign with signtool and the certificate named by ETD_SIGN_THUMBPRINT.
     Signtool,
+    /// Sign and notarize at macOS package creation using Keychain identities.
+    DeveloperId,
 }
 
 const THUMBPRINT: &str = "ETD_SIGN_THUMBPRINT";
@@ -192,6 +194,7 @@ pub(super) fn run(hook: SignHook, package: &Path) -> Result<()> {
             println!("{}: left unsigned (--sign-hook none)", package.display());
             Ok(())
         }
+        SignHook::DeveloperId => Ok(()), // productbuild already signed and stapled it.
         SignHook::Signtool => sign(&signtool()?, &thumbprint()?, package),
     }
 }

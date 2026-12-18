@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>org.easytier.easytierpp</string>
+    <key>CFBundleName</key><string>Easytier++</string>
+    <key>CFBundleExecutable</key><string>edpp-ui</string>
+    <key>CFBundleIconFile</key><string>app.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>@RELEASE@</string>
+    <key>CFBundleShortVersionString</key><string>@RELEASE@</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>org.easytier.easytierpp.join</string>
+        <key>CFBundleURLSchemes</key><array><string>easytierpp</string></array>
+    </dict></array>
+</dict>
+</plist>

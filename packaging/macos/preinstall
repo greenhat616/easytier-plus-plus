@@ -1,0 +1,82 @@
+#!/bin/bash -p
+@COMMON@
+[[ $3 == / ]] || fail "only the boot volume is supported"
+
+# Compare decimal fields, then beta < rc < final. Reject unknown builds.
+version_key() {
+    local pattern='^(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})(-(beta|rc)\.([1-9][0-9]?))?$'
+    [[ $1 =~ $pattern ]] || fail "unknown service version"
+    local major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+    local rank=200 number=${BASH_REMATCH[6]:-0}
+    case ${BASH_REMATCH[5]:-} in
+        beta) rank=$number ;;
+        rc) rank=$((100 + number)) ;;
+    esac
+    printf '%010d%010d%010d%03d' "$major" "$minor" "$patch" "$rank"
+}
+incoming=$(version_key '@VERSION@')
+check_version() {
+    local installed
+    installed=$(version_key "$1")
+    [[ $installed < $incoming || $installed == "$incoming" ]] || fail "refusing downgrade from $1"
+}
+
+legacy="$support/easytier-desk"
+inspect() {
+    local dir=$1 label=$2 binary=$3 image="$1/$3" journal="$1-maintenance/lifecycle.json" version
+    if present "$dir"; then directory "$dir"; fi
+    if present "$dir-maintenance"; then directory "$dir-maintenance"; fi
+    verify_job "$label" "$image"
+    if [[ $dir == "$root" ]] && present "$root/package-managed-service"; then
+        regular "$root/package-managed-service"
+        [[ ! -s "$root/package-managed-service" ]] || fail "invalid package marker"
+        regular "$root/package-version"
+        check_version "$(cat "$root/package-version")"
+        if present "$host"; then
+            regular "$host"
+            version=$("$host" --version)
+            [[ $version == "edpp-host "* ]] || fail "unknown packaged image"
+            check_version "${version#* }"
+        fi
+        ! present "$journal" || fail "unfinished CLI maintenance"
+        for path in "$root/edpp-ctl" "$root/uninstall" "$root/cores/@SHA@/easytier-core"; do
+            if present "$path"; then regular "$path"; fi
+        done
+        return
+    fi
+    if [[ $dir == "$root" ]]; then
+        for path in "$root/package-version" "$root/uninstall" "$root/edpp-ctl" "$root-maintenance/packaged-runtime.json"; do
+            ! present "$path" || fail "incomplete package installation: $path"
+        done
+    fi
+    if present "$image" || present "$daemon/$label.plist" || present "$journal" || present "$dir/state"; then
+        regular "$journal"
+        regular "$image"
+        version=$("$image" --version)
+        [[ $version == "$binary "* ]] || fail "unknown service image"
+        check_version "${version#* }"
+    fi
+}
+
+# Check both generations before stopping either one.
+for path in "$root" "$root/cores" "$root/cores/@SHA@"; do
+    if present "$path"; then directory "$path"; fi
+done
+inspect "$legacy" easytier-desk-host etd-host
+inspect "$root" edpp-host edpp-host
+stop_job easytier-desk-host
+stop_job edpp-host
+for dir in "$legacy" "$root"; do
+    if present "$dir-maintenance/lifecycle.json"; then
+        if [[ $dir == "$legacy" ]]; then
+            "$dir/etd-host" uninstall
+            file="$daemon/easytier-desk-host.plist"
+        else
+            "$host" uninstall
+            file=$plist
+        fi
+        for path in "$dir" "$file" "$dir-maintenance/lifecycle.json"; do
+            ! present "$path" || fail "previous uninstall incomplete, retry"
+        done
+    fi
+done
