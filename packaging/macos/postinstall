@@ -1,11 +1,18 @@
 #!/bin/bash -p
 @COMMON@
 [[ $3 == / ]] || fail "only the boot volume is supported"
+regular "$installing"
+guard=$installing
+original=$(cat "$guard")
+[[ $original == enabled || $original == disabled ]] || fail "invalid launchd policy record"
+trap 'restore_policy' EXIT
 directory "$root"
 regular "$host"
 regular "$root/edpp-ctl"
 regular "$plist"
 verify_job edpp-host "$host"
+restore_policy
+if [[ $original == disabled ]]; then exit 0; fi
 launchctl bootstrap system "$plist" || fail "bootstrap failed, repair and retry"
 end=$((SECONDS + 60))
 while (( SECONDS < end )); do

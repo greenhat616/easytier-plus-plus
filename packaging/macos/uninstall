@@ -1,8 +1,17 @@
 @COMMON@
+! present "$installing" || fail "installation in progress or interrupted, retry the installer"
 directory "$root"
 regular "$root/package-version"
 [[ $(cat "$root/package-version") == '@VERSION@' ]] || fail "use the installed uninstaller"
-regular "$root/package-managed-service"
+marker="$root/package-managed-service"
+if present "$marker"; then
+    regular "$marker"
+else
+    # Retry after file removal reached the marker but policy restoration failed.
+    regular "$removing"
+    ! present "$plist" && ! present "$root/state" && ! present "$maintenance/packaged-runtime.json" ||
+        fail "package marker missing, repair required"
+fi
 regular "$host"
 verify_job edpp-host "$host"
 core="$root/cores/@SHA@"
@@ -17,8 +26,17 @@ for file in "$plist" "$root"/{edpp-host,edpp-ctl,package-managed-service,package
     owned "$file"
     if present "$file"; then regular "$file"; fi
 done
+begin_transaction "$removing"
 stop_job edpp-host
-"$host" cleanup-runtime || fail "cleanup incomplete, keep the service files and retry uninstall"
+if present "$marker"; then
+    "$host" cleanup-runtime || fail "cleanup incomplete, keep the service files and retry uninstall"
+fi
+
+# Once cleanup succeeds keep the veto even on failure until the plist is gone.
+trap - EXIT
+rm -f "$plist"
+# Keep the runtime veto on later errors, but restore the launchd policy.
+trap 'restore_launchd' EXIT
 
 gui=org.easytier.easytierpp.gui
 app=/Applications/Easytier++.app
@@ -47,8 +65,10 @@ if pkgutil --pkg-info "$gui" >/dev/null 2>&1; then
     fi
     pkgutil --forget "$gui"
 fi
-rm -f "$plist" "$core/easytier-core" "$root/edpp-ctl"
+rm -f "$core/easytier-core" "$root/edpp-ctl"
 rmdir "$core" "$root/cores" 2>/dev/null || true
-rm -f "$host" "$root"/{package-managed-service,package-version,uninstall}
+rm -f "$root/package-managed-service"
+restore_policy
+rm -f "$host" "$root"/{package-version,uninstall}
 rmdir "$root" 2>/dev/null || true
 pkgutil --forget "$receipt"

@@ -1,7 +1,9 @@
 """Exercise the actual product archive on a disposable macOS runner."""
+import fcntl
 import os
 import plistlib
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from service import (
 )
 
 ROOT = Path("/Library/Application Support/easytierpp")
+MAINTENANCE = ROOT.with_name("easytierpp-maintenance")
 PLIST = Path("/Library/LaunchDaemons/edpp-host.plist")
 APP = Path("/Applications/Easytier++.app")
 TOOL = ROOT / "uninstall"
@@ -39,6 +42,11 @@ def pid():
     assert [p.pid for p in psutil.process_iter(["exe"]) if p.info["exe"] == process.exe()] == [current]
     assert command("launchctl", "print", "system/easytier-desk-host", check=False).returncode == 113
     return current
+
+
+def disabled():
+    settings = command("launchctl", "print-disabled", "system").stdout
+    return bool(re.search(r'"edpp-host"\s*=>\s*(disabled|true)', settings))
 
 
 def stopped():
@@ -71,7 +79,7 @@ def lifecycle():
     require_runner()
     assert sys.platform == "darwin" and not APP.exists() and not PLIST.exists()
     first, newer = (Path(os.environ[key]) for key in ("ETD_PKG_A", "ETD_PKG_B"))
-    os.environ["ETD_G2_PACKAGE_BIN"] = str(first.parent / "payload")
+    os.environ.setdefault("ETD_G2_PACKAGE_BIN", str(first.parent / "payload"))
     service = Service(package_payload=ROOT)
     index = service.state / "repair-index.json"
     ledger = service.state / "ledger.sqlite3"
@@ -82,6 +90,28 @@ def lifecycle():
         command(cli.installer, "install", timeout=300)
         serving(cli)
         old = install_key(index)
+        # Same path and version but a different executable inode. The live
+        # peer must remain untouched until its actual image is restored.
+        previous = pid()
+        original_image = cli.host.with_suffix(".original")
+        cli.host.rename(original_image)
+        try:
+            shutil.copy2(original_image, cli.host)
+            install(first, success=False)
+            assert psutil.pid_exists(previous)
+        finally:
+            original_image.replace(cli.host)
+        assert pid() == previous
+        # The historical uninstaller recursively removes its installation.
+        # A foreign file, even below a known directory, must stop the handoff.
+        extra = cli.cores / ".administrator-file"
+        extra.write_bytes(b"keep")
+        install(first, success=False)
+        assert extra.read_bytes() == b"keep" and install_key(index) == old
+        extra.unlink()
+        stopped()
+        cli.start()
+        serving(cli)
         previous = pid()
         install(first)
         assert verify(service, first) != previous
@@ -92,6 +122,18 @@ def lifecycle():
 
     with service.installed(install=replace_cli, uninstall=remove):
         original = install_key(index)
+        with (MAINTENANCE / "pkg.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert remove().returncode != 0
+            install(first, success=False)
+        # Simulate the interval between Installer scripts.
+        intent = MAINTENANCE / "package-installing"
+        intent.write_text("enabled")
+        try:
+            assert remove().returncode != 0
+        finally:
+            intent.unlink()
+        serving(service)
         # Moving the application to Trash must not stop the daemon.
         current = pid()
         moved = APP.with_name("Easytier++-removed.app")
@@ -135,6 +177,8 @@ def lifecycle():
             stopped()
             assert digest(ledger) == before and install_key(saved) == key
             assert TOOL.exists() and PLIST.exists() and service.host.exists()
+            assert not (MAINTENANCE / "package-removing").exists()
+            assert not disabled()
         finally:
             saved.rename(index)
         # Cleaning is terminal for serving. The context retries uninstall.
@@ -146,9 +190,41 @@ def lifecycle():
     assert command("dscl", ".", "-read", "/Groups/easytierpp", check=False).returncode != 0
     for receipt in RECEIPTS:
         assert command("pkgutil", "--pkg-info", receipt, check=False).returncode != 0
-    with service.installed(install=lambda: install(first), uninstall=remove):
+    def interrupted_initialization():
+        command("launchctl", "disable", "system/edpp-host")
+        install(first)
+        assert disabled()
+        stopped()
+        command("launchctl", "enable", "system/edpp-host")
+        service.state.mkdir(mode=0o700)
+        record = service.state / "installed-group"
+        record.touch(mode=0o600)
+        phase = MAINTENANCE / "packaged-runtime.json"
+        phase.write_text('"Initializing"')
+        service.start()
+        serving(service)
+        gid = int(record.read_text())
+        service.stop()
+        stopped()
+        # DirectoryService already committed creation, but Ready was never saved.
+        phase.write_text('"Initializing"')
+        service.start()
+        serving(service)
+        assert int(record.read_text()) == gid
+
+    with service.installed(install=interrupted_initialization, uninstall=remove):
         verify(service, first)
         assert not serving(service)["instances"]
+        service.stop()
+        stopped()
+        command("launchctl", "disable", "system/edpp-host")
+        # Even a direct run during the destructive window must fail.
+        guard = MAINTENANCE / "package-removing"
+        guard.write_text("disabled")
+        assert command(service.host, "run", "--mode", "service", check=False).returncode != 0
+        install(first, success=False)
+    assert disabled()
+    command("launchctl", "enable", "system/edpp-host")
     assert not ROOT.exists() and not PLIST.exists() and not APP.exists()
 
 

@@ -26,6 +26,62 @@ regular() { [[ -f $1 && $(stat -f %l "$1") == 1 ]] || fail "expected regular fil
 [[ $EUID == 0 ]] || fail "run as root"
 for parent in /Library "$support" "$daemon"; do directory "$parent"; done
 
+# Installer serializes product transactions, but the standalone uninstaller
+# can run at any time. Hold the BSD flock via the shell's inherited fd 9.
+# The durable intent bridges the gap between preinstall and postinstall.
+maintenance="$root-maintenance"
+if ! present "$maintenance"; then mkdir -m 700 "$maintenance"; fi
+directory "$maintenance"
+[[ $(stat -f %Lp "$maintenance") == 700 ]] || fail "unsafe maintenance directory"
+lock="$maintenance/pkg.lock"
+if present "$lock"; then regular "$lock"; fi
+exec 9>>"$lock"
+/usr/bin/env -i /usr/bin/perl -MFcntl=:flock -e 'open(my $fd, ">&=9") && flock($fd, LOCK_EX|LOCK_NB) or die "package maintenance busy\n"'
+installing="$maintenance/package-installing"
+removing="$maintenance/package-removing"
+
+policy() {
+    local settings
+    settings=$(launchctl print-disabled system)
+    awk '
+        BEGIN { policy = "enabled" }
+        $1 == "\"edpp-host\"" && $2 == "=>" {
+            if ($3 == "disabled" || $3 == "true") policy = "disabled"
+            else if ($3 != "enabled" && $3 != "false") exit 2
+        }
+        END { print policy }
+    ' <<< "$settings"
+}
+
+begin_transaction() {
+    local tmp
+    if present "$1"; then
+        regular "$1"
+        original=$(cat "$1")
+        [[ $original == enabled || $original == disabled ]] || fail "invalid launchd policy record"
+    else
+        original=$(policy)
+        tmp=$(mktemp "$maintenance/policy.XXXXXX")
+        printf '%s\n' "$original" > "$tmp"
+        mv "$tmp" "$1"
+    fi
+    guard=$1
+    trap 'restore_policy' EXIT
+    launchctl disable system/edpp-host
+    [[ $(policy) == disabled ]] || fail "could not disable edpp-host"
+}
+
+restore_launchd() {
+    if [[ $original == enabled ]]; then launchctl enable system/edpp-host; fi
+    [[ $(policy) == "$original" ]] || fail "could not restore edpp-host policy"
+}
+
+restore_policy() {
+    trap - EXIT
+    restore_launchd
+    rm -f "$guard"
+}
+
 # A missing job is normal on retry. Other launchd errors are fatal.
 job() {
     local rc
@@ -43,13 +99,28 @@ verify_job() {
            $(plutil -extract ProgramArguments.0 raw "$file") == "$image" &&
            $(plutil -extract ProgramArguments.1 raw "$file") == run &&
            $(plutil -extract ProgramArguments.2 raw "$file") == --mode &&
-           $(plutil -extract ProgramArguments.3 raw "$file") == service ]] ||
+           $(plutil -extract ProgramArguments.3 raw "$file") == service &&
+           $(plutil -extract ProgramArguments raw "$file") == 4 ]] ||
             fail "unexpected registration: $file"
     fi
     if info=$(job "$label"); then
         [[ -f $file && $info == *"program = $image"$'\n'* ]] || fail "unexpected loaded job: $label"
+        local args
+        args=$(awk '/^[[:space:]]*arguments = \{$/ { active=1; next }
+            active && /^[[:space:]]*}/ { exit }
+            active { sub(/^[[:space:]]+/, ""); print }' <<< "$info")
+        [[ $args == "$image"$'\nrun\n--mode\nservice' ]] || fail "unexpected loaded arguments: $label"
     else
         [[ $? == 1 ]] || fail "cannot inspect $label"
+    fi
+}
+
+job_pid() {
+    local info
+    if info=$(job "$1"); then
+        awk '$1 == "pid" && $2 == "=" {print $3; exit}' <<< "$info"
+    else
+        [[ $? == 1 ]] || fail "cannot inspect $1"
     fi
 }
 
@@ -58,12 +129,17 @@ stop_job() {
     if info=$(job "$label"); then
         pid=$(awk '$1 == "pid" && $2 == "=" {print $3; exit}' <<< "$info")
         [[ -z $pid || $pid =~ ^[1-9][0-9]*$ ]] || fail "unknown PID for $label"
+        if [[ $# == 2 && $pid != "${2:-}" ]]; then fail "job changed during verification: $label"; fi
+        if [[ $# == 2 && -n $pid ]]; then
+            if [[ $label == edpp-host ]]; then live_image "$pid" "$host"
+            else live_image "$pid" "$legacy/etd-host"; fi
+        fi
         launchctl bootout "system/$label" || fail "bootout failed for $label"
         while job "$label" >/dev/null || { [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; }; do
             (( SECONDS < end )) || fail "timed out stopping $label"
             sleep 1
         done
     else
-        [[ $? == 1 ]] || fail "cannot inspect $label"
+        [[ $? == 1 && -z ${2:-} ]] || fail "job disappeared or cannot be inspected: $label"
     fi
 }

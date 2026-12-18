@@ -35,6 +35,8 @@ if [[ $3 == sign ]]; then
     identity=(--sign "$ETD_MACOS_INSTALLER" --timestamp)
 fi
 
+# The installed CLI need not exist for a standalone/legacy installation.
+cp "$base/edpp-ctl" scripts/edpp-ctl
 pkgbuild --root service --install-location / --ownership recommended --scripts scripts \
     --version "$version" --identifier org.easytier.easytierpp.service service.pkg
 pkgbuild --analyze --root gui components.plist

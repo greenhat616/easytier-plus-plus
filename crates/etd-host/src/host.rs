@@ -773,6 +773,15 @@ fn require_ownership_data(layout: &HostLayout) -> Result<()> {
 }
 
 async fn prepare_packaged_runtime(layout: &HostLayout) -> Result<()> {
+    // Under both locks, before writing even the Initializing intent. Covers
+    // a manual start or a reboot after cleanup released its locks.
+    #[cfg(target_os = "macos")]
+    for guard in ["package-removing", "package-installing"] {
+        ensure!(
+            !path_present(&layout.maintenance.join(guard))?,
+            "package maintenance in progress"
+        );
+    }
     require_packaged_ownership(layout)?;
     NativeHostFilesystem.validate_packaged_cores(layout)?;
     let initializing = match PackagedRuntime::open(layout)? {

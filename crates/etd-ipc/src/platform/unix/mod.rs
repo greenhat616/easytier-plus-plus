@@ -347,18 +347,36 @@ pub(super) async fn connect(
         )?
     };
     #[cfg(target_os = "macos")]
-    let exe = match os::image(&stream, peer.pid) {
-        Ok(image) => verify_image(&expect.exe_dir, &image)?,
-        Err(e)
-            if proof.privileged
-                && matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
-                ) =>
+    let exe = if let Some(expected) = std::env::var_os("ETD_PKG_EXPECT_PID") {
+        // Installer probe only. Bind *every* reconnect to the launchd PID.
+        // Never accept the normal unreadable-image fallback in this mode.
+        if !proof.privileged
+            || !Uid::effective().is_root()
+            || expected.to_str().and_then(|s| s.parse().ok()) != Some(peer.pid)
         {
-            PathBuf::new()
+            return Err(denied("unexpected installer probe peer"));
         }
-        Err(e) => return Err(denied(e)),
+        let image = os::image(&stream, peer.pid).map_err(denied)?;
+        let legacy = Path::new("/Library/Application Support/easytier-desk");
+        if expect.exe_dir == legacy && path == legacy.join("run/host.sock") {
+            verify_named_image(legacy, &image, "etd-host")?
+        } else {
+            verify_image(&expect.exe_dir, &image)?
+        }
+    } else {
+        match os::image(&stream, peer.pid) {
+            Ok(image) => verify_image(&expect.exe_dir, &image)?,
+            Err(e)
+                if proof.privileged
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                    ) =>
+            {
+                PathBuf::new()
+            }
+            Err(e) => return Err(denied(e)),
+        }
     };
     Ok((Box::new(stream), ServerIdentity { peer, exe }))
 }
