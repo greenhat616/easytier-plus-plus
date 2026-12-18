@@ -569,8 +569,16 @@ impl UiController {
         .detach();
     }
 
-    /// Invokes [`ServiceInstaller::install`] off the UI thread; on success connects
-    /// to [`HostMode::Service`].
+    pub(crate) fn package_manages_service(&self) -> bool {
+        self.installer.package_manages_service()
+    }
+
+    pub(crate) fn open_service_packages(&self, cx: &App) {
+        cx.open_url("https://github.com/greenhat616/easytier-plus-plus/releases");
+    }
+
+    /// Hands off a packaged service to the platform installer. For legacy
+    /// installations, connects to the service after the installer succeeds.
     pub fn request_service_install(&self, cx: &mut App) {
         if self.model.read(cx).settings_read_only()
             || matches!(
@@ -582,6 +590,10 @@ impl UiController {
                 Some(InstallStatus::InProgress)
             )
         {
+            return;
+        }
+        if self.package_manages_service() {
+            self.open_service_packages(cx);
             return;
         }
         self.model.update(cx, |m, cx| {

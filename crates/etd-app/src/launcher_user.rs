@@ -243,6 +243,7 @@ enum Reach {
 
 pub struct LocalHostLauncher {
     service: Option<ServiceHostConfig>,
+    service_resolver: Option<fn() -> io::Result<ServiceHostConfig>>,
     user: Option<UserHostConfig>,
     connectors: Arc<dyn ConnectorFactory>,
     spawner: Arc<dyn HostSpawner>,
@@ -274,12 +275,30 @@ impl LocalHostLauncher {
     ) -> Self {
         Self {
             service,
+            service_resolver: None,
             user,
             connectors,
             spawner,
             timings,
             child: Mutex::new(None),
             session: None,
+        }
+    }
+
+    /// Resolve the current service image on each probe or explicit connection.
+    /// The composition root can follow a native package replacing an older
+    /// service without relaxing the expected image of an existing connection.
+    /// It also supplies the session's registration and cleanup checks.
+    pub fn with_service_resolver(mut self, resolve: fn() -> io::Result<ServiceHostConfig>) -> Self {
+        self.service = None;
+        self.service_resolver = Some(resolve);
+        self
+    }
+
+    fn service_config(&self) -> Result<Option<ServiceHostConfig>, LaunchError> {
+        match self.service_resolver {
+            Some(resolve) => resolve().map(Some).map_err(launch_io),
+            None => Ok(self.service.clone()),
         }
     }
 
@@ -323,7 +342,7 @@ impl LocalHostLauncher {
     }
 
     async fn ensure_service(&self) -> Result<HostTarget, LaunchError> {
-        let config = self.service.as_ref().ok_or(LaunchError::NotInstalled)?;
+        let config = self.service_config()?.ok_or(LaunchError::NotInstalled)?;
         let deadline = Instant::now() + self.timings.startup;
         loop {
             match self.reach(&config.endpoint, &config.expectation).await {
@@ -604,7 +623,7 @@ impl HostLauncher for LocalHostLauncher {
     /// The service when it answers or is installed, else a session host or a
     /// user host that is already running. Never starts anything.
     async fn probe(&self) -> Result<Option<HostTarget>, LaunchError> {
-        if let Some(service) = &self.service {
+        if let Some(service) = self.service_config()? {
             match self.reach(&service.endpoint, &service.expectation).await {
                 Reach::Verified => return Ok(Some(service.target())),
                 Reach::Denied(_) => return Err(LaunchError::NotAuthorized),

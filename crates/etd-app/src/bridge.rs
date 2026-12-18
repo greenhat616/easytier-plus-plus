@@ -1304,6 +1304,30 @@ impl Actor {
             self.record_simple_failure(join.instance, SimpleJoinFailure::RoomIdentityChanged);
             return;
         }
+        let saved = (creating && join.host == HostMode::Service)
+            .then(|| {
+                self.store
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.instance_id == join.instance)
+            })
+            .flatten();
+        if let Some(profile) = saved {
+            if profile.spec.network_name != join.view.room_name {
+                self.record_simple_failure(join.instance, SimpleJoinFailure::RoomIdentityChanged);
+                return;
+            }
+            // A profile has no credential. The lobby asks for a new password
+            // before submitting a restore; recheck in case the room vanished
+            // between the click and the synchronized snapshot.
+            if join.password.is_none() || explicitly_passwordless {
+                self.record_simple_failure(
+                    join.instance,
+                    SimpleJoinFailure::ReconnectPasswordRequired,
+                );
+                return;
+            }
+        }
         let mut view = join.view;
         if creating
             && !self
@@ -1312,7 +1336,7 @@ impl Actor {
         {
             view.enable_udp_broadcast_relay = false;
         }
-        let draft = Box::new(match existing {
+        let draft = Box::new(match existing.or(saved.map(|profile| &profile.spec)) {
             Some(spec) => view.apply_draft(join.instance, spec, join.password, Desired::Running),
             None => view.create_draft(join.instance, join.password, Desired::Running),
         });

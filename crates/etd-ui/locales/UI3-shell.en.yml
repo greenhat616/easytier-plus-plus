@@ -6,6 +6,7 @@ UI3-shell.join.selection_changed_after_apply: "The background service accepted t
 UI3-shell.join.preferences_unavailable: "Easytier++ could not save the room selection. Check the preferences warning and review your networks in Professional mode before retrying."
 UI3-shell.status.access: "Your access: %{role}"
 UI3-shell.status.details: "Background service"
+UI3-shell.status.service_reconnect: "Replacing the old service clears networks and passwords saved only there. Open a saved profile, enter its network secret and choose Save & Start. Re-enter or import the configuration for networks that have no local profile."
 UI3-shell.status.installation: "Background service: %{state}"
 UI3-shell.status.open_logs: "Open background service logs"
 UI3-shell.status.protocol: "Communication version: %{major}.%{minor}"

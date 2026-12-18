@@ -114,6 +114,9 @@ pub(in crate::pages::simple) fn diagnostic(
                 SimpleJoinFailure::HostOrRoleMismatch => t!("UI1-ui.join_host_or_role"),
                 SimpleJoinFailure::RoomIdentityChanged => t!("UI2-lobby.join_identity_changed"),
                 SimpleJoinFailure::RoomAlreadyActive => t!("UI1-ui.join_room_active"),
+                SimpleJoinFailure::ReconnectPasswordRequired => {
+                    t!("UI2-lobby.reconnect_password_required")
+                }
             }),
         ),
         SimpleBanner::PermissionDenied => (Error, plain(t!("error.permission_denied"))),

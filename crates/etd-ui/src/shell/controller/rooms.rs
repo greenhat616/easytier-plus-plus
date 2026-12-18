@@ -11,7 +11,7 @@ use etd_app::{
             InviteLink, RoomSwitch, invite_link, remember_connected_room, verified_room_instance,
         },
     },
-    ui_prefs::UiMode,
+    ui_prefs::{UiMode, service_snapshot_ready},
 };
 use etd_contract::{Desired, HostMode, HostPhase, InstanceId, NetworkSpec, RequestId, Role};
 use gpui_kit::App;
@@ -23,7 +23,7 @@ pub(super) struct RoomSession {
     feedback: Option<JoinFeedback>,
 }
 
-// Local transport and preference refusals precede an actor failure. Do not
+// Local validation and preference refusals precede an actor failure. Do not
 // retain the rejected command: it may hold a password and invitation servers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JoinFeedback {
@@ -31,6 +31,7 @@ enum JoinFeedback {
     SelectionChanged,
     SelectionChangedAfterApply,
     PreferencesUnavailable,
+    ReconnectPasswordRequired,
 }
 
 struct RoomIdentity {
@@ -228,6 +229,10 @@ impl UiController {
                 "simple-join-preferences",
                 t!("UI3-shell.join.preferences_unavailable"),
             ),
+            JoinFeedback::ReconnectPasswordRequired => (
+                "simple-reconnect-password-required",
+                t!("UI2-lobby.reconnect_password_required"),
+            ),
         })
     }
 
@@ -344,17 +349,28 @@ impl UiController {
         // An offline profile identifies the selected room but cannot confirm
         // it is open. Only the live host can establish that for an invitation.
         let explicitly_passwordless = password.as_ref().is_some_and(|p| p == &Secret::new(""));
-        let offline = selected.filter(|id| {
-            matches!(
-                store.link,
-                HostLink::Idle | HostLink::Closed | HostLink::NoHost | HostLink::LaunchFailed(_)
-            ) && !explicitly_passwordless
-                && store.unverified_host.is_none()
-                && store.profiles.iter().any(|p| {
-                    &p.instance_id == *id
-                        && p.spec.network_name == view.room_name
-                        && p.spec.peers == view.servers
-                })
+        let saved = selected.and_then(|id| {
+            store.profiles.iter().find(|profile| {
+                &profile.instance_id == id && profile.spec.network_name == view.room_name
+            })
+        });
+        let offline = matches!(
+            store.link,
+            HostLink::Idle | HostLink::Closed | HostLink::NoHost | HostLink::LaunchFailed(_)
+        ) && store.unverified_host.is_none();
+        if host == HostMode::Service && offline && saved.is_some() {
+            self.send_command(UserCommand::Connect(HostMode::Service));
+            return;
+        }
+        let restoring = host == HostMode::Service
+            && saved.is_some_and(|profile| store.instance(&profile.instance_id).is_none())
+            && service_snapshot_ready(store);
+        if restoring && (password.is_none() || explicitly_passwordless) {
+            self.refuse_join(JoinFeedback::ReconnectPasswordRequired, cx);
+            return;
+        }
+        let saved_room = saved.filter(|profile| {
+            restoring || (offline && !explicitly_passwordless && profile.spec.peers == view.servers)
         });
         // The host snapshot itself can confirm an open room. Keep only an
         // explicitly supplied password for a protected room's invitation.
@@ -363,7 +379,7 @@ impl UiController {
             .filter(|_| !explicitly_passwordless)
             .and_then(|p| invite_link(&view, p).ok());
         let instance = verified_room_instance(store, host, selected, &view, password.as_ref())
-            .or_else(|| offline.cloned())
+            .or_else(|| saved_room.map(|profile| profile.instance_id.clone()))
             .unwrap_or_else(etd_app::new_instance_id);
         let command = UserCommand::ConnectSimple {
             host,
@@ -648,6 +664,65 @@ mod tests {
             None
         }
         fn remove(&mut self) {}
+    }
+
+    #[gpui_kit::test]
+    fn reconnect_on_empty_service_requires_a_password_and_reuses_the_saved_id(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let (commands, received) = async_channel::unbounded();
+            let (_, states) = async_channel::bounded(1);
+            let ctrl = UiController::new_for_window(
+                etd_app::AppBridge { commands, states },
+                None,
+                Box::new(TestTray),
+                std::sync::Arc::new(crate::composition::PlatformServiceInstaller::with_parts(
+                    None, None, false,
+                )),
+                false,
+                std::rc::Rc::new(|_| {}),
+                cx,
+            );
+            let instance = etd_app::new_instance_id();
+            let room = RoomDraft::generate(&SimpleView::new_room("Room".into(), "Computer".into()));
+            let mut store = stopped_room_store(&instance);
+            store.instances.clear();
+            store.profiles.push(etd_app::Profile {
+                instance_id: instance.clone(),
+                spec: room.view.create_spec(None).0,
+                updated_at: Default::default(),
+            });
+            ctrl.model.update(cx, |model, _| {
+                model.mode = Some(UiMode::Simple);
+                model.simple_instance = Some(instance.clone());
+                model.pick_on_entry = false;
+                model.store = store;
+            });
+            for password in [None, Some(Secret::new(""))] {
+                ctrl.join_room(room.view.clone(), password, false, cx);
+                assert_eq!(
+                    ctrl.join_feedback().map(|(id, _)| id),
+                    Some("simple-reconnect-password-required")
+                );
+                assert!(received.is_empty());
+            }
+            ctrl.join_room(room.view, Some(room.password), false, cx);
+            assert!(matches!(
+                received.try_recv().unwrap(),
+                UserCommand::ConnectSimple {
+                    host: HostMode::Service,
+                    instance: id,
+                    password: Some(_),
+                    ..
+                } if id == instance
+            ));
+            assert!(
+                std::iter::from_fn(|| received.try_recv().ok())
+                    .all(|command| matches!(command, UserCommand::WatchMembers(_)))
+            );
+        });
     }
 
     #[gpui_kit::test]

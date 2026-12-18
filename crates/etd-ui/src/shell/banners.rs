@@ -16,6 +16,7 @@ use etd_app::{
     HostLink, LaunchFailure, LaunchFailureKind, Operation, OperationKind, OperationStatus,
     SyncState, UserCommand,
     pro::vm::{HostHint, ProVm, ReadOnlyReason, SystemPage, read_only_reason},
+    ui_prefs::service_snapshot_ready,
     window_tray::ExitReason,
 };
 use etd_contract::{HostMode, HostPhase, InstanceId, Role as HostRole, capability};
@@ -298,6 +299,9 @@ pub fn render_banners(
     if let Some((id, hint)) = pro_host_hint(view, &vm, cx) {
         add(id, hint);
     }
+    if let Some(bar) = render_service_reconnect(view, cx) {
+        add("pro-service-reconnect", bar);
+    }
 
     let (
         reconnecting_attempt,
@@ -482,6 +486,27 @@ pub fn render_banners(
         stack
     };
     stack.into_any_element()
+}
+
+#[inline(never)]
+fn render_service_reconnect(view: &MainView, cx: &App) -> Option<AnyElement> {
+    let store = &view.controller.model.read(cx).store;
+    (service_snapshot_ready(store)
+        && (store.instances.is_empty()
+            || store
+                .profiles
+                .iter()
+                .any(|profile| store.instance(&profile.instance_id).is_none()))
+        && view.controller.package_manages_service())
+    .then(|| {
+        FluentInfoBar::new(
+            "pro-service-reconnect",
+            InfoSeverity::Informational,
+            t!("UI3-shell.status.service_reconnect"),
+        )
+        .status()
+        .render(cx)
+    })
 }
 
 fn verified_snapshot(model: &UiModel) -> bool {

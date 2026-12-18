@@ -318,6 +318,62 @@ fn simple_join_launches_chosen_host_and_applies_preset_once_then_quit_stops_that
 }
 
 #[test]
+fn saved_simple_room_reconnects_on_empty_service_with_a_fresh_password() {
+    let instance = InstanceId(id(3));
+    let room = RoomDraft::generate(&SimpleView::new_room("Room".into(), "Computer".into()));
+    let (mut spec, _) = room.view.create_spec(None);
+    spec.mtu = 1380;
+    let profiles = Arc::new(FakeProfileStore::new(vec![Profile {
+        instance_id: instance.clone(),
+        spec,
+        updated_at: Default::default(),
+    }]));
+    let mut app = App::with(HostMode::Service, profiles);
+    app.host.set_snapshot(snapshot(4, 0, vec![]));
+    app.connect(HostMode::Service);
+    app.wait("local profile loaded", |_, store| {
+        !store.profiles.is_empty()
+    });
+
+    let join = |password| UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: instance.clone(),
+        view: room.view.clone(),
+        password,
+    };
+    app.send(join(None));
+    app.wait("password required", |_, store| {
+        store.simple_join_failure
+            == Some((
+                instance.clone(),
+                SimpleJoinFailure::ReconnectPasswordRequired,
+            ))
+    });
+    assert!(app.host.mutations().is_empty());
+
+    let command = join(Some(room.password.clone()));
+    app.send(command.clone());
+    app.send(command);
+    app.wait_operation(0, "reconnect accepted", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("expected a single Apply");
+    };
+    assert_eq!(request.instance_id, instance.0);
+    assert_eq!(request.desired(), Desired::Running);
+    let header = request.header.as_ref().unwrap();
+    assert_eq!(header.expected_revision, 4);
+    assert!(!header.request_id.is_empty());
+    let sent = request.spec.as_ref().unwrap();
+    assert_eq!(sent.mtu, 1380);
+    assert!(sent.network_secret.as_deref() == Some(room.password_text()));
+    app.wait("secret-free profile persisted", |app, _| {
+        !app.profiles.saved().is_empty()
+    });
+    assert!(app.profiles.profiles()[0].spec.network_secret.is_none());
+}
+
+#[test]
 fn simple_join_preserves_latest_snapshot_including_contract_1_1_rows() {
     let mut app = App::start(HostMode::Service);
     let mut existing = view(1, Desired::Stopped, InstanceState::Stopped);

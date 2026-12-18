@@ -27,7 +27,7 @@ use etd_client::{
 };
 use etd_contract::HostMode;
 use etd_ipc::{OsUserId, platform::LocalConnector};
-use etd_sysfx_os::service::{NativeServiceManager, ServiceManager};
+use etd_sysfx_os::service::{self, NativeServiceManager, ServiceManager};
 
 /// Marker phrase used when an elevated process refuses to start a user-mode host.
 pub const ELEVATED_USER_HOST_MESSAGE: &str =
@@ -87,6 +87,23 @@ impl HostLauncher for ElevatedAwareLauncher {
         if self.elevated && want == HostMode::User {
             return Err(LaunchError::Spawn(ELEVATED_USER_HOST_MESSAGE.to_owned()));
         }
+        #[cfg(windows)]
+        if want == HostMode::ElevatedSession {
+            let check = |error: io::Error| LaunchError::Io(error.to_string());
+            if NativeServiceManager.is_registered().map_err(check)? {
+                return self.inner.ensure(HostMode::Service).await;
+            }
+            if service::service_state_exists().map_err(check)? {
+                return Err(LaunchError::SessionRefused(
+                    etd_app::SessionRefusal::ServiceInstalled,
+                ));
+            }
+            if service::legacy_service_present().map_err(check)? {
+                return Err(LaunchError::Spawn(
+                    etd_app::launcher_session::LEGACY_SERVICE_REFUSAL_MESSAGE.into(),
+                ));
+            }
+        }
         self.inner.ensure(want).await
     }
 }
@@ -114,9 +131,20 @@ pub fn sibling_host_binary() -> Option<PathBuf> {
 
 /// Expected protected path of an installed service `etd-host` executable.
 pub fn installed_service_binary() -> Option<PathBuf> {
-    etd_sysfx_os::service::installed_host_dir()
-        .ok()
-        .map(|dir| dir.join(host_binary_name()))
+    service_program().ok()
+}
+
+fn service_program() -> io::Result<PathBuf> {
+    let dir = if service::packaged_service_present()? {
+        service::packaged_host_dir()?
+    } else {
+        service::installed_host_dir()?
+    };
+    Ok(dir.join(host_binary_name()))
+}
+
+fn service_config() -> io::Result<ServiceHostConfig> {
+    service_program().map(ServiceHostConfig::standard)
 }
 
 /// Constructs the real [`TomlProfileStore`] at the user's configuration directory.
@@ -135,13 +163,13 @@ pub fn default_profile_store() -> io::Result<Arc<dyn ProfileStore>> {
 pub fn build_local_services() -> io::Result<(AppServices, bool)> {
     TomlProfileStore::migrate_legacy_user_config();
     let elevated = is_process_elevated();
-    let service = installed_service_binary().map(ServiceHostConfig::standard);
     let user = if elevated {
         None
     } else {
         sibling_host_binary().and_then(|program| UserHostConfig::standard(program).ok())
     };
-    let mut local_launcher = LocalHostLauncher::new(service, user);
+    let mut local_launcher =
+        LocalHostLauncher::new(None, user).with_service_resolver(service_config);
     if let Some(session) = session_parts() {
         local_launcher = local_launcher.with_session(session);
     }
@@ -347,6 +375,11 @@ impl SessionCleaner for PlatformSessionCleaner {
 /// Injectable service installer invoked when the user accepts the UI's offer to
 /// install the system service (`NotInstalled` or elevated user-host refusal).
 pub trait ServiceInstaller: Send + Sync {
+    /// Whether this installation is maintained by the platform package tool.
+    fn package_manages_service(&self) -> bool {
+        false
+    }
+
     /// Runs `etd-host install --allow-user <current-user>` (blocking; called on a
     /// background executor off the GPUI UI thread).
     fn install(&self) -> Result<(), Diagnostic>;
@@ -411,10 +444,26 @@ impl PlatformServiceInstaller {
         }
         Ok((binary, args))
     }
+
+    fn require_legacy_installation(&self) -> Result<(), Diagnostic> {
+        match service::packaged_service_present() {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(Diagnostic::new(t!("UI2-settings.package_managed"), "")),
+            Err(error) => Err(Diagnostic::new(
+                t!("UI2-settings.package_marker_unreadable"),
+                error.to_string(),
+            )),
+        }
+    }
 }
 
 impl ServiceInstaller for PlatformServiceInstaller {
+    fn package_manages_service(&self) -> bool {
+        matches!(service::packaged_service_present(), Ok(true))
+    }
+
     fn install(&self) -> Result<(), Diagnostic> {
+        self.require_legacy_installation()?;
         let (binary, args) = self.resolved_args()?;
         if self.elevated {
             return run_direct(&binary, &args);
@@ -423,9 +472,12 @@ impl ServiceInstaller for PlatformServiceInstaller {
     }
 
     fn uninstall(&self) -> Result<(), Diagnostic> {
+        self.require_legacy_installation()?;
         // Resolve the installed protected path, never an executable from
         // a profile, the current directory, or the user's chosen input.
-        let binary = installed_service_binary()
+        let binary = service::installed_host_dir()
+            .ok()
+            .map(|dir| dir.join(host_binary_name()))
             .filter(|path| path.is_file())
             .ok_or_else(|| Diagnostic::new(t!("UI2-settings.uninstall_binary_missing"), ""))?;
         let args = ["uninstall".to_owned()];

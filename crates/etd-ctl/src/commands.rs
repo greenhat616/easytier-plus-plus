@@ -10,7 +10,7 @@ use etd_client::{
     new_request_id,
 };
 use etd_contract::{
-    Desired, InstanceState, Negotiated, Receipt,
+    Desired, HostPhase, InstanceState, Negotiated, Receipt,
     v1::{
         ApplyRequest, ClientKind, MutationHeader, RetryStartRequest, SetDesiredRequest,
         StreamLogsRequest,
@@ -18,7 +18,13 @@ use etd_contract::{
 };
 use etd_ipc::platform::LocalConnector;
 use futures_util::StreamExt;
-use std::{future::Future, io::Read, path::Path, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::time::{sleep, timeout};
 
 /// Times an unanswered state change is sent again, unchanged.
@@ -30,6 +36,7 @@ struct Ctl {
     negotiated: Negotiated,
     wait: Duration,
     json: bool,
+    bundled_cli: Option<PathBuf>,
 }
 
 pub async fn run(cli: Cli) -> Result<(), CtlError> {
@@ -45,9 +52,13 @@ pub async fn run(cli: Cli) -> Result<(), CtlError> {
         _ => None,
     };
     let endpoint = target::endpoint(cli.host, cli.endpoint)?;
-    let connector = LocalConnector {
-        expectation: target::expectation(cli.host, cli.host_dir)?,
-    };
+    let (expectation, packaged) = target::expectation(cli.host, cli.host_dir)?;
+    let bundled_cli = packaged.then(|| {
+        expectation
+            .exe_dir
+            .join(format!("edpp-ctl{}", std::env::consts::EXE_SUFFIX))
+    });
+    let connector = LocalConnector { expectation };
     let wait = Duration::from_secs(cli.timeout);
     let defaults = ClientOptions::default();
     let options = ClientOptions {
@@ -64,6 +75,7 @@ pub async fn run(cli: Cli) -> Result<(), CtlError> {
         negotiated,
         wait,
         json: cli.json,
+        bundled_cli,
     };
     match cli.command {
         Command::Status { instance } => ctl.status(instance).await,
@@ -170,6 +182,19 @@ fn read_spec(args: &ApplyArgs) -> Result<spec::ParsedSpec, CtlError> {
 impl Ctl {
     async fn status(&self, instance: Option<String>) -> Result<(), CtlError> {
         let mut snapshot = self.client.snapshot().await?;
+        if !self.json
+            && snapshot.phase() == HostPhase::Serving
+            && snapshot.instances.is_empty()
+            && let Some(binary) = &self.bundled_cli
+        {
+            let prefix = if cfg!(windows) { "& " } else { "" };
+            output::warning(&format!(
+                "The service has no networks. Replacing a legacy service clears its saved networks and passwords. \
+                 To reconnect using the original configuration and instance ID, run \
+                 {prefix}\"{}\" --host service apply -f network.json --instance network-id --start",
+                binary.display()
+            ));
+        }
         if let Some(id) = instance {
             snapshot
                 .instances
@@ -240,6 +265,8 @@ impl Ctl {
             (_, true) => Desired::Stopped,
             _ => Desired::Unspecified,
         };
+        let mut replay = args.replay;
+        let restoring = self.bundled_cli.is_some() && args.instance.is_some();
         let instance_id = args.instance.unwrap_or_else(|| new_request_id().0);
         let flag = format!("--instance {instance_id}");
         let spec = parsed.spec;
@@ -253,7 +280,23 @@ impl Ctl {
             .filter(|secret| !secret.is_empty())
             .map(str::to_owned)
             .collect();
-        let header = self.header(args.replay).await.map_err(|error| {
+        let prepare = async {
+            if restoring && spec.network_secret.is_none() {
+                let snapshot = self.client.snapshot().await?;
+                if !snapshot
+                    .instances
+                    .iter()
+                    .any(|view| output::instance_id(view) == instance_id)
+                {
+                    return Err(CtlError::Input(
+                        "the service has no saved secret for this instance; supply network_secret in the configuration, or explicitly set it to an empty string for an open network".to_owned(),
+                    ));
+                }
+                replay.expected_revision.get_or_insert(snapshot.revision);
+            }
+            self.header(replay).await
+        };
+        let header = prepare.await.map_err(|error| {
             if key_bearing {
                 error.withheld(&rows)
             } else {
