@@ -409,6 +409,10 @@ class Service:
                 self.report_stop_logs(offsets)
         elif sys.platform == "darwin":
             self.call("launchctl", "bootout", "system/edpp-host")
+            # bootout can return before launchd removes the job.
+            eventually("launchd job removal",
+                       lambda: command("launchctl", "print", "system/edpp-host", check=False).returncode,
+                       lambda code: code == 113)
         else:
             self.call("systemctl", "stop", "edpp-host.service")
 
