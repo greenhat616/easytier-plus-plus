@@ -491,8 +491,17 @@ retry the same command. The installer and uninstaller never remove shared
 directories recursively. The host owns its private state and IPC directory.
 
 Build on the target Mac with Xcode command line tools. Set `ETD_BUILD_VERSION`
-when compiling if overriding the package version. The default and hosted CI
-builds are unsigned. For a signed build use `--sign-hook developer-id` with
+when compiling if overriding the package version. Unsigned manual runs exercise the PKG on a fresh smoke runner. Signed
+runs (including tags) omit macOS unless the repository variable
+`ETD_MACOS_SIGNING` is `true`. Enable it only after provisioning the
+`apple-signing` environment with the two Developer ID identities in
+`APPLE_IDENTITIES_P12_BASE64`, its `APPLE_IDENTITIES_PASSWORD`, the
+`APPLE_ACCOUNT` and `APPLE_APP_PASSWORD` secrets, and the `APPLE_TEAM_ID`,
+`APPLE_APPLICATION_IDENTITY` and `APPLE_INSTALLER_IDENTITY` variables. A failed
+signature, ticket or smoke check then blocks publication. The checksum job
+verifies the same archive digest as the smoke runner.
+
+For a local signed build use `--sign-hook developer-id` with
 `ETD_MACOS_APPLICATION` and `ETD_MACOS_INSTALLER` naming Developer ID identities
 in the Keychain and `ETD_NOTARY_PROFILE` naming a stored notarytool profile.
 The build signs the app, host, CLI, uninstaller and installer, submits the

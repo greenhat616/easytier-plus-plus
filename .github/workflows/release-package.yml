@@ -41,11 +41,22 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       next: ${{ steps.version.outputs.next }}
+      macos: ${{ steps.macos.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
+      - id: macos
+        env:
+          APPLE_CONFIGURED: ${{ vars.ETD_MACOS_SIGNING }}
+        run: |
+          mode=unsigned
+          if [[ $ETD_SIGNING_ENABLED == true ]]; then
+            mode=omit
+            if [[ $APPLE_CONFIGURED == true ]]; then mode=signed; fi
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       # A tag builds the workspace version, and must name it: v<version>,
       # or a beta or release candidate of it, v<version>-beta.N / -rc.N
       # (N 1-99; topic#159). Any other run
@@ -311,11 +322,17 @@ jobs:
 
   package-macos:
     needs: version
+    if: needs.version.outputs.macos != 'omit'
     runs-on: macos-latest
     timeout-minutes: 90
+    environment: ${{ needs.version.outputs.macos == 'signed' && 'apple-signing' || '' }}
+    outputs:
+      core: ${{ steps.build.outputs.core }}
+      digest: ${{ steps.build.outputs.digest }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
       NEXT: ${{ needs.version.outputs.next }}
+      MODE: ${{ needs.version.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -323,39 +340,107 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-tools
         with:
-          tools: protoc python
-      - name: Build and inspect both macOS packages
+          tools: protoc
+      - name: Prepare Developer ID identities and notary profile
+        if: env.MODE == 'signed'
+        env:
+          IDENTITIES: ${{ secrets.APPLE_IDENTITIES_P12_BASE64 }}
+          IMPORT_PASSWORD: ${{ secrets.APPLE_IDENTITIES_PASSWORD }}
+          APPLE_ACCOUNT: ${{ secrets.APPLE_ACCOUNT }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          python=$(mise which python)
-          "$python" -m pip install --require-hashes -r .github/scripts/tier3-requirements.txt
+          keychain="$RUNNER_TEMP/developer-id.keychain-db"
+          pass=$(openssl rand -hex 32)
+          security create-keychain -p "$pass" "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          printf '%s' "$IDENTITIES" | base64 -D | security import /dev/stdin -f pkcs12 \
+            -k "$keychain" -P "$IMPORT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
+          xcrun notarytool store-credentials etd-notary --apple-id "$APPLE_ACCOUNT" \
+            --team-id "$TEAM" --password "$APPLE_PASSWORD"
+      - name: Build the release PKG and smoke upgrade
+        id: build
+        env:
+          ETD_MACOS_APPLICATION: ${{ vars.APPLE_APPLICATION_IDENTITY }}
+          ETD_MACOS_INSTALLER: ${{ vars.APPLE_INSTALLER_IDENTITY }}
+          ETD_NOTARY_PROFILE: etd-notary
+        run: |
+          set -euo pipefail
           cargo run --locked -p xtask -- fetch-cores --target host --github-env ETD_RELEASE_CORE
           core=$(sed -n 's/^ETD_RELEASE_CORE=//p' "$GITHUB_ENV" | tail -n1)
-          sha=$(shasum -a 256 "$core" | cut -d' ' -f1)
-          echo "ETD_G2_SHA=$sha" >> "$GITHUB_ENV"
+          echo "core=$(shasum -a 256 "$core" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           for pair in "A:$VERSION" "B:$NEXT"; do
             version=${pair#*:}
             out="$RUNNER_TEMP/pkg-${pair%:*}"
+            hook=none
+            if [[ $MODE == signed && $version == "$VERSION" ]]; then hook=developer-id; fi
             ETD_BUILD_VERSION="$version" cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
-            cargo run --locked -p xtask -- dist --out "$out" --package-version "$version"
-            pkg="$out/aarch64-apple-darwin/easytierpp-$version-aarch64.pkg"
-            pkgutil --expand-full "$pkg" "$out/expanded"
-            "$python" -I "$FIXTURE_CHECK" --upstream-sha256 "$sha" "$out/expanded"
-            echo "ETD_PKG_${pair%:*}=$pkg" >> "$GITHUB_ENV"
+            cargo run --locked -p xtask -- dist --out "$out" --package-version "$version" --sign-hook "$hook"
           done
-      - name: Replace a CLI installation, upgrade and uninstall the release PKG
-        run: |
-          set -euo pipefail
-          sudo env "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
-            "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" ETD_G2_CI=1 \
-            "ETD_G2_SHA=$ETD_G2_SHA" "ETD_G2_BIN=$(dirname "$ETD_PKG_A")/payload" \
-            "ETD_PKG_A=$ETD_PKG_A" "ETD_PKG_B=$ETD_PKG_B" \
-            "$(mise which python)" -B -u crates/etd-testkit/tests/tier3/pkg.py
+          echo "digest=$(shasum -a 256 "$RUNNER_TEMP"/pkg-A/*/*.pkg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Remove the temporary signing keychain
+        if: always() && env.MODE == 'signed'
+        run: security delete-keychain "$RUNNER_TEMP/developer-id.keychain-db"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-macos
           path: ${{ runner.temp }}/pkg-A/aarch64-apple-darwin/*.pkg
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-macos
+          path: ${{ runner.temp }}/pkg-B/aarch64-apple-darwin/*.pkg
+          if-no-files-found: error
+
+  smoke-macos:
+    needs: [version, package-macos]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      ETD_G2_SHA: ${{ needs.package-macos.outputs.core }}
+      DIGEST: ${{ needs.package-macos.outputs.digest }}
+      MODE: ${{ needs.version.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: python
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos
+          path: ${{ runner.temp }}/pkg-A
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smoke-macos
+          path: ${{ runner.temp }}/pkg-B
+      - name: Verify the downloaded archive and exercise its installer and uninstaller
+        run: |
+          set -euo pipefail
+          python=$(mise which python)
+          "$python" -m pip install --require-hashes -r .github/scripts/tier3-requirements.txt
+          a=$(echo "$RUNNER_TEMP"/pkg-A/*.pkg)
+          b=$(echo "$RUNNER_TEMP"/pkg-B/*.pkg)
+          echo "$DIGEST  $a" | shasum -a 256 -c -
+          for pkg in "$a" "$b"; do
+            tree="$(dirname "$pkg")/expanded"
+            pkgutil --expand-full "$pkg" "$tree"
+            "$python" -I "$FIXTURE_CHECK" --upstream-sha256 "$ETD_G2_SHA" "$tree"
+          done
+          bin=$(dirname "$(find "$RUNNER_TEMP/pkg-A/expanded" -type f -name edpp-host)")
+          if [[ $MODE == signed ]]; then
+            app=$(find "$RUNNER_TEMP/pkg-A/expanded" -name 'Easytier++.app' -type d)
+            bash packaging/macos/verify-release.sh "$a" "$app" "$bin"
+          fi
+          sudo env "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
+            "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" ETD_G2_CI=1 \
+            "ETD_G2_SHA=$ETD_G2_SHA" "ETD_G2_BIN=$bin" "ETD_G2_PACKAGE_BIN=$bin" "ETD_PKG_A=$a" "ETD_PKG_B=$b" \
+            "$python" -B -u crates/etd-testkit/tests/tier3/pkg.py
 
   # Ubuntu 22.04: the packages need its glibc (2.35) or newer, not the
   # newest runner's.
@@ -646,14 +731,19 @@ jobs:
             bash /scripts/arch-smoke.sh \
             "/pkg/release/easytierpp-${VERSION}-1-x86_64.pkg.tar.zst" "/pkg/next/easytierpp-${NEXT}-1-x86_64.pkg.tar.zst"
 
-  # Read-only: gather the five release packages and their checksums. A
+  # Read-only: gather the eligible release packages and their checksums. A
   # dispatch stops here with an artifact; nothing gets write permission.
   checksums:
-    needs: [version, package-windows, package-linux, package-macos, smoke-windows, smoke-windows-clean, smoke-linux, smoke-rpm, smoke-arch]
+    needs: [version, package-windows, package-linux, package-macos, smoke-macos, smoke-windows, smoke-windows-clean, smoke-linux, smoke-rpm, smoke-arch]
+    if: >-
+      !cancelled() && !failure() &&
+      (needs.version.outputs.macos == 'omit' || needs.smoke-macos.result == 'success')
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      MODE: ${{ needs.version.outputs.macos }}
+      MAC_DIGEST: ${{ needs.package-macos.outputs.digest }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -664,18 +754,25 @@ jobs:
           name: release-linux
           path: release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.MODE != 'omit'
         with:
           name: release-macos
           path: release
-      - name: Checksums over exactly the five release packages
+      - name: Checksums over exactly the eligible release packages
         working-directory: release
         run: |
           set -euo pipefail
+          mac=()
+          if [[ $MODE != omit ]]; then
+            [[ $ETD_SIGNING_ENABLED != true || $MODE == signed ]]
+            mac=("easytierpp-${VERSION}-aarch64.pkg")
+            echo "$MAC_DIGEST  ${mac[0]}" | sha256sum -c -
+          fi
           expected=$(printf '%s\n' "easytierpp-${VERSION}-x86_64.msi" "easytierpp_${VERSION}-1_amd64.deb" \
-            "easytierpp-${VERSION}-1.x86_64.rpm" "easytierpp-${VERSION}-1-x86_64.pkg.tar.zst" "easytierpp-${VERSION}-aarch64.pkg" | sort)
+            "easytierpp-${VERSION}-1.x86_64.rpm" "easytierpp-${VERSION}-1-x86_64.pkg.tar.zst" "${mac[@]}" | sort)
           actual=$(find . -mindepth 1 -printf '%P\n' | sort)
           if [[ "$actual" != "$expected" ]]; then
-            echo "release files differ from the five expected packages:"; diff <(echo "$expected") <(echo "$actual") || true
+            echo "release files differ from the expected packages:"; diff <(echo "$expected") <(echo "$actual") || true
             exit 1
           fi
           sha256sum -- * > SHA256SUMS.txt
@@ -714,12 +811,15 @@ jobs:
           set -euo pipefail
           (cd release && sha256sum -c SHA256SUMS.txt)
           cat > notes.md <<EOF
-          Easytier++ ${VERSION}: Windows MSI, macOS arm64 PKG and Linux deb, rpm and Arch packages.
+          Easytier++ ${VERSION}: Windows MSI and Linux deb, rpm and Arch packages.
 
           The Windows MSI and the programs in it are signed with our Certum code-signing
-          certificate ("Open Source Developer"). The Linux and macOS packages are unsigned.
+          certificate ("Open Source Developer"). The Linux packages are unsigned.
           Check downloads against SHA256SUMS.txt.
           EOF
+          if [[ -f release/easytierpp-${VERSION}-aarch64.pkg ]]; then
+            echo "The macOS arm64 PKG is Developer ID signed and notarized." >> notes.md
+          fi
           # A beta or release candidate is a prerelease and never "latest".
           pre=()
           if [[ "$VERSION" == *-* ]]; then pre=(--prerelease --latest=false); fi
