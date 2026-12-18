@@ -427,6 +427,7 @@ impl PartialEq for Failure {
 /// are one-based and never contain a declaration name or secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigRejection {
+    NetworkSecretRequired,
     UnsupportedRow(String),
     AclSecretRequired { group: usize },
     AclDeclarationsInvalid,

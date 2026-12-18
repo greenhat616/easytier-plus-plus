@@ -114,6 +114,7 @@ UI3-editor.lock_capability: "Locked: the current background service does not sup
 UI3-editor.forward_protocol_invalid: "Port forward protocol must be TCP or UDP."
 UI3-editor.forward_address_invalid: "Enter both forwarding addresses as IP:port."
 UI3-editor.first_secret_choice: "Choose a new network secret or explicitly clear it before applying."
+UI3-editor.network_secret_missing: "This network is no longer saved in the background service. Enter its network secret again, or choose Clear secret for an open network."
 UI3-editor.secret_required_new: "Enter a network secret or select Clear Secret."
 UI3-editor.uri_credentials_locked: "Editing embedded URI credentials is not yet supported. Remove user information from the address."
 UI3-editor.clear_endpoint_changed: "The peer address changed; review the credential clear selection."

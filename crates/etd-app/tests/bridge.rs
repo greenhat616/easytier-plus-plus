@@ -1517,15 +1517,85 @@ fn nothing_is_queued_while_disconnected() {
 }
 
 #[test]
+fn queued_apply_cannot_keep_the_password_of_a_removed_network() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[RUNNING, (2, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let instance_id = InstanceId(id(2));
+    let draft = ApplyDraft {
+        instance_id: instance_id.clone(),
+        spec: SecretFreeSpec::new(NetworkSpec {
+            network_name: "net-2".into(),
+            ..Default::default()
+        }),
+        secret: SecretInput::Keep,
+        extended_secrets: Default::default(),
+        desired: Desired::Running,
+    };
+    app.host.script(MutationReply::Hang);
+    app.send(stop(1));
+    app.wait_operation(0, "prior mutation sending", |status| {
+        matches!(status, OperationStatus::Sending)
+    });
+    app.send(UserCommand::Apply(Box::new(draft.clone())));
+    app.wait_operation(1, "Apply queued", |status| {
+        matches!(status, OperationStatus::Queued)
+    });
+    app.host.set_snapshot(snapshot(
+        2,
+        0,
+        vec![view(1, Desired::Running, InstanceState::ReadyFull)],
+    ));
+    app.host.emit(removed(2, 2));
+    app.wait_operation(1, "missing password rejected locally", |status| {
+        *status == OperationStatus::ConfigRejected(etd_app::ConfigRejection::NetworkSecretRequired)
+    });
+    assert!(
+        !app.host
+            .mutations()
+            .iter()
+            .any(|call| matches!(call, HostCall::Apply(_)))
+    );
+
+    app.send(UserCommand::Apply(Box::new(ApplyDraft {
+        secret: SecretInput::Clear,
+        ..draft
+    })));
+    app.wait_operation(2, "explicit open network accepted", accepted);
+    let calls = app.host.mutations();
+    let applies: Vec<_> = calls
+        .iter()
+        .filter_map(|call| match call {
+            HostCall::Apply(request) => Some(request),
+            _ => None,
+        })
+        .collect();
+    let [request] = applies.as_slice() else {
+        panic!("expected only the explicit open-network Apply");
+    };
+    assert_eq!(request.instance_id, instance_id.0);
+    assert_eq!(
+        request.spec.as_ref().unwrap().network_secret.as_deref(),
+        Some("")
+    );
+    app.exit();
+}
+
+#[test]
 fn the_secret_goes_to_the_host_and_nowhere_else() {
-    let mut app = App::connected(HostMode::Service, &[]);
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
     let mut spec = NetworkSpec {
         network_name: "office".into(),
         ..NetworkSpec::default()
     };
     // Even a secret put into the spec by mistake is dropped.
     spec.network_secret = Some("misplaced".into());
-    let draft = ApplyDraft::create(spec, SecretInput::Set(Secret::new("hunter2")));
+    let mut draft = ApplyDraft::create(spec, SecretInput::Set(Secret::new("hunter2")));
+    draft.instance_id = InstanceId(id(1));
     let command = UserCommand::Apply(Box::new(draft.clone()));
     let printed = format!("{command:?}");
     assert!(!printed.contains("hunter2") && !printed.contains("misplaced"));

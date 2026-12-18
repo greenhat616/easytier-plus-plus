@@ -1821,6 +1821,10 @@ impl Actor {
                     .instance(&draft.instance_id)
                     .and_then(|entry| entry.desired.as_ref())
                     .and_then(|desired| desired.spec.as_ref());
+                if draft.secret == SecretInput::Keep && current.is_none() {
+                    self.config_rejected(&job.id, ConfigRejection::NetworkSecretRequired);
+                    continue;
+                }
                 if let Some(reason) =
                     config_rejection(&self.store, draft, current, false).or_else(|| {
                         draft.extended_secrets.acl_rejection(

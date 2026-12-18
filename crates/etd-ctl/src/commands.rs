@@ -10,7 +10,7 @@ use etd_client::{
     new_request_id,
 };
 use etd_contract::{
-    Desired, HostPhase, InstanceState, Negotiated, Receipt,
+    Desired, HostMode, HostPhase, InstanceState, Negotiated, Receipt, RequestId,
     v1::{
         ApplyRequest, ClientKind, MutationHeader, RetryStartRequest, SetDesiredRequest,
         StreamLogsRequest,
@@ -25,7 +25,10 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::watch,
+    time::{sleep, timeout},
+};
 
 /// Times an unanswered state change is sent again, unchanged.
 const RETRIES: u32 = 2;
@@ -219,6 +222,71 @@ impl Ctl {
         })
     }
 
+    async fn prepare_apply(
+        &self,
+        replay: Replay,
+        keep_secret_for: Option<&str>,
+    ) -> Result<(MutationHeader, Option<watch::Receiver<ConnectionState>>), CtlError> {
+        let Some(instance_id) =
+            keep_secret_for.filter(|_| self.negotiated.host_mode == HostMode::Service)
+        else {
+            return Ok((self.header(replay).await?, None));
+        };
+        let mut connection = self.client.connection();
+        if !matches!(&*connection.borrow_and_update(), ConnectionState::Connected(host)
+            if host.host_mode == HostMode::Service && host.stream_id == self.negotiated.stream_id)
+        {
+            return Err(CallError::SessionChanged.into());
+        }
+        let snapshot = self.client.snapshot().await?;
+        if connection.has_changed().unwrap_or(true)
+            || snapshot
+                .cursor
+                .as_ref()
+                .is_none_or(|cursor| cursor.stream_id != self.negotiated.stream_id)
+        {
+            return Err(CallError::SessionChanged.into());
+        }
+
+        let expected_revision = replay.expected_revision.unwrap_or(snapshot.revision);
+        if expected_revision != snapshot.revision {
+            let conflict = CallError::Conflict {
+                current: snapshot.revision,
+            };
+            let Some(id) = replay.request_id.as_ref() else {
+                return Err(conflict.into());
+            };
+            let receipt = self.client.receipt(RequestId(id.clone())).await?;
+            if connection.has_changed().unwrap_or(true) {
+                return Err(CallError::SessionChanged.into());
+            }
+            let Some(receipt) = receipt else {
+                return Err(conflict.into());
+            };
+            if receipt.request_id != *id
+                || expected_revision.checked_add(1) != Some(receipt.revision)
+                || receipt.revision > snapshot.revision
+            {
+                return Err(CallError::RequestIdReused.into());
+            }
+            // The older revision cannot accept a new change on this
+            // connection. Let Apply check the original request's digest.
+        } else if !snapshot.instances.iter().any(|view| {
+            view.desired
+                .as_ref()
+                .is_some_and(|desired| desired.instance_id == instance_id && desired.spec.is_some())
+        }) {
+            return Err(CtlError::Input(
+                "the service has no saved secret for this instance; supply network_secret in the configuration, or explicitly set it to an empty string for an open network".to_owned(),
+            ));
+        }
+        let header = MutationHeader {
+            request_id: replay.request_id.unwrap_or_else(|| new_request_id().0),
+            expected_revision,
+        };
+        Ok((header, Some(connection)))
+    }
+
     /// Sends a state change, repeating the identical request while its
     /// outcome stays unknown. `instance_flag` is what a later replay by hand
     /// needs besides the header.
@@ -265,8 +333,8 @@ impl Ctl {
             (_, true) => Desired::Stopped,
             _ => Desired::Unspecified,
         };
-        let mut replay = args.replay;
-        let restoring = self.bundled_cli.is_some() && args.instance.is_some();
+        let keep_secret = args.instance.is_some() && parsed.spec.network_secret.is_none();
+        let fresh_request_id = args.replay.request_id.is_none();
         let instance_id = args.instance.unwrap_or_else(|| new_request_id().0);
         let flag = format!("--instance {instance_id}");
         let spec = parsed.spec;
@@ -280,29 +348,16 @@ impl Ctl {
             .filter(|secret| !secret.is_empty())
             .map(str::to_owned)
             .collect();
-        let prepare = async {
-            if restoring && spec.network_secret.is_none() {
-                let snapshot = self.client.snapshot().await?;
-                if !snapshot
-                    .instances
-                    .iter()
-                    .any(|view| output::instance_id(view) == instance_id)
-                {
-                    return Err(CtlError::Input(
-                        "the service has no saved secret for this instance; supply network_secret in the configuration, or explicitly set it to an empty string for an open network".to_owned(),
-                    ));
+        let (header, connection) = self
+            .prepare_apply(args.replay, keep_secret.then_some(instance_id.as_str()))
+            .await
+            .map_err(|error| {
+                if key_bearing {
+                    error.withheld(&rows)
+                } else {
+                    error
                 }
-                replay.expected_revision.get_or_insert(snapshot.revision);
-            }
-            self.header(replay).await
-        };
-        let header = prepare.await.map_err(|error| {
-            if key_bearing {
-                error.withheld(&rows)
-            } else {
-                error
-            }
-        })?;
+            })?;
         let request = ApplyRequest {
             header: Some(header.clone()),
             instance_id: instance_id.clone(),
@@ -311,8 +366,15 @@ impl Ctl {
             understood_config_capabilities: parsed.understood,
         };
         let receipt = self
-            .mutate(&header, &instance_id, Some(&flag), || {
-                self.client.apply(request.clone())
+            .mutate(&header, &instance_id, Some(&flag), || async {
+                match connection.as_ref() {
+                    Some(expected) => {
+                        self.client
+                            .apply_on_connection(expected, request.clone(), fresh_request_id)
+                            .await
+                    }
+                    None => self.client.apply(request.clone()).await,
+                }
             })
             .await
             .map_err(|error| {
@@ -390,5 +452,123 @@ impl Ctl {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etd_contract::{DesiredInstance, HostSnapshot, v1::InstanceView};
+    use etd_testkit::scripted_server::ScriptedHost;
+
+    async fn service() -> (ScriptedHost, Ctl) {
+        let host = ScriptedHost::start();
+        let client = GrpcHostClient::new(
+            host.connector(),
+            ScriptedHost::endpoint(),
+            ClientOptions::default(),
+        );
+        let wait = Duration::from_secs(5);
+        let negotiated = connected(&client, wait).await.unwrap();
+        let ctl = Ctl {
+            client,
+            negotiated,
+            wait,
+            json: true,
+            bundled_cli: None,
+        };
+        (host, ctl)
+    }
+
+    fn apply_args(expected_revision: Option<u64>, request_id: Option<&str>) -> ApplyArgs {
+        ApplyArgs {
+            file: "-".into(),
+            instance: Some("saved-network".into()),
+            start: true,
+            stop: false,
+            replay: Replay {
+                request_id: request_id.map(str::to_owned),
+                expected_revision,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn service_apply_requires_an_explicit_secret_choice_for_a_missing_network() {
+        let (host, ctl) = service().await;
+        let missing = r#"{"network_name":"restored"}"#;
+        let result = ctl
+            .apply(
+                apply_args(Some(0), None),
+                spec::parse_with_capabilities(missing).unwrap(),
+            )
+            .await;
+        assert!(matches!(result, Err(CtlError::Input(_))));
+        assert_eq!(host.count("Apply"), 0);
+        assert_eq!(host.count("Snapshot"), 1);
+
+        let open = r#"{"network_name":"restored","network_secret":""}"#;
+        ctl.apply(
+            apply_args(Some(0), None),
+            spec::parse_with_capabilities(open).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(host.count("Apply"), 1);
+        assert_eq!(host.revision(), 1);
+    }
+
+    #[tokio::test]
+    async fn service_apply_binds_secret_retention_to_the_snapshot_and_replays_exact_content() {
+        let (host, ctl) = service().await;
+        host.set_snapshot(HostSnapshot {
+            instances: vec![InstanceView {
+                desired: Some(DesiredInstance {
+                    instance_id: "saved-network".into(),
+                    spec: Some(Default::default()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            phase: HostPhase::Serving as i32,
+            ..Default::default()
+        });
+        let parsed = || spec::parse_with_capabilities(r#"{"network_name":"saved"}"#).unwrap();
+        ctl.apply(apply_args(Some(0), Some("original")), parsed())
+            .await
+            .unwrap();
+
+        let stale = ctl.apply(apply_args(Some(0), None), parsed()).await;
+        assert!(matches!(
+            stale,
+            Err(CtlError::Call(CallError::Conflict { current: 1 }))
+        ));
+        assert_eq!(host.count("Apply"), 1);
+
+        host.set_snapshot(HostSnapshot {
+            phase: HostPhase::Serving as i32,
+            ..Default::default()
+        });
+        let unknown = ctl
+            .apply(apply_args(Some(0), Some("unknown")), parsed())
+            .await;
+        assert!(matches!(
+            unknown,
+            Err(CtlError::Call(CallError::Conflict { current: 1 }))
+        ));
+        assert_eq!(host.count("Apply"), 1);
+
+        ctl.apply(apply_args(Some(0), Some("original")), parsed())
+            .await
+            .unwrap();
+        let changed = spec::parse_with_capabilities(r#"{"network_name":"changed"}"#).unwrap();
+        let reused = ctl
+            .apply(apply_args(Some(0), Some("original")), changed)
+            .await;
+        assert!(matches!(
+            reused,
+            Err(CtlError::Call(CallError::RequestIdReused))
+        ));
+        assert_eq!(host.executed(), ["original"]);
     }
 }

@@ -494,6 +494,12 @@ pub struct GrpcHostClient {
     shared: Arc<Shared>,
 }
 
+enum ApplyRecovery {
+    AnySession,
+    SameHostRun,
+    DirectReply,
+}
+
 macro_rules! unary {
     ($self:ident, $method:literal, $capability:expr, $rpc:ident, $request:expr) => {{
         let session = $self.session($capability)?;
@@ -576,6 +582,100 @@ impl GrpcHostClient {
         Ok(session)
     }
 
+    /// Apply using the verified connection observed before the caller read
+    /// its snapshot. A reconnect cannot redirect this request. Enable
+    /// receipt recovery only for a fresh request ID; an explicit replay
+    /// needs an Apply reply so the host proves that its content matches.
+    pub async fn apply_on_connection(
+        &self,
+        expected: &watch::Receiver<ConnectionState>,
+        req: ApplyRequest,
+        recover_fresh_receipt: bool,
+    ) -> Result<Receipt, CallError> {
+        let session = self.confirmed_session(expected)?;
+        negotiate::require(&session.negotiated, capability::INSTANCES)?;
+        let recovery = if recover_fresh_receipt {
+            ApplyRecovery::SameHostRun
+        } else {
+            ApplyRecovery::DirectReply
+        };
+        self.apply_to_session(session, req, recovery).await
+    }
+
+    async fn apply_to_session(
+        &self,
+        session: Arc<Session>,
+        req: ApplyRequest,
+        recovery: ApplyRecovery,
+    ) -> Result<Receipt, CallError> {
+        // A host must understand every active row, including an explicit
+        // understood marker for clearing a previously active 1.2 row.
+        let active = req
+            .spec
+            .as_ref()
+            .map(etd_contract::configured_capabilities)
+            .unwrap_or_default();
+        let batch_b = [
+            capability::CONFIG_ACL,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS,
+        ];
+        for name in active.iter().copied().chain(
+            req.understood_config_capabilities
+                .iter()
+                .map(String::as_str),
+        ) {
+            if session.negotiated.minor < 2
+                && (batch_b.contains(&name) || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
+            {
+                return Err(CallError::Unsupported(name.to_owned()));
+            }
+            if batch_b.contains(&name) && active.contains(&name) {
+                // Retaining or writing a row needs proof; a marker used only
+                // to clear it requires 1.2 but no advertised capability.
+                negotiate::require(&session.negotiated, name)?;
+                if !req
+                    .understood_config_capabilities
+                    .iter()
+                    .any(|cap| cap == name)
+                    || (name == capability::CONFIG_VPN_PORTAL
+                        && !matches!(
+                            session.negotiated.host_mode,
+                            etd_contract::HostMode::Service
+                                | etd_contract::HostMode::ElevatedSession
+                        ))
+                {
+                    return Err(CallError::Unsupported(name.to_owned()));
+                }
+            } else if session.negotiated.minor < 1 {
+                negotiate::require(&session.negotiated, name)?;
+            }
+        }
+        let request_id = req
+            .header
+            .as_ref()
+            .map(|header| RequestId(header.request_id.clone()))
+            .unwrap_or_else(|| RequestId(String::new()));
+        let mut client = session.client.clone();
+        let reply = bounded(&self.shared, &session, "Apply", client.apply(req)).await;
+        let receipt = reply.map(|reply| reply.receipt);
+        match (recovery, receipt) {
+            (ApplyRecovery::AnySession, reply) => self.settle(request_id, reply).await,
+            (ApplyRecovery::SameHostRun, Err(Failure::Ambiguous(error))) => {
+                reconnect::recover_receipt_if(&self.shared, &request_id, |candidate| {
+                    candidate.negotiated.host_mode == session.negotiated.host_mode
+                        && candidate.negotiated.major == session.negotiated.major
+                        && candidate.negotiated.stream_id == session.negotiated.stream_id
+                })
+                .await
+                .ok_or(error)
+            }
+            (_, reply) => {
+                reply?.ok_or_else(|| CallError::Transport("reply carried no receipt".into()))
+            }
+        }
+    }
+
     async fn recover_toml_receipt(&self, id: &RequestId, original: &Negotiated) -> Option<Receipt> {
         reconnect::recover_receipt_if(&self.shared, id, |session| {
             let negotiated = &session.negotiated;
@@ -643,57 +743,7 @@ impl HostClient for GrpcHostClient {
 
     async fn apply(&self, req: ApplyRequest) -> Result<Receipt, CallError> {
         let session = self.session(Some(capability::INSTANCES))?;
-        // A host must understand every active row, including an explicit
-        // understood marker for clearing a previously active 1.2 row.
-        let active = req
-            .spec
-            .as_ref()
-            .map(etd_contract::configured_capabilities)
-            .unwrap_or_default();
-        let batch_b = [
-            capability::CONFIG_ACL,
-            capability::CONFIG_VPN_PORTAL,
-            capability::CONFIG_DNS,
-        ];
-        for name in active.iter().copied().chain(
-            req.understood_config_capabilities
-                .iter()
-                .map(String::as_str),
-        ) {
-            if session.negotiated.minor < 2
-                && (batch_b.contains(&name) || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
-            {
-                return Err(CallError::Unsupported(name.to_owned()));
-            }
-            if batch_b.contains(&name) && active.contains(&name) {
-                // Retaining or writing a row needs proof; a marker used only
-                // to clear it requires 1.2 but no advertised capability.
-                negotiate::require(&session.negotiated, name)?;
-                if !req
-                    .understood_config_capabilities
-                    .iter()
-                    .any(|cap| cap == name)
-                    || (name == capability::CONFIG_VPN_PORTAL
-                        && !matches!(
-                            session.negotiated.host_mode,
-                            etd_contract::HostMode::Service
-                                | etd_contract::HostMode::ElevatedSession
-                        ))
-                {
-                    return Err(CallError::Unsupported(name.to_owned()));
-                }
-            } else if session.negotiated.minor < 1 {
-                negotiate::require(&session.negotiated, name)?;
-            }
-        }
-        let request_id = req
-            .header
-            .as_ref()
-            .map(|header| RequestId(header.request_id.clone()))
-            .unwrap_or_else(|| RequestId(String::new()));
-        let mut client = session.client.clone();
-        let reply = bounded(&self.shared, &session, "Apply", client.apply(req)).await;
-        self.settle(request_id, reply.map(|reply| reply.receipt))
+        self.apply_to_session(session, req, ApplyRecovery::AnySession)
             .await
     }
 
@@ -1520,6 +1570,50 @@ async fn next_log(
 mod tests {
     use super::*;
     use etd_testkit::scripted_server::ScriptedHost;
+
+    #[tokio::test]
+    async fn apply_on_connection_cannot_follow_a_reconnect() {
+        let host = ScriptedHost::start();
+        let client = GrpcHostClient::new(
+            host.connector(),
+            ScriptedHost::endpoint(),
+            ClientOptions::default(),
+        );
+        let mut observed = client.connection();
+        timeout(
+            Duration::from_secs(5),
+            observed.wait_for(|state| matches!(state, ConnectionState::Connected(_))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let snapshot = client.snapshot().await.unwrap();
+        host.restart("replacement");
+        let mut replacement = observed.clone();
+        timeout(
+            Duration::from_secs(5),
+            replacement.wait_for(|state| {
+                matches!(state, ConnectionState::Connected(n) if n.stream_id == "replacement")
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let request = ApplyRequest {
+            header: Some(MutationHeader {
+                request_id: "guarded-apply".into(),
+                expected_revision: snapshot.revision,
+            }),
+            instance_id: "saved-network".into(),
+            spec: Some(Default::default()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            client.apply_on_connection(&observed, request, true).await,
+            Err(CallError::SessionChanged)
+        ));
+        assert_eq!(host.count("Apply"), 0);
+    }
 
     #[tokio::test]
     async fn toml_receipt_rechecks_authority_on_delivery() {
