@@ -29,6 +29,8 @@ use unix as native;
 pub const SERVICE_NAME: &str = "edpp-host";
 /// Service name of pre-rename 0.1.x installations (Option 1 legacy removal).
 pub const LEGACY_SERVICE_NAME: &str = "easytier-desk-host";
+/// Native packages install this empty file beside the protected service image.
+pub const PACKAGE_SERVICE_MARKER: &str = "package-managed-service";
 
 /// Host directories. Service paths come from the OS, not from RPC clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -483,6 +485,33 @@ pub fn installed_host_dir() -> io::Result<PathBuf> {
         .parent()
         .map(Path::to_owned)
         .ok_or_else(|| io::Error::other("installed host directory missing"))
+}
+
+/// The fixed image directory of the native system package.
+pub fn packaged_host_dir() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    return absolute(native::program_files()?.join("Easytier++"));
+    #[cfg(target_os = "linux")]
+    return Ok(PathBuf::from("/usr/lib/easytierpp"));
+    #[cfg(target_os = "macos")]
+    return Ok(PathBuf::from("/Library/Application Support/easytierpp"));
+}
+
+/// Whether the fixed directory contains a native package marker. Clients
+/// still authenticate the actual service process before sending requests.
+pub fn packaged_service_present() -> io::Result<bool> {
+    let marker = packaged_host_dir()?.join(PACKAGE_SERVICE_MARKER);
+    match fs::symlink_metadata(marker) {
+        Ok(metadata) if metadata.is_file() && !related_path(&metadata) && metadata.len() == 0 => {
+            Ok(true)
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid native service package marker",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 #[cfg(unix)]
 pub use unix::group_id as service_group_id;
