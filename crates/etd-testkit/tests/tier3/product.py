@@ -24,6 +24,7 @@ import foreign
 
 def spec():
     return {"display_name": "G2 service regression", "network_name": "g2-ci",
+            "network_secret": "",
             "ipv4_cidr": "192.0.2.41/28", "no_listener": True,
             "flags": {"disable_ipv6": True, "disable_udp_hole_punching": True}}
 
