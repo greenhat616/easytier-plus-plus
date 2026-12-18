@@ -480,6 +480,8 @@ mod tests {
             r#"Action="RestoreStart" Before="StartServices""#,
             r#"Remove="uninstall" Wait="yes""#,
             r#"Condition="NOT RollbackDisabled AND NOT DISABLEROLLBACK""#,
+            r#"Id="RequireRollback" Execute="immediate" Error="25171""#,
+            r#"<Error Id="25171" Message="!(loc.RollbackRequired)""#,
             r#"Action="RequireRollback" Before="CheckRoots""#,
             r#"Action="CheckRoots" Before="ClearEvidence""#,
             r#"Action="ClearEvidence" Before="WaitForDeletion""#,

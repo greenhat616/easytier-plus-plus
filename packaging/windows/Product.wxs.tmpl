@@ -155,7 +155,7 @@
                   Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="CheckDrivers" BinaryRef="MsiPreflight" ExeCommand="--msi-check drivers"
                   Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="RequireRollback" Execute="immediate" Error="!(loc.RollbackRequired)" />
+    <CustomAction Id="RequireRollback" Execute="immediate" Error="25171" />
     <SetProperty Id="ClearEvidence" Sequence="execute" Before="ClearEvidence"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(ClearEvidence)" />
     <CustomAction Id="ClearEvidence" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
@@ -250,6 +250,8 @@
     <!-- WixUI_Minimal's dialogs with WelcomeDlg instead of WelcomeEulaDlg:
          no licence page and no folder page. -->
     <UI Id="EtdWizard">
+      <!-- Keep the type 19 action identical across language transforms. -->
+      <Error Id="25171" Message="!(loc.RollbackRequired)" />
       <TextStyle Id="WixUI_Font_Normal" FaceName="!(loc.UIFont)" Size="8" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="!(loc.UIFont)" Size="12" />
       <TextStyle Id="WixUI_Font_Title" FaceName="!(loc.UIFont)" Size="9" Bold="yes" />
