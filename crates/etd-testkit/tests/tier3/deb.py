@@ -288,15 +288,22 @@ def published_migration(service, deb):
     systemctl("enable")
     assert_native(service)
 
-    # An effective reset of the independent guard must abort before stop.
+    # The second override leaves ExecCondition visible but treats its
+    # exit code as success, so only the effective assertion is authoritative.
     pid = systemctl("show", "--value", "-p", "MainPID")
     prerm = "/var/lib/dpkg/info/easytierpp.prerm"
-    with override("[Service]\nExecCondition=\n", "zzzz-admin.conf") as admin:
-        refused = command("sh", prerm, "remove", check=False)
-        assert refused.returncode != 0 and "did not load the transaction guard" in refused.stderr
-        assert admin.read_text() == "[Service]\nExecCondition=\n" and not GUARD.exists()
-        assert systemctl("show", "--value", "-p", "MainPID") == pid
-        assert systemctl("is-enabled") == "enabled"
+    for text, missing in [
+        ("[Service]\nExecCondition=\n", "guard"),
+        ("[Unit]\nAssertPathExists=\n[Service]\nSuccessExitStatus=1\n", "assertion"),
+    ]:
+        with override(text, "zzzz-admin.conf") as admin:
+            refused = command("sh", prerm, "remove", check=False)
+            assert refused.returncode != 0 and f"did not load the transaction {missing}" in refused.stderr
+            assert admin.read_text() == text and not GUARD.exists()
+            assert not (MAINTENANCE / "package-removing").exists()
+            assert systemctl("show", "--value", "-p", "MainPID") == pid
+            assert systemctl("is-enabled") == "enabled"
+            assert systemctl("is-active") == "active"
 
     interrupt_hook("prerm", "remove", "groupdel easytierpp")
     assert (MAINTENANCE / "package-gid").read_text().strip() == gid

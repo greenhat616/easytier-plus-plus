@@ -702,6 +702,54 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn guard_requires_a_mandatory_negated_assertion_on_its_own_path() {
+        let source = maintainer();
+        let (functions, _) = source.split_once("block_activation() {").unwrap();
+        let probe = format!(
+            r#"{functions}
+systemctl() {{ printf 'LoadState=loaded\nAsserts=[unprintable]\n'; }}
+property() {{ echo '{{ path=/usr/bin/false ; argv[]=/usr/bin/false ; ignore_errors=no ; }}'; }}
+busctl() {{ echo "$ASSERTS"; }}
+verify_activation_block"#
+        );
+        let rendered = script(&probe, "deb", "preremove", "1.2.3").unwrap();
+        let path = "/etc/systemd/system/edpp-host.service.d/zz-easytierpp-transaction.conf";
+        let tuple = format!(r#""AssertPathExists" false true "{path}""#);
+        for (assertions, accepted) in [
+            (format!("a(sbbsi) 1 {tuple} 0"), true),
+            (
+                format!(r#"a(sbbsi) 2 "AssertPathExists" false false "/etc" 1 {tuple} -1"#),
+                true,
+            ),
+            ("a(sbbsi) 0".to_owned(), false),
+            (
+                format!("a(sbbsi) 1 {tuple} 0").replace("false true", "true true"),
+                false,
+            ),
+            (
+                format!("a(sbbsi) 1 {tuple} 0").replace("false true", "false false"),
+                false,
+            ),
+            (
+                format!("a(sbbsi) 1 {tuple} 0").replace(path, "/other"),
+                false,
+            ),
+        ] {
+            let output = Command::new("sh")
+                .args(["-c", &rendered])
+                .env("ASSERTS", &assertions)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                accepted,
+                "{assertions}: {output:?}"
+            );
+        }
+    }
+
     // Exercise the actual dispatch on Unix CI without consulting the system
     // manager or touching the machine. Every operation is a shell function.
     #[cfg(unix)]

@@ -122,13 +122,40 @@ save_record() {
 }
 
 # Keep an independent guard in /etc across vendor unit replacement and
-# reboots. An ExecCondition exit of 1 skips activation without restarting.
+# reboots. The assertion must block before any service command runs.
 # Never overwrite an admin file, or unlink a replacement on recovery.
 check_guard() {
     protected "$GUARD_ID"
     protected "$GUARD"
     [ "$(stat -c %d:%i "$GUARD")" = "$(cat "$GUARD_ID")" ] ||
         fail "transaction drop-in replaced"
+}
+
+verify_activation_block() {
+    # A mask already blocks activation and hides all unit assertions.
+    # Never unmask an administrator's unit to inspect it.
+    effective=$(systemctl show "$UNIT" -p LoadState -p Asserts)
+    case "$(printf '%s\n' "$effective" | sed -n 's/^LoadState=//p')" in
+        masked) return ;;
+        loaded) ;;
+        *) fail "cannot verify $UNIT activation policy" ;;
+    esac
+
+    # systemctl may render Asserts as [unprintable]. Read that same property
+    # as a(sbbsi) from PID 1: name, trigger, negate, path, last result.
+    # Require a mandatory (not OR-triggered), negated existence assertion.
+    # SuccessExitStatus can override ExecCondition results, never this test.
+    assertions=$(busctl --system get-property org.freedesktop.systemd1 \
+        /org/freedesktop/systemd1/unit/edpp_2dhost_2eservice org.freedesktop.systemd1.Unit Asserts)
+    required=" \"AssertPathExists\" false true \"$GUARD\" "
+    case "$assertions " in
+        'a(sbbsi) '*"$required"[01]' '*|'a(sbbsi) '*"$required"'-1 '*) ;;
+        *) fail "systemd did not load the transaction assertion" ;;
+    esac
+    case "$(property ExecCondition)" in
+        *"{ path=/usr/bin/false ; argv[]=/usr/bin/false ; ignore_errors=no ; "*) ;;
+        *) fail "systemd did not load the transaction guard" ;;
+    esac
 }
 
 block_activation() {
@@ -139,8 +166,7 @@ block_activation() {
     protected "$DROPINS"
     if [ ! -e "$GUARD" ] && [ ! -L "$GUARD" ]; then
         conf=$(mktemp "$DROPINS/.transaction-XXXXXX")
-        # Fail before systemd creates RuntimeDirectory. Even if an admin
-        # resets assertions, the verified ExecCondition still skips the host.
+        # Fail before systemd creates RuntimeDirectory.
         printf '[Unit]\nAssertPathExists=!%s\n[Service]\nExecCondition=/usr/bin/false\n' "$GUARD" > "$conf"
         chmod 0644 "$conf"
         save_record "$GUARD_ID" "$(stat -c %d:%i "$conf")"
@@ -150,13 +176,7 @@ block_activation() {
     check_guard
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
-        [ "$(property LoadState)" != masked ] || return 0
-        # A later drop-in may reset the list. Check the manager's effective
-        # command before stopping the process or letting ALPM replace files.
-        case "$(property ExecCondition)" in
-            *"{ path=/usr/bin/false ; argv[]=/usr/bin/false ; ignore_errors=no ; "*) ;;
-            *) fail "systemd did not load the transaction guard" ;;
-        esac
+        verify_activation_block
     fi
 }
 
