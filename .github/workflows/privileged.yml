@@ -270,6 +270,13 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
           if ($hash -ne 'f7f294318e0045b247250fe28bc54bdbf6b379ca3fc8d431aa05f707bb08eff4') { throw "beta.2 MSI digest $hash" }
           "ETD_MSI_BETA2=$msi" >> $env:GITHUB_ENV
+      - name: Fetch the published Linux beta.2 package for migration
+        if: matrix.suite == 'deb'
+        shell: bash
+        run: |
+          deb="$RUNNER_TEMP/easytierpp_0.2.0-beta.2-1_amd64.deb"
+          curl -fsSL -o "$deb" "https://github.com/greenhat616/easytier-plus-plus/releases/download/v0.2.0-beta.2/${deb##*/}"
+          echo "9a72ecb84be71d0cffe10debea77aba6ba657b6717be122ae5d90b29969dd708  $deb" | sha256sum -c -
       # Test packages only, as for the MSIs above.
       - name: Build the test Linux packages (nfpm 2.49.0)
         if: contains(fromJSON('["deb", "rpm", "arch"]'), matrix.suite)

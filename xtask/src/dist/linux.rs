@@ -672,12 +672,15 @@ mod tests {
         }
         assert!(script("FORMAT=@FORMAT@", "deb", "preinstall", "1.2.3").is_err());
     }
+
     #[test]
     fn vendor_unit_and_arch_guards_ship_together() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/linux");
         let unit = fs::read_to_string(root.join("edpp-host.service")).unwrap();
         for setting in [
             "ExecStart=/usr/lib/easytierpp/edpp-host run --mode service",
+            "ConditionPathExists=!/var/lib/easytierpp-maintenance/package-removing",
+            "ConditionPathExists=!/var/lib/easytierpp-maintenance/arch-minimum",
             "KillMode=control-group",
             "Delegate=yes",
             "RuntimeDirectoryPreserve=yes",
@@ -726,7 +729,8 @@ mod tests {
                 r#"{functions}
 configure() {{ echo "configure $1"; }}
 remove_service() {{ echo remove; }}
-stop_service() {{ echo stop; }}
+arch_preupgrade() {{ echo stop; }}
+rm() {{ :; }}
 systemctl() {{ echo "$1"; }}
 if false; then{dispatch}"#
             );

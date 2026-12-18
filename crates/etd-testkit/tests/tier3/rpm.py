@@ -24,6 +24,7 @@ def rpm_lifecycle():
         deb.upgrade(service, lambda: rpm("-U", b))
         # The outgoing %preun and %postun must leave the new runtime alone.
         assert deb.command("rpm", "-q", "--qf", "%{VERSION}", deb.PACKAGE).stdout == "0.2.1"
+        deb.offline_downgrade("rpm", "--nodeps", "-U", "--oldpackage", a)
         assert rpm("-U", "--oldpackage", a).returncode != 0
         deb.assert_native(service)
         deb.policy_upgrade(lambda: rpm("-U", c), "disabled")

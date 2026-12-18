@@ -1,6 +1,9 @@
 [Unit]
 Description=Easytier++ Host
 After=network.target
+# A dependency or explicit start must not race cleanup or run a downgrade.
+ConditionPathExists=!/var/lib/easytierpp-maintenance/package-removing
+ConditionPathExists=!/var/lib/easytierpp-maintenance/arch-minimum
 
 [Service]
 Type=exec

@@ -37,8 +37,8 @@ def arch_lifecycle():
         # pacman installs the older files despite a scriptlet error.
         # The pre-transaction hook must stop B and post_upgrade must not start A.
         downgrade = pacman("-U", a)
-        assert "downgrade unsupported" in downgrade.stdout + downgrade.stderr
-        assert deb.systemctl("is-active", check=False) == "inactive"
+        assert "refusing downgrade" in downgrade.stdout + downgrade.stderr
+        deb.assert_start_blocked()
         deb.installed(pacman("-U", b))
         deb.assert_native(service)
         deb.policy_upgrade(lambda: pacman("-U", c), "disabled")

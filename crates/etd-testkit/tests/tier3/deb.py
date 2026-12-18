@@ -2,6 +2,7 @@
 reuse the same service, filesystem, upgrade and cleanup checks."""
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import sys
@@ -32,9 +33,9 @@ MAINTENANCE = Path("/var/lib/easytierpp-maintenance")
 APT = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
 
 
-def run(*args, name):
+def run(*args, name, script=None):
     """A package manager command; prints what the hooks said."""
-    result = command(*args, check=False, timeout=900, env=APT)
+    result = command(*args, check=False, timeout=900, env=APT, input=script)
     print(f"{name}: {' '.join(str(a) for a in args)} -> exit {result.returncode}", flush=True)
     for line in (result.stdout + result.stderr).splitlines():
         if "easytierpp:" in line or "edpp-host" in line or "dpkg:" in line or line.startswith("E:"):
@@ -109,6 +110,8 @@ def package_files_present():
 def package_files_absent():
     leftovers = [str(p) for p in [PAYLOAD, SHARE, DESKTOP, UNIT, LOCAL_UNIT, *LINKS, *ICONS,
                  Path("/var/lib/easytierpp"), MAINTENANCE / "package-gid",
+                 MAINTENANCE / "package-gid.pending", MAINTENANCE / "package-removing",
+                 MAINTENANCE / "package-policy", MAINTENANCE / "arch-minimum",
                  MAINTENANCE / "packaged-runtime.json"] if p.exists() or p.is_symlink()]
     assert not leftovers, f"package files remain: {leftovers}"
     assert command("getent", "group", PACKAGE, check=False).returncode == 2
@@ -182,6 +185,25 @@ def policy_upgrade(install, policy):
     systemctl("enable", "--now")
 
 
+def assert_start_blocked():
+    command("systemctl", "daemon-reload")
+    systemctl("start", check=False)
+    assert systemctl("is-active", check=False) == "inactive"
+    assert systemctl("show", "--value", "-p", "ConditionResult") == "no"
+    assert systemctl("show", "--value", "-p", "MainPID") == "0"
+
+
+def offline_downgrade(*args):
+    # Give just the transaction an offline view of /run. The real installed
+    # host and version must survive even a forced downgrade in this root.
+    host = PAYLOAD / "edpp-host"
+    original = digest(host)
+    result = run("unshare", "--mount", "--propagation", "private", "bash", "-ec",
+                 'mount -t tmpfs tmpfs /run/systemd; exec "$@"', "offline", *args, name="offline")
+    assert result.returncode != 0 and "refusing downgrade" in result.stdout + result.stderr
+    assert digest(host) == original
+
+
 def cleanup_retry(service, remove):
     service.stop()
     index = service.state / "repair-index.json"
@@ -192,6 +214,8 @@ def cleanup_retry(service, remove):
     try:
         assert remove().returncode != 0, "package manager ignored failed cleanup"
         assert digest(ledger) == before and not index.exists()
+        assert not (MAINTENANCE / "package-removing").exists()
+        assert systemctl("is-enabled") == "enabled"
         package_files_present()
     finally:
         saved.rename(index)
@@ -212,9 +236,67 @@ def override(text):
         command("systemctl", "daemon-reload")
 
 
+def interrupt_hook(hook, argument, after):
+    # Interrupt a copy of dpkg's actual script. dpkg always retries with
+    # its original, unmodified script and the real partial transaction.
+    source = Path(f"/var/lib/dpkg/info/{PACKAGE}.{hook}").read_text()
+    assert source.count(after) == 1
+    script = source.replace(after, after + "\nexit 91")
+    result = run("sh", "-s", "--", argument, name=hook, script=script)
+    assert result.returncode == 91, f"did not reach {after}"
+
+
+def published_migration(service, deb):
+    beta = Path(os.environ["RUNNER_TEMP"]) / "easytierpp_0.2.0-beta.2-1_amd64.deb"
+    installed(apt_install(beta, "beta.2"))
+    legacy = Path("/usr/local/lib/easytierpp/edpp-host")
+    pid = systemctl("show", "--value", "-p", "MainPID")
+    assert Path(f"/proc/{pid}/exe").samefile(legacy)
+    old = digest(service.state / "repair-index.json")
+    with override("[Service]\nExecStart=\nExecStart=/bin/false\n"):
+        refused = run("dpkg", "--unpack", deb, name="legacy-dropin")
+        assert refused.returncode != 0 and "unexpected edpp-host.service ExecStart" in refused.stderr
+    saved = legacy.with_suffix(".saved")
+    legacy.rename(saved)
+    try:
+        shutil.copy2(saved, legacy)
+        refused = run("dpkg", "--unpack", deb, name="legacy-inode")
+        assert refused.returncode != 0 and "running process does not match" in refused.stderr
+    finally:
+        saved.replace(legacy)
+    assert systemctl("show", "--value", "-p", "MainPID") == pid
+    assert digest(service.state / "repair-index.json") == old
+
+    # Disabled but running: neither a default fresh install nor a disabled,
+    # stopped install would reproduce both choices on a configure retry.
+    systemctl("disable")
+    installed(run("dpkg", "--unpack", deb, name="unpack-over-beta"))
+    interrupt_hook("postinst", "configure", '"$legacy" uninstall || fail "previous uninstall incomplete; repair and retry"')
+    assert not legacy.exists() and not LOCAL_UNIT.exists()
+    assert (MAINTENANCE / "package-policy").read_text().strip() == "disabled:active"
+    interrupt_hook("postinst", "configure", 'groupadd --system --gid "$gid" easytierpp')
+    gid = (MAINTENANCE / "package-gid.pending").read_text().strip()
+    assert command("getent", "group", PACKAGE).stdout.split(":")[2] == gid
+    installed(run("dpkg", "--configure", PACKAGE, name="resume-migration"))
+    assert systemctl("is-enabled", check=False) == "disabled"
+    assert serving(service)["instances"] == []
+    assert digest(service.state / "repair-index.json") != old
+    systemctl("enable")
+    assert_native(service)
+
+    interrupt_hook("prerm", "remove", "groupdel easytierpp")
+    assert (MAINTENANCE / "package-gid").read_text().strip() == gid
+    command("sh", "/var/lib/dpkg/info/easytierpp.prerm", "remove", timeout=300)
+    assert_start_blocked()
+    assert not service.state.exists()
+    installed(run("dpkg", "--purge", PACKAGE, name="finish-removal"))
+    package_files_absent()
+
+
 def deb_lifecycle():
     service = package_service()
     a, b, c = (Path(os.environ["ETD_DEB_" + name]) for name in "ABC")
+    published_migration(service, a)
     installed(run("dpkg", "--unpack", a, name="unpack"))
     assert status() == "iU"
     with override("[Service]\nExecStart=\nExecStart=/bin/false\n"):
@@ -236,6 +318,7 @@ def deb_lifecycle():
             assert run("dpkg", "--unpack", b, name="stop-refused").returncode != 0
             assert systemctl("show", "--value", "-p", "MainPID") == before
         upgrade(service, lambda: apt_install(b, "upgrade"))
+        offline_downgrade("dpkg", "--unpack", a)
         assert run("dpkg", "--unpack", a, name="downgrade").returncode != 0
         assert_native(service)
         policy_upgrade(lambda: apt_install(c, "masked-upgrade"), "masked")
