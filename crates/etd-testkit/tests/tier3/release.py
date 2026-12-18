@@ -13,18 +13,17 @@ ETD_G2_PACKAGE_BIN names the release payload extracted to a folder that
 outlives the uninstall, and ETD_G2_SHA is the upstream kernel digest.
 The installed package's edpp-ctl talks to the running service. Each case installs the
 release package, checks the service serves from the payload image as owned
-by the package, upgrades to the next version keeping the install id, install
+by the package, upgrades to the next version keeping the install
 key and ledger settings, and removes the package; Service.installed compares
 the machine with before the install (zero drift but the maintenance lock).
 """
 
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from service import Service, packaged_core_dir, require_runner
-from inventory import digest
 from product import run_installed_network
+from service import Service, digest, packaged_core_dir, require_runner
 
 
 def build_version(package_version):
@@ -62,7 +61,7 @@ def assert_package_build(service, payload, package_version):
 def msi_release():
     import package as msi
 
-    service = Service(package_payload=msi.PAYLOAD)
+    service = msi.package_service(release=True)
     release, next_ = Path(os.environ["ETD_RELEASE"]), Path(os.environ["ETD_RELEASE_NEXT"])
     removed = []
 
@@ -85,36 +84,36 @@ def msi_release():
         core = packaged_core_dir(msi.PAYLOAD) / "easytier-core.exe"
         assert digest(core) == digest(service.bundle / core.name), "the MSI core differs from the release payload"
         assert (msi.MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
-        assert digest(service.host) == digest(msi.PAYLOAD / "edpp-host.exe")
+        msi.assert_native_service(service)
+        assert digest(service.host) == digest(service.installer)
+        if os.environ.get("ETD_SIGNING_ENABLED") == "true":
+            signature = service.call(msi.POWERSHELL, "-NoProfile", "-NonInteractive", "-Command",
+                                     "([string](Get-AuthenticodeSignature -LiteralPath "
+                                     "([Environment]::GetFolderPath('ProgramFiles') + "
+                                     r"'\Easytier++\edpp-host.exe')).Status)")
+            assert signature.strip() == "Valid", signature
         assert_package_build(service, msi.PAYLOAD, version)
         run_installed_network(service)
-        record = msi.journal()
-        assert record.get("owner") == code, record
-        install_id = record["install_id"]
         key = digest(service.state / "repair-index.json")
         kept = msi.settings(service)
-        print(f"installed {version} ({code}): the service serves from the payload image, "
-              "owned by its ProductCode", flush=True)
+        assert msi.msiexec("/fa", release, "repair").returncode == 0
+        msi.serving(service, "repaired package")
+        assert_package_build(service, msi.PAYLOAD, version)
+        assert digest(service.state / "repair-index.json") == key and msi.settings(service) == kept
 
         result = msi.msiexec("/i", next_, "upgrade")
         assert result.returncode == 0, f"msiexec exited {result.returncode}"
         [(code_next, version_next)] = msi.products()
         assert code_next != code and version_next != version, msi.products()
         msi.serving(service, "upgraded service")
-        assert digest(service.host) == digest(msi.PAYLOAD / "edpp-host.exe")
         assert_package_build(service, msi.PAYLOAD, version_next)
-        record = msi.journal()
-        assert record["install_id"] == install_id and "upgrade" not in record, record
-        # The owner is the product that installed the service; an upgrade
-        # keeps it (the next uninstall removes the service whatever it is).
-        assert record.get("owner") == code, record
         assert digest(service.state / "repair-index.json") == key, "the install key changed"
         assert msi.settings(service) == kept, "the ledger settings changed"
         msi.no_backups(service)
-        print(f"upgraded to {version_next} ({code_next}): install id, install key and settings "
-              "kept", flush=True)
+        print(f"upgraded to {version_next} ({code_next}): install key and settings kept", flush=True)
     assert removed == [version_next], removed
-    assert not msi.products() and not msi.PAYLOAD.exists() and not msi.MENU.exists()
+    msi.nothing_left(service, "release uninstall")
+    assert not msi.machine_path_has_payload()
     assert not msi.service_registered(), "the service is still registered"
     print("uninstalled: no product, payload, shortcut or service", flush=True)
 

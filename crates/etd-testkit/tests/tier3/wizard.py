@@ -6,8 +6,8 @@ embedded. On one disposable runner:
 
 1. the install folder cannot be moved: INSTALLFOLDER=<a folder users can
    write> on the command line, or the same through a transform's Property
-   row, still installs to Program Files\\EasyTier Desktop, and the service
-   runs that payload's etd-host;
+   row, still installs to Program Files\\Easytier++, and the service
+   runs that payload's edpp-host;
 2. languages: the default install is English (1033); TRANSFORMS=:2052
    installs the embedded Chinese transform (2052). Whether Windows Installer
    picks the transform by itself for a Chinese UI language is printed, not
@@ -25,18 +25,25 @@ embedded. On one disposable runner:
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import psutil
-
-from service import Service, command, eventually, require_runner
-from inventory import digest
-from package import (LOGS, PAYLOAD, app_path, msiexec, nothing_left, payload_image, products,
-                     serving)
+from package import (
+    LOGS,
+    PAYLOAD,
+    app_path,
+    msiexec,
+    nothing_left,
+    package_service,
+    payload_image,
+    products,
+    serving,
+)
+from service import command, digest, eventually, require_runner
 
 HERE = Path(__file__).parent
 SHOTS = Path(os.environ.get("RUNNER_TEMP", ".")) / "msi-wizard"
@@ -192,7 +199,7 @@ def wizards(service, a, b):
 
     output = wizard("wizard-upgrade", "/i", b, ["Next", "Install", "Finish"])
     no_launch(output, "wizard-upgrade")
-    [(code, version)] = products()
+    [(_, version)] = products()
     assert version == "0.1.1", products()
     installed_in_place(service, b, "wizard upgrade")
 
@@ -358,7 +365,7 @@ def upgrades_across_languages(service, a, b, old, d):
 
 
 def msi_wizard():
-    service = Service()
+    service = package_service()
     a, b = (Path(os.environ[name]) for name in ("ETD_MSI_A", "ETD_MSI_B"))
     assert not products(), products()
     assert not ui_processes(), ui_processes()

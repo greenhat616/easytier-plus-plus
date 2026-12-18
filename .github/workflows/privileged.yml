@@ -223,7 +223,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           if ($code -eq 0 -or $refused -notmatch 'built with ci-test-fixtures') { throw "dist did not refuse the ci-test-fixtures etd-host (exit $code): $refused" }
           Write-Output "dist refused the ci-test-fixtures etd-host without --allow-test-fixtures"
-          foreach ($package in @(@('A', '0.1.0'), @('A2', '0.1.0'), @('B', '0.1.1'), @('C', '0.1.2'), @('D', '0.2.0'))) {
+          foreach ($package in @(@('A', '0.1.0'), @('A2', '0.1.0'), @('B', '0.1.1'), @('C', '0.1.2'), @('D', '0.2.0'), @('RC', '0.2.0-rc.1'))) {
             $name, $version = $package
             $bin = Join-Path $env:RUNNER_TEMP "msi-bin-$name"
             New-Item -ItemType Directory -Force $bin | Out-Null
@@ -252,6 +252,15 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
           if ($hash -ne 'dee96cf1b3572278d9658fcc2bd22c409880a676c5120fe08e6129be46c50430') { throw "0.1.21 MSI digest $hash" }
           "ETD_MSI_0121=$msi" >> $env:GITHUB_ENV
+      - name: Fetch the published beta.2 service replacement fixture
+        if: matrix.suite == 'msi'
+        shell: pwsh
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'easytierpp-0.2.0-beta.2-x86_64.msi'
+          Invoke-WebRequest -Uri 'https://github.com/greenhat616/easytier-plus-plus/releases/download/v0.2.0-beta.2/easytierpp-0.2.0-beta.2-x86_64.msi' -OutFile $msi
+          $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
+          if ($hash -ne 'f7f294318e0045b247250fe28bc54bdbf6b379ca3fc8d431aa05f707bb08eff4') { throw "beta.2 MSI digest $hash" }
+          "ETD_MSI_BETA2=$msi" >> $env:GITHUB_ENV
       # Test packages only, as for the MSIs above.
       - name: Build the test Debian packages (nfpm 2.49.0)
         if: matrix.suite == 'deb'
@@ -349,7 +358,7 @@ jobs:
       - name: Pre-existing inactive program rule (fresh administrator runner)
         if: matrix.suite == 'program'
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=preexisting_program_rule_blocks_start)' --success-output immediate
-      - name: Windows MSI install, upgrade, rollback and uninstall (administrator)
+      - name: Windows MSI replacement, repair, upgrade and cleanup retry (administrator)
         if: matrix.suite == 'msi'
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_installs_upgrades_rolls_back_and_uninstalls)' --success-output immediate
       - name: Windows MSI wizard, fixed folder and languages (administrator)

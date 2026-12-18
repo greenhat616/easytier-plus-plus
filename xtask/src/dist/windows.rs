@@ -58,6 +58,21 @@ fn msi_version(version: &str) -> Result<String> {
     })
 }
 
+/// A non-numeric prefix forces an MSI string comparison. Fixed-width
+/// fields put stable after rc and beta even for same-version upgrades.
+fn service_rank(version: &str) -> Result<String> {
+    let super::Version {
+        release: [major, minor, patch],
+        pre,
+    } = super::check_version(version)?;
+    let rank = match pre {
+        None => 200,
+        Some((super::PreRelease::Beta, n)) => n,
+        Some((super::PreRelease::Rc, n)) => 100 + n,
+    };
+    Ok(format!("v{major:03}{minor:03}{patch:05}{rank:03}"))
+}
+
 /// The architecture part of the package file name and `wix build -arch`.
 fn arch(triple: &str) -> Result<(&'static str, &'static str)> {
     Ok(match triple.split('-').next() {
@@ -122,6 +137,7 @@ fn render(
     }
     let values = [
         ("@VERSION@", escape(&msi_version(&payload.version)?)),
+        ("@RANK@", service_rank(&payload.version)?),
         ("@PAYLOAD@", escape(payload_dir)),
         ("@CORE_VERSION@", escape(&payload.core_version)),
         ("@CORE_COMPONENTS@", components.trim_end().to_owned()),
@@ -207,6 +223,7 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
     }
     let skills = skills.to_str().context("skills path is not UTF-8")?;
     let template = fs::read_to_string(root.join(TEMPLATE)).context(TEMPLATE)?;
+    fs::write(payload.dir.join("package-managed-service"), [])?;
     let source = payload.out.join("Product.wxs");
     fs::write(&source, render(&template, payload, dir, icon, skills)?)?;
     println!("rendered {}", source.display());
@@ -218,6 +235,15 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
         "building an MSI needs Windows and wix {WIX_VERSION}; use --dry-run elsewhere"
     );
     check_wix()?;
+    let mut build_actions = powershell_script(root, "packaging/windows/build-actions.ps1")?;
+    let status = build_actions
+        .arg("-Version")
+        .arg(&payload.version)
+        .arg("-OutputFile")
+        .arg(payload.out.join("ServiceActions.wxi"))
+        .status()
+        .context("cannot embed service actions")?;
+    ensure!(status.success(), "embedding MSI service actions failed");
     let msi = payload
         .out
         .join(format!("easytierpp-{}-{file_arch}.msi", payload.version));
@@ -278,9 +304,8 @@ fn windows_powershell(system_root: &Path) -> PathBuf {
     system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }
 
-/// Runs `EMBED_SCRIPT` with Windows PowerShell, which every Windows has.
-fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> Result<()> {
-    let script = std::path::absolute(root.join(EMBED_SCRIPT))?;
+fn powershell_script(root: &Path, name: &str) -> Result<Command> {
+    let script = std::path::absolute(root.join(name))?;
     let system_root = std::env::var_os("SystemRoot").context("SystemRoot is not set")?;
     let powershell = windows_powershell(Path::new(&system_root));
     let mut command = Command::new(&powershell);
@@ -292,7 +317,16 @@ fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> R
             "Bypass",
             "-File",
         ])
-        .arg(&script)
+        .arg(script);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    Ok(command)
+}
+
+/// Runs `EMBED_SCRIPT` with Windows PowerShell, which every Windows has.
+fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> Result<()> {
+    let mut command = powershell_script(root, EMBED_SCRIPT)?;
+    command
         .arg("-Base")
         .arg(msi)
         .arg("-Localized")
@@ -301,11 +335,9 @@ fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> R
         .arg(language.to_string())
         .arg("-Out")
         .arg(msi);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     let status = command
         .status()
-        .with_context(|| format!("cannot run {}", powershell.display()))?;
+        .context("cannot run language embedding script")?;
     ensure!(
         status.success(),
         "{EMBED_SCRIPT} failed for language {language} ({status})"
@@ -398,55 +430,62 @@ mod tests {
     }
 
     #[test]
-    fn the_custom_actions_follow_doc16() {
+    fn native_service_control_brackets_runtime_cleanup() {
         let text = template();
-        // Uninstall only on a full removal, never while an upgrade removes
-        // the old product: that would purge the ledger and allow list.
-        assert!(text.contains(
-            r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (ETD_PAYLOAD_HOST OR ETD_PROTECTED_HOST)""#
-        ));
-        // Without the payload's image the service's own uninstalls, from a
-        // fixed path: the search properties are conditions only, never
-        // secure, never part of a command line.
-        assert!(text.contains(
-            r#"Value="&quot;[ProgramFiles64Folder]EasytierPP\edpp-host.exe&quot; uninstall""#
-        ));
-        assert!(!text.contains("[ETD_PAYLOAD_HOST]") && !text.contains("[ETD_PROTECTED_HOST]"));
-        assert!(!text.contains("SecureCustomProperties"));
-        assert!(text.contains(r#"<Custom Action="UpgradeHostService" Before="InstallFinalize""#));
-        assert!(text.contains(r#"<Custom Action="InstallHostService" Before="InstallFinalize""#));
-        // A failed install's rollback removes only what this product made,
-        // and a first install over an existing service is refused up front.
-        assert!(text.contains("uninstall --only-owner [ProductCode]"));
-        assert!(text.contains("install --owner [ProductCode]"));
-        // Administrators use the service through their group; the package
-        // enrolls no installing account.
-        assert!(!text.contains("--enroll-installer") && !text.contains("[UserSID]"));
-        assert!(text.contains(
-            r#"Condition="Installed OR WIX_UPGRADE_DETECTED OR (NOT ETD_SERVICE_PRESENT AND NOT ETD_LEGACY_SERVICE_PRESENT)""#
-        ));
-        assert!(text.contains("--replace-legacy"));
+        for required in [
+            r#"<ServiceInstall Id="HostRegistration" Name="edpp-host""#,
+            r#"Arguments="run --mode service" Vital="yes""#,
+            r#"Name="edpp-host" Stop="both""#,
+            r#"Name="edpp-host" Start="install""#,
+            r#"Action="VerifyServing" After="StartServices""#,
+            r#"Action="RestoreStart" Before="StartServices""#,
+            r#"Remove="uninstall" Wait="yes""#,
+            r#"Action="PrepareService" Before="StopServices""#,
+            r#"Action="StopPackage" Before="StopServices""#,
+            r#"Action="CleanupRuntime" Before="DeleteServices""#,
+            r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE""#,
+            r#"Action="ProtectPayload" Before="InstallServices""#,
+            r#"AllowSameVersionUpgrades="yes""#,
+            r#"IgnoreLanguage="yes""#,
+            r#"Scope="perMachine""#,
+            "package-managed-service",
+        ] {
+            assert!(text.contains(required), "{required}");
+        }
+        for retired in [
+            "ETD_SERVICE_PRESENT",
+            "install --owner",
+            "--only-owner",
+            "--replace-legacy",
+            "UpgradeHostService",
+        ] {
+            assert!(!text.contains(retired), "{retired}");
+        }
+        assert_eq!(text.matches(r#"DllEntry="WixQuietExec""#).count(), 6);
         assert_eq!(
-            text.matches(
-                r#"NOT Installed AND NOT ETD_SERVICE_PRESENT AND NOT (REMOVE~=&quot;ALL&quot;)"#
-            )
-            .count(),
-            2
+            text.matches(r#"Impersonate="no" Return="check""#).count(),
+            6
         );
-        assert!(text.contains("WIX_UPGRADE_DETECTED AND ETD_SERVICE_PRESENT AND"));
-        assert!(text.contains(r#"AllowSameVersionUpgrades="yes""#));
-        // The Upgrade rows carry no language, so the zh-CN transform cannot
-        // hide an English-installed product from the upgrade (msg#5469).
-        assert!(text.contains(r#"IgnoreLanguage="yes""#));
-        assert!(
-            !text.contains("Secure="),
-            "ETD_ALLOW_USER is for administrators only"
-        );
-        assert!(text.contains(r#"Execute="rollback" Impersonate="no""#));
-        // Every action runs without a console window, as LocalSystem.
-        assert_eq!(text.matches(r#"DllEntry="WixQuietExec""#).count(), 4);
-        assert_eq!(text.matches(r#"Impersonate="no""#).count(), 4);
-        assert!(text.contains(r#"Scope="perMachine""#));
+        assert_eq!(text.matches("[ETD_ALLOW_USER]").count(), 1);
+        assert!(text.contains(r#"Name="InitialUser" Type="string" Value="[ETD_ALLOW_USER]""#));
+    }
+
+    #[test]
+    fn service_versions_order_prereleases_and_stable() {
+        let versions = [
+            "0.1.21",
+            "0.2.0-beta.2",
+            "0.2.0-beta.10",
+            "0.2.0-rc.1",
+            "0.2.0-rc.99",
+            "0.2.0",
+            "0.2.1-beta.1",
+            "0.10.0",
+        ];
+        for [older, newer] in versions.array_windows() {
+            assert!(service_rank(older).unwrap() < service_rank(newer).unwrap());
+        }
+        assert!(service_rank("0.2.0-preview.1").is_err());
     }
 
     /// The wizard has no folder page and no way to move the install folder,
@@ -511,11 +550,10 @@ mod tests {
             .split("!(loc.")
             .skip(1)
             .map(|rest| rest.split_once(')').unwrap().0)
-            // The WiX UI extension references this string in its failure dialog.
-            .chain(["FatalErrorDescription1"])
+            // The UI extension owns the welcome and failure dialogs.
+            .chain(["WelcomeDlgDescription", "FatalErrorDescription1"])
             .collect();
-        // "background service", never the internal names; the one command
-        // an administrator types is quoted literally.
+        // "background service", never the internal names.
         let forbidden = [
             (
                 "en-US",
@@ -534,7 +572,7 @@ mod tests {
             assert_eq!(lang.1, language.to_string());
             let terms = forbidden.iter().find(|(c, _)| *c == culture).unwrap().1;
             for (id, value) in &strings {
-                let visible = value.replace("edpp-host uninstall", "").to_lowercase();
+                let visible = value.to_lowercase();
                 let words = format!(
                     " {} ",
                     visible
