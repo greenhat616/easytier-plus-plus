@@ -45,6 +45,7 @@ use windows_service::{
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
 
+mod path_acl;
 mod results;
 pub(super) use results::links;
 pub use results::{RESULT_LIMIT, create_private_export, read_cleanup_result};
@@ -557,17 +558,24 @@ pub(super) fn validate_state(layout: &HostLayout) -> io::Result<()> {
 
 pub(super) fn validate_packaged_image(layout: &HostLayout) -> io::Result<()> {
     let install = layout.executable.parent().ok_or_else(denied)?;
-    for directory in install.ancestors() {
-        let metadata = fs::symlink_metadata(directory)?;
-        if !metadata.is_dir() || super::related_path(&metadata) {
-            return Err(denied());
-        }
-    }
-    validate_acl(install, true, true)?;
+    validate_packaged_parents(&layout.executable)?;
+    validate_packaged_marker(install)?;
     if !fs::symlink_metadata(&layout.executable)?.is_file() {
         return Err(denied());
     }
-    validate_acl(&layout.executable, true, false)?;
+    validate_acl(&layout.executable, true, false)
+}
+
+pub(super) fn validate_packaged_parents(install: &Path) -> io::Result<()> {
+    path_acl::validate_ancestors(install, None)
+}
+
+pub(super) fn validate_packaged_marker(install: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(install)?;
+    if !metadata.is_dir() {
+        return Err(denied());
+    }
+    validate_acl(install, true, true)?;
     let marker = install.join(super::PACKAGE_SERVICE_MARKER);
     let metadata = fs::symlink_metadata(&marker)?;
     if !metadata.is_file() || metadata.len() != 0 {
@@ -584,13 +592,17 @@ pub(super) fn validate_packaged_cores(layout: &HostLayout) -> io::Result<()> {
 }
 
 pub(super) fn validate_packaged_state(layout: &HostLayout) -> io::Result<()> {
+    validate_data_ancestors(&layout.state)?;
+    path_acl::validate_directory(&layout.state)?;
     validate_state(layout)
 }
 
 pub(super) fn prepare_packaged_state(layout: &HostLayout, initializing: bool) -> io::Result<()> {
-    if initializing && !layout.state.try_exists()? {
+    validate_data_ancestors(&layout.state)?;
+    if initializing && !path_exists_no_follow(&layout.state)? {
         create_protected(&layout.state, false)?;
     }
+    path_acl::validate_directory(&layout.state)?;
     validate_state(layout)?;
     if initializing && !layout.run.try_exists()? {
         fs::create_dir(&layout.run)?;
@@ -621,18 +633,31 @@ pub(super) fn packaged_allow_user(layout: &HostLayout) -> io::Result<Option<Stri
     Ok(Some(sid.trim().to_owned()))
 }
 
+fn validate_data_ancestors(path: &Path) -> io::Result<()> {
+    path_acl::validate_ancestors(path, Some(&program_data()?))
+}
+
+fn path_exists_no_follow(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     if !elevated()? {
         return Err(denied());
     }
-    if !layout.maintenance.try_exists()?
+    validate_data_ancestors(&layout.maintenance)?;
+    if !path_exists_no_follow(&layout.maintenance)?
         && let Err(error) = create_protected(&layout.maintenance, false)
-        && !layout.maintenance.try_exists()?
+        && !path_exists_no_follow(&layout.maintenance)?
     {
         return Err(error);
     }
-    validate_acl(&layout.maintenance, false, true)?;
-    Ok(())
+    path_acl::validate_directory(&layout.maintenance)?;
+    validate_acl(&layout.maintenance, false, true)
 }
 
 /// New-install preflight checks independent of any legacy 0.1.x installation.
@@ -1879,13 +1904,14 @@ mod location_tests {
     #[test]
     fn machine_locations_match_the_known_folders() {
         use ::windows::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles};
-        assert_eq!(
-            program_data().unwrap(),
-            shell_known_folder(&FOLDERID_ProgramData).unwrap()
-        );
-        assert_eq!(
-            program_files().unwrap(),
-            shell_known_folder(&FOLDERID_ProgramFiles).unwrap()
-        );
+        let data = program_data().unwrap();
+        let files = program_files().unwrap();
+        assert_eq!(data, shell_known_folder(&FOLDERID_ProgramData).unwrap());
+        assert_eq!(files, shell_known_folder(&FOLDERID_ProgramFiles).unwrap());
+
+        // Read-only coverage of the real ancestor ACLs. In particular, the
+        // ProgramData check must accept its standard limited creation ACE.
+        path_acl::validate_ancestors(&data.join("EasytierPP.maintenance"), Some(&data)).unwrap();
+        validate_packaged_parents(&files.join("Easytier++")).unwrap();
     }
 }

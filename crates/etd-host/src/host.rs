@@ -658,10 +658,13 @@ async fn serve_until(
     if mode == HostMode::Service {
         require_service_account()?;
         let packaged = NativeHostFilesystem.packaged_service_layout()?;
-        if NativeHostFilesystem.is_installed_image(&packaged)?
-            && etd_sysfx_os::service::packaged_service_present()?
-        {
-            NativeHostFilesystem.validate_packaged_image(&packaged)?;
+        #[cfg(windows)]
+        let packaged_image = NativeHostFilesystem.is_packaged_image_candidate(&packaged)?;
+        #[cfg(unix)]
+        let packaged_image = NativeHostFilesystem.is_installed_image(&packaged)?
+            && etd_sysfx_os::service::packaged_service_present()?;
+        if packaged_image {
+            require_running_packaged_image(&packaged)?;
             command = Some(NativeHostFilesystem.lock_maintenance(&packaged)?);
             layout = packaged;
         }
@@ -715,6 +718,20 @@ fn require_service_account() -> Result<()> {
     ensure!(
         matches!(platform::current_user()?, OsUserId::UnixUid(0)),
         "service requires root"
+    );
+    Ok(())
+}
+
+fn require_running_packaged_image(layout: &HostLayout) -> Result<()> {
+    #[cfg(windows)]
+    ensure!(
+        NativeHostFilesystem.is_packaged_image_candidate(layout)?,
+        "run from the fixed packaged host executable"
+    );
+    NativeHostFilesystem.validate_packaged_image(layout)?;
+    ensure!(
+        NativeHostFilesystem.is_installed_image(layout)?,
+        "run from the fixed packaged host executable"
     );
     Ok(())
 }
@@ -1906,11 +1923,7 @@ pub async fn cleanup_runtime() -> Result<()> {
         "administrator privileges required"
     );
     let layout = NativeHostFilesystem.packaged_service_layout()?;
-    ensure!(
-        NativeHostFilesystem.is_installed_image(&layout)?,
-        "run cleanup-runtime from the fixed packaged host executable"
-    );
-    NativeHostFilesystem.validate_packaged_image(&layout)?;
+    require_running_packaged_image(&layout)?;
     let _command = NativeHostFilesystem.lock_maintenance(&layout)?;
     #[cfg(windows)]
     NativeServiceManager.verify_packaged_service_stopped(&layout)?;

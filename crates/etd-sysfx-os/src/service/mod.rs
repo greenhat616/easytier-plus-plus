@@ -509,9 +509,18 @@ pub fn packaged_host_dir() -> io::Result<PathBuf> {
 /// Whether the fixed directory contains a native package marker. Clients
 /// still authenticate the actual service process before sending requests.
 pub fn packaged_service_present() -> io::Result<bool> {
-    let marker = packaged_host_dir()?.join(PACKAGE_SERVICE_MARKER);
+    let install = packaged_host_dir()?;
+    let marker = install.join(PACKAGE_SERVICE_MARKER);
+    #[cfg(windows)]
+    match native::validate_packaged_parents(&marker) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
     match fs::symlink_metadata(marker) {
         Ok(metadata) if metadata.is_file() && !related_path(&metadata) && metadata.len() == 0 => {
+            #[cfg(windows)]
+            native::validate_packaged_marker(&install)?;
             Ok(true)
         }
         Ok(_) => Err(io::Error::new(
@@ -546,6 +555,22 @@ impl NativeHostFilesystem {
 
     pub fn validate_packaged_image(&self, layout: &HostLayout) -> io::Result<()> {
         native::validate_packaged_image(layout)
+    }
+
+    /// Select the Windows package candidate without resolving an unverified
+    /// path. The protected directory must be checked before comparing images.
+    #[cfg(windows)]
+    pub fn is_packaged_image_candidate(&self, layout: &HostLayout) -> io::Result<bool> {
+        let running = std::env::current_exe()?;
+        Ok(running
+            .to_str()
+            .zip(layout.executable.to_str())
+            .is_some_and(|(running, fixed)| {
+                running
+                    .strip_prefix(r"\\?\")
+                    .unwrap_or(running)
+                    .eq_ignore_ascii_case(fixed)
+            }))
     }
 
     pub fn validate_packaged_cores(&self, layout: &HostLayout) -> io::Result<()> {
