@@ -12,7 +12,8 @@ use std::{
 };
 
 use etd_host_core::core_store::manifest::{
-    CORE_FILE, TrustedBundle, check_bundle_directory, check_user_bundle_removal,
+    CORE_FILE, MANIFEST_FILE, Manifest, ManifestEntry, TrustedBundle, check_bundle_directory,
+    check_user_bundle_removal,
 };
 
 include!(concat!(env!("OUT_DIR"), "/trusted_cores.rs"));
@@ -156,12 +157,129 @@ fn atomic_json(path: &Path, data: &impl Serialize) -> Result<()> {
 }
 
 pub fn initialize_manifest(root: &Path) -> Result<()> {
-    use etd_host_core::core_store::manifest::{MANIFEST_FILE, Manifest};
     let path = root.join(MANIFEST_FILE);
     if !path.try_exists()? {
         atomic_json(&path, &Manifest::default())?;
     }
     Ok(())
+}
+
+/// Verify the package's hash directories in place and update the inventory
+/// in protected state when the embedded release table changes. The caller
+/// holds the host lock and has verified the OS protection of both directories.
+#[allow(
+    dead_code,
+    reason = "the packaged-service entry point is wired separately"
+)]
+pub async fn initialize_packaged_cores(cores: &Path, state: &Path) -> Result<()> {
+    initialize_packaged_inventory(
+        cores,
+        state,
+        TRUSTED_CORES,
+        &etd_core_easytier::EasyTierDriver,
+    )
+    .await
+}
+
+async fn initialize_packaged_inventory(
+    cores: &Path,
+    state: &Path,
+    table: &'static [TrustedCoreRow],
+    driver: &dyn etd_core_api::CoreDriver,
+) -> Result<()> {
+    let cores = cores.to_owned();
+    let state = state.to_owned();
+    let (cores, manifest_path, current) = tokio::task::spawn_blocking(move || {
+        anyhow::ensure!(plain_directory(&cores)?, "invalid package kernel directory");
+        anyhow::ensure!(plain_directory(&state)?, "invalid package state directory");
+        let cores = fs::canonicalize(cores)?;
+        let state = fs::canonicalize(state)?;
+        anyhow::ensure!(
+            !state.starts_with(&cores) && !cores.starts_with(&state),
+            "package kernel and state directories must be separate"
+        );
+        let manifest_path = state.join(MANIFEST_FILE);
+        let current = match fs::symlink_metadata(&manifest_path) {
+            Ok(metadata) => {
+                anyhow::ensure!(
+                    metadata.is_file() && !is_symlink_or_reparse_point(&metadata),
+                    "invalid packaged kernel inventory file"
+                );
+                let manifest = read_manifest(&state)?;
+                manifest.default_version.as_deref() == table.first().map(|row| row.0)
+                    && manifest
+                        .cores
+                        .iter()
+                        .map(|entry| (entry.version.as_str(), entry.sha256.as_str()))
+                        .eq(table.iter().map(|row| (row.0, row.1)))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        Ok::<_, anyhow::Error>((cores, manifest_path, current))
+    })
+    .await??;
+
+    let mut manifest = Manifest::default();
+    for &(version, sha, files, signed) in table {
+        let dir = cores.join(sha);
+        let (binary, bundle) = tokio::task::spawn_blocking(move || {
+            let bundle = bundle_at(&dir, trusted_bundle(sha, files, signed))?;
+            verify_directory(&dir, &bundle)
+                .with_context(|| format!("packaged kernel {version}"))?;
+            Ok::<_, anyhow::Error>((dir.join(CORE_FILE), bundle))
+        })
+        .await??;
+        if !current {
+            manifest
+                .cores
+                .push(identify_bundle(binary, bundle, version, driver).await?);
+        }
+    }
+    if current {
+        return Ok(());
+    }
+    manifest.default_version = manifest.cores.first().map(|entry| entry.version.clone());
+    tokio::task::spawn_blocking(move || atomic_json(&manifest_path, &manifest)).await?
+}
+
+/// Portable bundles predate the hash layout. Fall back only when the hash
+/// directory is absent; invalid entries are rejected by bundle verification.
+fn import_source(bundle_root: &Path, version: &str, sha: &str) -> Result<PathBuf> {
+    let cores = bundle_root.join("cores");
+    let hashed = cores.join(sha);
+    match fs::symlink_metadata(&hashed) {
+        Ok(_) => Ok(hashed),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(cores.join(version)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Identify a previously verified binary and recheck its bundle before
+/// publishing the inventory entry.
+async fn identify_bundle(
+    binary: PathBuf,
+    bundle: TrustedBundle,
+    version: &str,
+    driver: &dyn etd_core_api::CoreDriver,
+) -> Result<ManifestEntry> {
+    let descriptor = driver.identify(&binary).await?;
+    anyhow::ensure!(
+        descriptor.version == version,
+        "bundled kernel version differs from embedded release table"
+    );
+    tokio::task::spawn_blocking(move || {
+        verify_directory(
+            binary.parent().context("missing kernel directory")?,
+            &bundle,
+        )?;
+        Ok(ManifestEntry {
+            version: descriptor.version,
+            proto_revision: descriptor.proto_revision,
+            sha256: bundle.sha256,
+        })
+    })
+    .await?
 }
 
 /// Install only the target-specific build-time release inventory. Hash the
@@ -191,7 +309,6 @@ async fn install_bundles(
     driver: &dyn etd_core_api::CoreDriver,
     driver_ref: impl Fn(&Path) -> Result<Option<String>, etd_sysfx_os::OsError>,
 ) -> Result<()> {
-    use etd_host_core::core_store::manifest::{MANIFEST_FILE, Manifest, ManifestEntry};
     let manifest_path = target.join(MANIFEST_FILE);
     anyhow::ensure!(
         !manifest_path.try_exists()?,
@@ -201,23 +318,16 @@ async fn install_bundles(
     let mut published = Vec::new();
     let result = async {
         for &(version, expected, files, signed) in table {
-            let source = bundle_root.join("cores").join(version);
+            let source = import_source(bundle_root, version, expected)?;
             let bundle = bundle_at(&source, trusted_bundle(expected, files, signed))?;
             let (staged, created) = stage_bundle_core(&source, target, &bundle)
                 .with_context(|| format!("bundled core {version}"))?;
             if created {
                 published.push(target.join(expected));
             }
-            let descriptor = driver.identify(&staged).await?;
-            if descriptor.version != version {
-                bail!("bundled kernel version differs from embedded release table");
-            }
-            verify_directory(staged.parent().context("missing SHA directory")?, &bundle)?;
-            manifest.cores.push(ManifestEntry {
-                version: version.into(),
-                proto_revision: descriptor.proto_revision,
-                sha256: expected.into(),
-            });
+            manifest
+                .cores
+                .push(identify_bundle(staged, bundle, version, driver).await?);
         }
         manifest.default_version = manifest.cores.first().map(|entry| entry.version.clone());
         atomic_json(&manifest_path, &manifest)
@@ -268,7 +378,8 @@ pub struct CoreMerge {
 /// `etd-host upgrade`: merge this build's release table into an existing
 /// service kernel store. Kept entries must still match the embedded table;
 /// rows already present are verified in place, missing ones are staged from
-/// `<bundle_root>/cores/<version>/`. No SHA directory is ever deleted here.
+/// `<bundle_root>/cores/<sha256>/` or the legacy version directory. No SHA
+/// directory is ever deleted here.
 /// The previous manifest is saved to `backup` before the new one is
 /// committed, so [`restore_manifest`] can undo the commit.
 pub async fn upgrade_bundled_cores(
@@ -287,8 +398,7 @@ pub async fn upgrade_bundled_cores(
     .await
 }
 
-fn read_manifest(target: &Path) -> Result<etd_host_core::core_store::manifest::Manifest> {
-    use etd_host_core::core_store::manifest::MANIFEST_FILE;
+fn read_manifest(target: &Path) -> Result<Manifest> {
     let file = fs::File::open(target.join(MANIFEST_FILE))
         .context("kernel inventory missing; reinstall the service")?;
     serde_json::from_reader(file).context("invalid kernel inventory")
@@ -297,11 +407,7 @@ fn read_manifest(target: &Path) -> Result<etd_host_core::core_store::manifest::M
 /// The manifest an upgrade with `table` commits, or `None` if a row must
 /// first be staged. Untrusted entries are dropped; the default becomes the
 /// table's first version.
-fn merged_manifest(
-    old: &etd_host_core::core_store::manifest::Manifest,
-    table: &[TrustedCoreRow],
-) -> (etd_host_core::core_store::manifest::Manifest, Vec<String>) {
-    use etd_host_core::core_store::manifest::Manifest;
+fn merged_manifest(old: &Manifest, table: &[TrustedCoreRow]) -> (Manifest, Vec<String>) {
     let trusted = |version: &str, sha: &str| {
         table
             .iter()
@@ -367,7 +473,6 @@ async fn merge_bundles(
     driver: &dyn etd_core_api::CoreDriver,
     driver_ref: impl Fn(&Path) -> Result<Option<String>, etd_sysfx_os::OsError>,
 ) -> Result<CoreMerge> {
-    use etd_host_core::core_store::manifest::{MANIFEST_FILE, ManifestEntry};
     let old = read_manifest(target)?;
     let (mut manifest, dropped) = merged_manifest(&old, table);
     let mut published = Vec::new();
@@ -384,24 +489,17 @@ async fn merge_bundles(
                     .with_context(|| format!("installed core {version}"))?;
                 continue;
             }
-            let source = bundle_root.join("cores").join(version);
+            let source = import_source(bundle_root, version, expected)?;
             let bundle = bundle_at(&source, bundle)?;
             let (staged, created) = stage_bundle_core(&source, target, &bundle)
                 .with_context(|| format!("bundled core {version}"))?;
             if created {
                 published.push(target.join(expected));
             }
-            let descriptor = driver.identify(&staged).await?;
-            if descriptor.version != version {
-                bail!("bundled kernel version differs from embedded release table");
-            }
-            verify_directory(staged.parent().context("missing SHA directory")?, &bundle)?;
             manifest.cores.retain(|entry| entry.version != version);
-            manifest.cores.push(ManifestEntry {
-                version: version.into(),
-                proto_revision: descriptor.proto_revision,
-                sha256: expected.into(),
-            });
+            manifest
+                .cores
+                .push(identify_bundle(staged, bundle, version, driver).await?);
         }
         if serde_json::to_value(&manifest)? != serde_json::to_value(&old)? {
             atomic_json(backup, &old)?;
@@ -424,7 +522,6 @@ async fn merge_bundles(
 
 /// Put back the manifest saved by an upgrade, if any, and drop the backup.
 pub fn restore_manifest(target: &Path, backup: &Path) -> Result<bool> {
-    use etd_host_core::core_store::manifest::{MANIFEST_FILE, Manifest};
     let file = match fs::File::open(backup) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -583,14 +680,19 @@ fn is_hash_name(name: &str) -> bool {
 
 fn plain_directory(path: &Path) -> Result<bool> {
     let metadata = fs::symlink_metadata(path)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Ok(false);
-        }
-    }
-    Ok(metadata.is_dir())
+    Ok(metadata.is_dir() && !is_symlink_or_reparse_point(&metadata))
+}
+
+#[cfg(windows)]
+fn is_symlink_or_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_symlink_or_reparse_point(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
 }
 
 fn verify_directory(dir: &Path, bundle: &TrustedBundle) -> Result<()> {
@@ -650,7 +752,6 @@ fn stage_bundle_core(
 /// members (or the embedded bundle candidates before first commit), remove
 /// only unreferenced ordinary SHA directories.
 pub fn cleanup_user_core_orphans(root: &Path) -> Result<()> {
-    use etd_host_core::core_store::manifest::{MANIFEST_FILE, Manifest};
     let live: std::collections::HashSet<String> = match fs::File::open(root.join(MANIFEST_FILE)) {
         Ok(file) => serde_json::from_reader::<_, Manifest>(file)?
             .cores
@@ -726,9 +827,7 @@ fn hash_file(path: &Path) -> Result<String> {
 }
 
 pub fn manifest_exists(root: &Path) -> Result<bool> {
-    Ok(root
-        .join(etd_host_core::core_store::manifest::MANIFEST_FILE)
-        .try_exists()?)
+    Ok(root.join(MANIFEST_FILE).try_exists()?)
 }
 
 pub fn ledger_exists(state: &Path) -> Result<bool> {
@@ -954,6 +1053,129 @@ mod tests {
     const CORE_SHA: &str = "f9adb7d924ed98c558040c910600d7363d749e7d20e8d355626edd53b4fb929f";
     const COMPANION_SHA: &str = "5a76891725f3b6a5325dc17f0cef622fffb0b38794e1b0c7d9f2537ff73ad1fb";
     const OLD_SHA: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    #[tokio::test]
+    async fn packaged_inventory_uses_verified_files_in_place() {
+        use etd_host_core::core_store::{CoreSelector, CoreStore, manifest::ManifestCoreStore};
+        use std::sync::Arc;
+
+        const TABLE: &[TrustedCoreRow] =
+            &[("9.9.9", CORE_SHA, &[("runtime.dll", COMPANION_SHA)], &[])];
+        let (scratch, source, cores, bundle) = fixture();
+        let state = scratch.path().join("state");
+        fs::create_dir(&state).unwrap();
+        let dir = cores.join(CORE_SHA);
+        fs::rename(source, &dir).unwrap();
+        let companion = dir.join("runtime.dll");
+        let driver = Arc::new(etd_testkit::fakes::core::FakeCoreDriver::new());
+
+        fs::write(&companion, b"tampered").unwrap();
+        assert!(
+            initialize_packaged_inventory(&cores, &state, TABLE, driver.as_ref())
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
+
+        fs::write(&companion, b"verified companion").unwrap();
+        initialize_packaged_inventory(&cores, &state, TABLE, driver.as_ref())
+            .await
+            .unwrap();
+        let manifest = state.join(MANIFEST_FILE);
+        fs::File::options()
+            .write(true)
+            .open(&manifest)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let modified = fs::metadata(&manifest).unwrap().modified().unwrap();
+        initialize_packaged_inventory(&cores, &state, TABLE, driver.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&manifest).unwrap().modified().unwrap(),
+            modified
+        );
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&cores).unwrap().count(), 1);
+        assert!(state.join(MANIFEST_FILE).is_file());
+        assert!(!cores.join(MANIFEST_FILE).exists());
+
+        let store = ManifestCoreStore::new_packaged(
+            cores.clone(),
+            state.clone(),
+            driver.clone(),
+            HashMap::from([("9.9.9".into(), bundle)]),
+        )
+        .unwrap();
+        let resolved = store.resolve(&CoreSelector::default()).await.unwrap();
+        assert_eq!(
+            resolved.binary,
+            fs::canonicalize(dir.join(CORE_FILE)).unwrap()
+        );
+        let before = manifest_text(&state);
+        let error = store.remove("9.9.9").await.unwrap_err();
+        assert!(error.to_string().contains("system package manager"));
+        assert_eq!(manifest_text(&state), before);
+        assert_eq!(fs::read(&resolved.binary).unwrap(), b"verified fixture");
+
+        fs::write(companion, b"tampered after initialization").unwrap();
+        assert!(store.resolve(&CoreSelector::default()).await.is_err());
+
+        // A changed package must verify before it can replace the inventory.
+        const UPDATED: &[TrustedCoreRow] = &[("9.9.9", COMPANION_SHA, &[], &[])];
+        let new_dir = cores.join(COMPANION_SHA);
+        fs::create_dir(&new_dir).unwrap();
+        let new_binary = new_dir.join(CORE_FILE);
+        fs::write(&new_binary, b"bad update").unwrap();
+        assert!(
+            initialize_packaged_inventory(&cores, &state, UPDATED, driver.as_ref())
+                .await
+                .is_err()
+        );
+        assert_eq!(manifest_text(&state), before);
+        fs::write(&new_binary, b"verified companion").unwrap();
+        initialize_packaged_inventory(&cores, &state, UPDATED, driver.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            read_manifest(&state).unwrap().cores[0].sha256,
+            COMPANION_SHA
+        );
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn session_import_prefers_hash_layout_and_rejects_a_broken_hash_entry() {
+        const TABLE: &[TrustedCoreRow] =
+            &[("9.9.9", CORE_SHA, &[("runtime.dll", COMPANION_SHA)], &[])];
+        let (scratch, source, target, _) = fixture();
+        let image = scratch.path().join("image");
+        let cores = image.join("cores");
+        fs::create_dir_all(&cores).unwrap();
+        let legacy = cores.join("9.9.9");
+        fs::rename(source, &legacy).unwrap();
+        let hash_dir = cores.join(CORE_SHA);
+        fs::write(&hash_dir, b"unexpected file").unwrap();
+        let driver = etd_testkit::fakes::core::FakeCoreDriver::new();
+        let install = || {
+            install_bundles(
+                &image,
+                &target,
+                TABLE,
+                HostMode::ElevatedSession,
+                &driver,
+                |_| Ok(None),
+            )
+        };
+        assert!(install().await.is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_file(&hash_dir).unwrap();
+        fs::rename(legacy, &hash_dir).unwrap();
+        install().await.unwrap();
+        assert!(target.join(CORE_SHA).join(CORE_FILE).is_file());
+        assert!(hash_dir.join(CORE_FILE).is_file());
+    }
 
     /// An installed store with one old entry and a payload carrying 9.9.9.
     fn upgrade_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {

@@ -206,6 +206,9 @@ pub(crate) fn network_notice(n: &Notice, store: &etd_app::StateStore) -> Diagnos
 
 pub(crate) fn config_rejection(reason: &ConfigRejection) -> Diagnostic {
     let summary = match reason {
+        ConfigRejection::NetworkSecretRequired => {
+            t!("UI3-editor.network_secret_missing").to_owned()
+        }
         ConfigRejection::UnsupportedRow(cap) => {
             let row = match cap.as_str() {
                 etd_contract::capability::CONFIG_ACL => t!("CB-app.access_rules"),

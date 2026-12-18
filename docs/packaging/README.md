@@ -416,6 +416,22 @@ The package file name carries its version, so the request names exactly one pack
   this version or later removes them. It is the last resort. We do not edit Windows
   Installer's registry ourselves.
 
+## Phase 1 packaged service integration
+
+Dispatch `privileged.yml` with `packaged_runtime` enabled and `static_ipv6_only`
+disabled on the integration ref that contains A, B, C and G. The Linux recovery cell
+also registers a systemd service from the protected `/usr/lib/easytierpp` fixture.
+It uses the `package-managed-service` marker and the hash-qualified core directory.
+The case tests first boot, restart, the read-only core directory, integrity refusal,
+a missing repair index and a killed cleanup process followed by retry. The recovery
+cells on all three platforms, Windows stop and Windows session exclusion still
+exercise the CLI-installed service. The package jobs use fault-enabled builds and
+keep the plain CLI payload separate.
+
+Dispatch `release-package.yml` unsigned on the same integration ref and record both
+run URLs against their common commit SHA. The artifact checks require B's hash layout.
+The new runtime case also needs A's `cleanup-runtime` and C's packaged image lookup.
+
 ## Release workflow
 
 `.github/workflows/release-package.yml` runs on a `v*` tag (which must name the workspace
@@ -424,10 +440,10 @@ cache:
 
 | Job | Runner | What |
 | --- | --- | --- |
-| `package-windows` | windows-latest | release binaries, WiX 7.0.1, `cargo xtask dist` → the MSI, signed on a tag or a `sign` dispatch (`--sign-hook signtool`, then every PE file and the MSI verified with the pinned certificate or the vendor's); in its administrative image (`msiexec /a`) no file may carry the CI test-fixtures marker and no `.exe` or `.dll` may import the VC++ runtime or the UCRT (`.github/scripts/check-pe-imports.py`) |
-| `package-linux` | **ubuntu-22.04** | release binaries, nfpm 2.49.0 (SHA-256 checked) → deb, rpm and Arch; the C library floor must be 2.35 or older, and the extracted deb, rpm and Arch contents must carry no CI test-fixtures marker |
+| `package-windows` | windows-latest | Release binaries and WiX 7.0.1 produce the MSI. Tag builds and `sign` dispatches verify PE and MSI signatures. The extracted MSI must have the upstream SHA-256 core directory, pass the CI fixture marker scan, and ship without VC++ runtime or UCRT imports. |
+| `package-linux` | **ubuntu-22.04** | Release binaries and nfpm 2.49.0 produce deb, rpm and Arch. The C library floor is at most 2.35. Each extraction is checked for CI fixture markers, the upstream SHA-256 directory, matching kernel bytes, and core paths protected from group and world writes. |
 | `smoke-windows-clean` | windows-2022, Server Core ltsc2022 container (by digest) | `.github/scripts/clean-windows-check.ps1`: in an image without the VC++ runtime (checked), `etd-host`, `etd-ctl` and `easytier-core` run `--version` and `etd-ui` gets past the loader |
-| `smoke-windows` | windows-latest | `tests/tier3/release.py msi_release`: install, upgrade, uninstall, machine compared with before; then `product.py release_network`: the package's own host runs a network with the kernel it ships |
+| `smoke-windows` | windows-latest | `tests/tier3/release.py msi_release` installs the MSI, runs a network using the installed CLI and kernel, upgrades, uninstalls and compares the machine with its initial state. |
 | `smoke-linux` | ubuntu-22.04 | `release.py deb_release`: the same with apt, on the oldest supported Ubuntu |
 | `smoke-rpm` | Fedora 43 container | `.github/scripts/rpm-smoke.sh`: scriptlets parse, root-owned files and modes, upgrade, and erasing leaves the file system as before the install (empty folders included); no systemd, so the hooks only print their notice |
 | `smoke-arch` | Arch Linux container (`base-20261122.0.629543`, by digest) | `.github/scripts/arch-smoke.sh`: the same for the Arch package with pacman (`.INSTALL` parses, files, upgrade, removal leaves nothing) |

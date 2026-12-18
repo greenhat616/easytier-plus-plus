@@ -36,7 +36,7 @@ import sqlite3
 import stat
 import sys
 
-from service import Service, command, eventually, require_runner
+from service import Service, command, eventually, packaged_core_dir, require_runner
 from inventory import digest
 
 PACKAGE = "easytierpp"
@@ -125,13 +125,14 @@ def owned_by_root(path, mode):
 
 
 def package_files_present():
-    for name in ("edpp-ui", "edpp-host", "edpp-ctl", "cores/2.7.1/easytier-core"):
-        assert (PAYLOAD / name).is_file(), f"payload misses {name}"
-        owned_by_root(PAYLOAD / name, 0o755)
+    core = packaged_core_dir(PAYLOAD)
+    for file in (PAYLOAD / "edpp-ui", PAYLOAD / "edpp-host", PAYLOAD / "edpp-ctl", core / "easytier-core"):
+        assert file.is_file(), f"payload misses {file}"
+        owned_by_root(file, 0o755)
     for folder in (
         PAYLOAD,
         PAYLOAD / "cores",
-        PAYLOAD / "cores/2.7.1",
+        core,
         SHARE,
         SHARE / "skills",
         SHARE / "skills/edpp-ctl",
@@ -158,7 +159,7 @@ def package_files_absent():
 def refused_over_cli_install(service, deb):
     """preinst refuses before anything is unpacked: the service another
     installer made keeps running untouched."""
-    host = payload_image(deb)  # staged next to its kernel bundle, as installed
+    host = service.installer
     command(host, "install", timeout=300)
     try:
         serving(service, "CLI-installed service")

@@ -31,6 +31,7 @@ SHARED_DRIVERS = ("wintun", "windivert")
 
 def spec():
     return {"display_name": "ES5 session", "network_name": "es5-ci",
+            "network_secret": "",
             "ipv4_cidr": "192.0.2.57/28", "no_listener": True,
             "flags": {"disable_ipv6": True, "disable_udp_hole_punching": True}}
 

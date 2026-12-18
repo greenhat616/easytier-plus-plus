@@ -16,6 +16,7 @@ use etd_app::{
         SimpleView,
         vm::{SimpleAction, SimpleBanner, SimpleJoinFailure, SimplePhase, SimpleVm},
     },
+    ui_prefs::service_snapshot_ready,
 };
 use etd_contract::{Desired, HostMode};
 use gpui_kit::{
@@ -53,6 +54,12 @@ pub(crate) fn render(
         .as_ref()
         .and_then(|id| model.store.instance(id))
         .and_then(|entry| entry.desired.as_ref()?.spec.as_ref());
+    let service_ready = service_snapshot_ready(&model.store);
+    let missing_room = service_ready && instance.is_some() && spec.is_none();
+    let show_reconnect = missing_room
+        || (service_ready
+            && model.store.instances.is_empty()
+            && view.controller.package_manages_service());
     // A per-connection service may be offline at startup. Its last saved
     // profile restores the editable fields, but cannot report password status.
     let (fields, password_hint) = if let Some(spec) = spec {
@@ -69,7 +76,11 @@ pub(crate) fn render(
     {
         (
             Some(SimpleView::from_spec(&profile.spec)),
-            Some(t!("UI2-lobby.keep_password_if_set")),
+            Some(if missing_room {
+                t!("UI2-lobby.reconnect_password_hint")
+            } else {
+                t!("UI2-lobby.keep_password_if_set")
+            }),
         )
     } else {
         (None, None)
@@ -97,6 +108,16 @@ pub(crate) fn render(
         .flex()
         .flex_col()
         .gap_3();
+    if show_reconnect {
+        body = body.child(
+            FluentInfoBar::new(
+                "simple-service-reconnect",
+                InfoSeverity::Informational,
+                t!("UI2-lobby.service_reconnect"),
+            )
+            .render(cx),
+        );
+    }
     if let Some((id, text)) = view.controller.join_feedback() {
         let dismiss = action_button(
             "simple-join-feedback-dismiss",

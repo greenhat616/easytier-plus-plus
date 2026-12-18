@@ -199,6 +199,12 @@ pub async fn upgrade(only_owner: Option<&str>) -> Result<()> {
         println!("no installation owned by {owner}; nothing upgraded");
         return Ok(());
     }
+    if journal.is_none() {
+        ensure!(
+            !super::packaged_install_present(&layout)?,
+            "a native service package owns this installation; use the platform installer"
+        );
+    }
     let journal = journal.context("no service installation; run edpp-host install")?;
     upgrade_locked(layout, command, journal).await
 }

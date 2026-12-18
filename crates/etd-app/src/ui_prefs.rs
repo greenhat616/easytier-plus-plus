@@ -70,6 +70,18 @@ pub struct UiPreferences {
     pub recent_rooms: Vec<String>,
 }
 
+/// Whether the currently verified system service has published a usable snapshot.
+pub fn service_snapshot_ready(store: &crate::StateStore) -> bool {
+    store.link == crate::HostLink::Connected
+        && store.sync == crate::SyncState::Synced
+        && store.phase == etd_contract::HostPhase::Serving
+        && store.unverified_host.is_none()
+        && store
+            .negotiated
+            .as_ref()
+            .is_some_and(|host| host.host_mode == etd_contract::HostMode::Service)
+}
+
 /// One step of the opt-in startup reconnect. A session host must be opened
 /// first so a missing remembered instance never creates a passwordless room.
 #[derive(Debug, Clone, PartialEq)]

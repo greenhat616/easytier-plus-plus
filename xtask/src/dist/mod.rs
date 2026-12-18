@@ -3,7 +3,7 @@
 //! 1. The release binaries and the kernel bundle (`cargo xtask fetch-cores`
 //!    output) are copied into a fresh payload directory, laid out as the
 //!    package installs it: `etd-ui`, `etd-host` and `etd-ctl` beside
-//!    `cores/<version>/`.
+//!    `cores/<upstream-sha256>/`.
 //! 2. The staged bundle is checked file by file against
 //!    `crates/etd-host/cores.lock`: a missing, extra or different file stops
 //!    the build, so only the payload that was checked is packaged.
@@ -98,7 +98,7 @@ pub(crate) struct Payload {
     pub triple: String,
     /// Package version, <major>.<minor>.<patch>.
     pub version: String,
-    /// Kernel version naming `cores/<version>`.
+    /// The package-owned directory under `cores/` (its upstream SHA-256).
     pub core_version: String,
     /// Kernel bundle file names, the executable first.
     pub core_files: Vec<String>,
@@ -205,11 +205,11 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Fill a fresh payload directory with the binaries and the kernel bundle.
-fn stage(bins: &Path, bundle: &Path, core_version: &str, windows: bool, dir: &Path) -> Result<()> {
+fn stage(bins: &Path, bundle: &Path, core_hash: &str, windows: bool, dir: &Path) -> Result<()> {
     if fs::symlink_metadata(dir).is_ok() {
         fs::remove_dir_all(dir).with_context(|| format!("cannot clear {}", dir.display()))?;
     }
-    let cores = dir.join("cores").join(core_version);
+    let cores = dir.join("cores").join(core_hash);
     fs::create_dir_all(&cores).with_context(|| format!("cannot create {}", cores.display()))?;
     let suffix = if windows { ".exe" } else { "" };
     for name in BINARIES {
@@ -288,22 +288,23 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
     fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
     let dir = out.join("payload");
 
-    stage(&bins, &bundle, &core_version, is_windows(&triple), &dir)?;
     let lock = fs::read_to_string(root.join(LOCK)).context(LOCK)?;
+    let digests = cores::digests(&lock, &triple, &core_version)?;
+    let core_hash = digests
+        .first()
+        .context("missing kernel executable SHA-256")?;
+    let staged_core = dir.join("cores").join(core_hash);
+    stage(&bins, &bundle, core_hash, is_windows(&triple), &dir)?;
     let mut core_files = cores::verify(
         &lock,
         &triple,
         &core_version,
         target.executable(),
-        &dir.join("cores").join(&core_version),
+        &staged_core,
     )?;
     let suffix = if is_windows(&triple) { ".exe" } else { "" };
     let host = fs::read(dir.join(format!("edpp-host{suffix}")))?;
-    check_host(
-        &host,
-        &cores::digests(&lock, &triple, &core_version)?,
-        args.allow_test_fixtures,
-    )?;
+    check_host(&host, &digests, args.allow_test_fixtures)?;
     println!(
         "staged {} with the {triple} {core_version} kernel bundle matching {LOCK}",
         dir.display()
@@ -322,21 +323,17 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
             &triple,
             &core_version,
             target.executable(),
-            &dir.join("cores").join(&core_version),
+            &staged_core,
         )?;
         println!("signed the payload; the kernel bundle still matches {LOCK}");
     }
 
     // Keep the pinned digest for upgrades, but ship no packet filter driver.
-    omit_windivert(
-        &triple,
-        &dir.join("cores").join(&core_version),
-        &mut core_files,
-    )?;
+    omit_windivert(&triple, &staged_core, &mut core_files)?;
     let payload = Payload {
         triple,
         version,
-        core_version,
+        core_version: core_hash.to_owned(),
         core_files,
         dir,
         out,
@@ -458,7 +455,8 @@ mod tests {
         let dir = scratch.path().join("payload");
         fs::create_dir_all(dir.join("stale")).unwrap();
 
-        stage(&bins, &bundle, "2.7.1", true, &dir).unwrap();
+        let hash = fetch_cores::sha256(b"core");
+        stage(&bins, &bundle, &hash, true, &dir).unwrap();
         assert!(!dir.join("stale").exists(), "a previous payload was kept");
         for name in BINARIES {
             assert_eq!(
@@ -467,12 +465,12 @@ mod tests {
             );
         }
         assert_eq!(
-            fs::read(dir.join("cores/2.7.1/wintun.dll")).unwrap(),
+            fs::read(dir.join("cores").join(&hash).join("wintun.dll")).unwrap(),
             b"tun"
         );
 
         fs::remove_file(bins.join("edpp-ctl.exe")).unwrap();
-        let error = stage(&bins, &bundle, "2.7.1", true, &dir).unwrap_err();
+        let error = stage(&bins, &bundle, &hash, true, &dir).unwrap_err();
         assert!(format!("{error:#}").contains("edpp-ctl.exe"), "{error:#}");
     }
 
@@ -504,7 +502,8 @@ mod tests {
         for name in BINARIES {
             fs::write(bins.join(name), name).unwrap();
         }
-        let error = stage(&bins, &bundle, "2.7.1", false, &scratch.path().join("p")).unwrap_err();
+        let hash = fetch_cores::sha256(b"core");
+        let error = stage(&bins, &bundle, &hash, false, &scratch.path().join("p")).unwrap_err();
         assert!(
             format!("{error:#}").contains("not a regular file"),
             "{error:#}"

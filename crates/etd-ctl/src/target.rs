@@ -1,6 +1,7 @@
 //! Where each host form listens and what its server process must prove.
 use crate::{cli::HostKind, error::CtlError};
 use etd_ipc::{Endpoint, ServerExpectation, ServerRequirement};
+use etd_sysfx_os::service;
 use std::path::PathBuf;
 
 pub fn endpoint(host: HostKind, custom: Option<String>) -> Result<Endpoint, CtlError> {
@@ -76,20 +77,26 @@ fn current_sid() -> Result<String, CtlError> {
     }
 }
 
-pub fn expectation(host: HostKind, dir: Option<PathBuf>) -> Result<ServerExpectation, CtlError> {
-    let exe_dir = match (dir, host) {
-        (Some(dir), _) => dir,
-        (None, HostKind::Service) => service_install_dir()?,
-        (None, HostKind::User | HostKind::ElevatedSession) => own_dir()?,
+pub fn expectation(
+    host: HostKind,
+    dir: Option<PathBuf>,
+) -> Result<(ServerExpectation, bool), CtlError> {
+    let (exe_dir, packaged) = match (dir, host) {
+        (Some(dir), _) => (dir, false),
+        (None, HostKind::Service) => service_install_dir().map_err(|error| {
+            CtlError::internal(format!("cannot locate installed service: {error}"))
+        })?,
+        (None, HostKind::User | HostKind::ElevatedSession) => (own_dir()?, false),
     };
-    Ok(ServerExpectation {
+    let expectation = ServerExpectation {
         exe_dir,
         requirement: match host {
             HostKind::Service => ServerRequirement::Service,
             HostKind::User => ServerRequirement::CurrentUser,
             HostKind::ElevatedSession => ServerRequirement::CurrentUserElevated,
         },
-    })
+    };
+    Ok((expectation, packaged))
 }
 
 fn own_dir() -> Result<PathBuf, CtlError> {
@@ -99,7 +106,10 @@ fn own_dir() -> Result<PathBuf, CtlError> {
         .ok_or_else(|| CtlError::internal("cannot locate edpp-ctl's own directory".to_owned()))
 }
 
-fn service_install_dir() -> Result<PathBuf, CtlError> {
-    etd_sysfx_os::service::installed_host_dir()
-        .map_err(|error| CtlError::internal(format!("cannot locate installed service: {error}")))
+fn service_install_dir() -> std::io::Result<(PathBuf, bool)> {
+    if service::packaged_service_present()? {
+        Ok((service::packaged_host_dir()?, true))
+    } else {
+        Ok((service::installed_host_dir()?, false))
+    }
 }

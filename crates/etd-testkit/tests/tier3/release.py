@@ -9,9 +9,9 @@ binary) on the packages it is about to publish:
   version, so the upgrade replaces the service image. It is a test artifact
   and never published.
 
-ETD_G2_BIN names the release package's payload extracted to a folder that
-outlives the uninstall (its etd-ctl talks to the service, its etd-host reads
-the uninstall status) and ETD_G2_SHA the digest of its kernel. Each case installs the
+ETD_G2_PACKAGE_BIN names the release payload extracted to a folder that
+outlives the uninstall, and ETD_G2_SHA is the upstream kernel digest.
+The installed package's edpp-ctl talks to the running service. Each case installs the
 release package, checks the service serves from the payload image as owned
 by the package, upgrades to the next version keeping the install id, install
 key and ledger settings, and removes the package; Service.installed compares
@@ -22,8 +22,9 @@ import os
 from pathlib import Path
 import sys
 
-from service import Service, require_runner
+from service import Service, packaged_core_dir, require_runner
 from inventory import digest
+from product import run_installed_network
 
 
 def build_version(package_version):
@@ -61,7 +62,7 @@ def assert_package_build(service, payload, package_version):
 def msi_release():
     import package as msi
 
-    service = Service()
+    service = Service(package_payload=msi.PAYLOAD)
     release, next_ = Path(os.environ["ETD_RELEASE"]), Path(os.environ["ETD_RELEASE_NEXT"])
     removed = []
 
@@ -79,11 +80,14 @@ def msi_release():
 
     with service.installed(install=install, uninstall=uninstall):
         [(code, version)] = msi.products()
-        for name in ("edpp-ui.exe", "edpp-host.exe", "edpp-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
+        for name in ("edpp-ui.exe", "edpp-host.exe", "edpp-ctl.exe"):
             assert (msi.PAYLOAD / name).is_file(), f"payload misses {name}"
+        core = packaged_core_dir(msi.PAYLOAD) / "easytier-core.exe"
+        assert digest(core) == digest(service.bundle / core.name), "the MSI core differs from the release payload"
         assert (msi.MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         assert digest(service.host) == digest(msi.PAYLOAD / "edpp-host.exe")
         assert_package_build(service, msi.PAYLOAD, version)
+        run_installed_network(service)
         record = msi.journal()
         assert record.get("owner") == code, record
         install_id = record["install_id"]
@@ -118,7 +122,7 @@ def msi_release():
 def deb_release():
     import deb
 
-    service = Service()
+    service = Service(package_payload=deb.PAYLOAD)
     release, next_ = Path(os.environ["ETD_RELEASE"]), Path(os.environ["ETD_RELEASE_NEXT"])
 
     def install():

@@ -4,7 +4,7 @@ use crate::{
     kit::{
         controls::settings_card,
         dialogs::{DialogButtons, DialogResult, content_dialog},
-        feedback::{Status, status_badge},
+        feedback::{Status, copy_button, status_badge},
         progress::loading_state,
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -107,6 +107,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     let installing = matches!(m.install_status, Some(InstallStatus::InProgress));
     let removing = matches!(m.uninstall_status, Some(InstallStatus::InProgress));
     let disabled = installing || removing || m.settings_read_only();
+    let packaged = view.controller.package_manages_service();
     let mut body = div().flex().flex_col().gap_3().child(div().flex().child({
         let (status, text) = service_status(m);
         status_badge("settings-service-status", status, text, cx)
@@ -145,7 +146,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             _ => {}
         }
     }
-    if !m.settings_service_installed() {
+    if !packaged && !m.settings_service_installed() {
         body = body.child(action_button(
             "settings-install-service",
             t!("UI2-settings.install_service"),
@@ -154,7 +155,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .disabled(disabled),
             cx.listener(|this, _, _, cx| this.controller.request_service_install(cx)),
         ));
-    } else {
+    } else if !packaged {
         let weak = cx.entity().downgrade();
         body = body.child(content_dialog(
             "settings-uninstall-dialog",
@@ -189,5 +190,77 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             cx.listener(|this, _, _, cx| this.controller.confirm_service_removal(true, cx)),
         ));
     }
+    body.child(package_actions(packaged, disabled, cx))
+        .into_any_element()
+}
+
+#[inline(never)]
+fn package_actions(packaged: bool, disabled: bool, cx: &mut Context<MainView>) -> AnyElement {
+    let download = action_button(
+        "settings-service-package-download",
+        t!("UI2-settings.package_download"),
+        BtnStyle::new(ButtonVariant::Default, Size::Small).disabled(disabled),
+        cx.listener(|this, _, _, cx| this.controller.open_service_packages(cx)),
+    );
+    let remove = (cfg!(windows) && packaged).then(|| {
+        action_button(
+            "settings-service-package-remove",
+            t!("UI2-settings.package_open_installed_apps"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small).disabled(disabled),
+            cx.listener(|_, _, _, cx| cx.open_url("ms-settings:appsfeatures")),
+        )
+    });
+    let note = if packaged {
+        if cfg!(windows) {
+            t!("UI2-settings.package_managed_windows")
+        } else if cfg!(target_os = "macos") {
+            t!("UI2-settings.package_managed_macos")
+        } else {
+            t!("UI2-settings.package_managed")
+        }
+    } else {
+        t!("UI2-settings.package_replaces_old_service")
+    };
+    let mut body = div().flex().flex_col().gap_2().child(
+        FluentInfoBar::new(
+            "settings-service-package",
+            InfoSeverity::Informational,
+            note,
+        )
+        .actions(std::iter::once(download).chain(remove))
+        .render(cx),
+    );
+    if packaged && let Some(command) = bundled_cli_command() {
+        body = body.child(settings_card(
+            "settings-service-bundled-cli",
+            None,
+            t!("UI2-settings.package_cli"),
+            Some(t!("UI2-settings.package_cli_hint")),
+            Some(copy_button(
+                "settings-service-copy-cli",
+                t!("UI2-settings.package_cli_copy"),
+                t!("UI2-settings.package_cli_copied"),
+                command,
+            )),
+            None,
+            cx,
+        ));
+    }
     body.into_any_element()
+}
+
+fn bundled_cli_command() -> Option<String> {
+    let binary = etd_sysfx_os::service::packaged_host_dir()
+        .ok()?
+        .join(format!("edpp-ctl{}", std::env::consts::EXE_SUFFIX));
+    if !binary.is_file() {
+        return None;
+    }
+    // Use a fully qualified package path so an older CLI earlier on PATH
+    // cannot take the command. The Windows example is for PowerShell.
+    let prefix = if cfg!(windows) { "& " } else { "" };
+    Some(format!(
+        "{prefix}\"{}\" --host service apply -f network.json --instance network-id --start",
+        binary.display()
+    ))
 }

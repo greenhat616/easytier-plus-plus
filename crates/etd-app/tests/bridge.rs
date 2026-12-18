@@ -318,6 +318,62 @@ fn simple_join_launches_chosen_host_and_applies_preset_once_then_quit_stops_that
 }
 
 #[test]
+fn saved_simple_room_reconnects_on_empty_service_with_a_fresh_password() {
+    let instance = InstanceId(id(3));
+    let room = RoomDraft::generate(&SimpleView::new_room("Room".into(), "Computer".into()));
+    let (mut spec, _) = room.view.create_spec(None);
+    spec.mtu = 1380;
+    let profiles = Arc::new(FakeProfileStore::new(vec![Profile {
+        instance_id: instance.clone(),
+        spec,
+        updated_at: Default::default(),
+    }]));
+    let mut app = App::with(HostMode::Service, profiles);
+    app.host.set_snapshot(snapshot(4, 0, vec![]));
+    app.connect(HostMode::Service);
+    app.wait("local profile loaded", |_, store| {
+        !store.profiles.is_empty()
+    });
+
+    let join = |password| UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: instance.clone(),
+        view: room.view.clone(),
+        password,
+    };
+    app.send(join(None));
+    app.wait("password required", |_, store| {
+        store.simple_join_failure
+            == Some((
+                instance.clone(),
+                SimpleJoinFailure::ReconnectPasswordRequired,
+            ))
+    });
+    assert!(app.host.mutations().is_empty());
+
+    let command = join(Some(room.password.clone()));
+    app.send(command.clone());
+    app.send(command);
+    app.wait_operation(0, "reconnect accepted", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("expected a single Apply");
+    };
+    assert_eq!(request.instance_id, instance.0);
+    assert_eq!(request.desired(), Desired::Running);
+    let header = request.header.as_ref().unwrap();
+    assert_eq!(header.expected_revision, 4);
+    assert!(!header.request_id.is_empty());
+    let sent = request.spec.as_ref().unwrap();
+    assert_eq!(sent.mtu, 1380);
+    assert!(sent.network_secret.as_deref() == Some(room.password_text()));
+    app.wait("secret-free profile persisted", |app, _| {
+        !app.profiles.saved().is_empty()
+    });
+    assert!(app.profiles.profiles()[0].spec.network_secret.is_none());
+}
+
+#[test]
 fn simple_join_preserves_latest_snapshot_including_contract_1_1_rows() {
     let mut app = App::start(HostMode::Service);
     let mut existing = view(1, Desired::Stopped, InstanceState::Stopped);
@@ -1461,15 +1517,85 @@ fn nothing_is_queued_while_disconnected() {
 }
 
 #[test]
+fn queued_apply_cannot_keep_the_password_of_a_removed_network() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[RUNNING, (2, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let instance_id = InstanceId(id(2));
+    let draft = ApplyDraft {
+        instance_id: instance_id.clone(),
+        spec: SecretFreeSpec::new(NetworkSpec {
+            network_name: "net-2".into(),
+            ..Default::default()
+        }),
+        secret: SecretInput::Keep,
+        extended_secrets: Default::default(),
+        desired: Desired::Running,
+    };
+    app.host.script(MutationReply::Hang);
+    app.send(stop(1));
+    app.wait_operation(0, "prior mutation sending", |status| {
+        matches!(status, OperationStatus::Sending)
+    });
+    app.send(UserCommand::Apply(Box::new(draft.clone())));
+    app.wait_operation(1, "Apply queued", |status| {
+        matches!(status, OperationStatus::Queued)
+    });
+    app.host.set_snapshot(snapshot(
+        2,
+        0,
+        vec![view(1, Desired::Running, InstanceState::ReadyFull)],
+    ));
+    app.host.emit(removed(2, 2));
+    app.wait_operation(1, "missing password rejected locally", |status| {
+        *status == OperationStatus::ConfigRejected(etd_app::ConfigRejection::NetworkSecretRequired)
+    });
+    assert!(
+        !app.host
+            .mutations()
+            .iter()
+            .any(|call| matches!(call, HostCall::Apply(_)))
+    );
+
+    app.send(UserCommand::Apply(Box::new(ApplyDraft {
+        secret: SecretInput::Clear,
+        ..draft
+    })));
+    app.wait_operation(2, "explicit open network accepted", accepted);
+    let calls = app.host.mutations();
+    let applies: Vec<_> = calls
+        .iter()
+        .filter_map(|call| match call {
+            HostCall::Apply(request) => Some(request),
+            _ => None,
+        })
+        .collect();
+    let [request] = applies.as_slice() else {
+        panic!("expected only the explicit open-network Apply");
+    };
+    assert_eq!(request.instance_id, instance_id.0);
+    assert_eq!(
+        request.spec.as_ref().unwrap().network_secret.as_deref(),
+        Some("")
+    );
+    app.exit();
+}
+
+#[test]
 fn the_secret_goes_to_the_host_and_nowhere_else() {
-    let mut app = App::connected(HostMode::Service, &[]);
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
     let mut spec = NetworkSpec {
         network_name: "office".into(),
         ..NetworkSpec::default()
     };
     // Even a secret put into the spec by mistake is dropped.
     spec.network_secret = Some("misplaced".into());
-    let draft = ApplyDraft::create(spec, SecretInput::Set(Secret::new("hunter2")));
+    let mut draft = ApplyDraft::create(spec, SecretInput::Set(Secret::new("hunter2")));
+    draft.instance_id = InstanceId(id(1));
     let command = UserCommand::Apply(Box::new(draft.clone()));
     let printed = format!("{command:?}");
     assert!(!printed.contains("hunter2") && !printed.contains("misplaced"));

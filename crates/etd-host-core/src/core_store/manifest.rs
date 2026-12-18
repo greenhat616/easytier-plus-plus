@@ -1,6 +1,6 @@
-//! Manifest-backed kernel store. The composition root installs the manifest
-//! and binaries in a directory writable only by the host administrator (or
-//! the user, for a user host). No client-supplied path is ever used.
+//! Manifest-backed kernel store. Legacy and session stores hold the inventory
+//! beside the binaries. Packaged services read binaries from the package and
+//! keep the inventory in protected state. Paths come from the composition root.
 pub mod authenticode;
 pub(crate) mod operations;
 
@@ -220,6 +220,7 @@ impl CachedCore {
 
 pub struct ManifestCoreStore {
     root: PathBuf,
+    packaged_state: Option<PathBuf>,
     mode: HostMode,
     driver: Arc<dyn CoreDriver>,
     trusted: Arc<HashMap<String, TrustedBundle>>,
@@ -242,6 +243,7 @@ impl ManifestCoreStore {
         check_type(&root, true)?;
         Ok(Self {
             root,
+            packaged_state: None,
             mode,
             driver,
             trusted: Arc::new(
@@ -256,6 +258,28 @@ impl ManifestCoreStore {
             list_verification: Mutex::new(()),
         })
     }
+    /// Open the read-only kernel store of a packaged service. The caller
+    /// verifies OS protection of the package and state paths before using
+    /// them. The manifest lives in `state`; binaries resolve under `root`.
+    pub fn new_packaged<B: Into<TrustedBundle>>(
+        root: PathBuf,
+        state: PathBuf,
+        driver: Arc<dyn CoreDriver>,
+        trusted: HashMap<String, B>,
+    ) -> Result<Self, StoreError> {
+        check_type(&state, true)?;
+        let state = fs::canonicalize(state).map_err(io_error)?;
+        let mut store = Self::new(root, HostMode::Service, driver, trusted)?;
+        let manifest = read_trusted_manifest(&state, &store.trusted)?;
+        if manifest.cores.len() != store.trusted.len() {
+            return Err(StoreError::Manifest(
+                "Packaged kernel inventory is incomplete".into(),
+            ));
+        }
+        store.packaged_state = Some(state);
+        Ok(store)
+    }
+
     pub fn with_removal_guard(
         mut self,
         guard: impl Fn(&Path) -> Result<bool, StoreError> + Send + Sync + 'static,
@@ -265,7 +289,7 @@ impl ManifestCoreStore {
     }
     async fn manifest(&self) -> Result<Manifest, StoreError> {
         let _guard = self.operations.lock().await;
-        let root = self.root.clone();
+        let root = self.packaged_state.as_ref().unwrap_or(&self.root).clone();
         let trusted = self.trusted.clone();
         blocking(move || read_trusted_manifest(&root, &trusted)).await
     }
@@ -453,6 +477,11 @@ impl CoreStore for ManifestCoreStore {
         Ok(self.manifest().await?.default_version)
     }
     async fn remove(&self, version: &str) -> Result<(), StoreError> {
+        if self.packaged_state.is_some() {
+            return Err(StoreError::Manifest(
+                "Packaged kernels are managed by the system package manager".into(),
+            ));
+        }
         let _guard = self.operations.lock().await;
         // Release retained file handles before the maintenance deletion.
         self.cache.lock().unwrap().clear();

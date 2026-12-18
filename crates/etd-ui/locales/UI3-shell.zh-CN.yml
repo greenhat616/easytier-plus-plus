@@ -6,6 +6,7 @@ UI3-shell.join.selection_changed_after_apply: "后台服务已接受新房间，
 UI3-shell.join.preferences_unavailable: "无法保存房间选择。请检查偏好设置提示，并在专业模式中核对网络后再试。"
 UI3-shell.status.access: "你的权限：%{role}"
 UI3-shell.status.details: "后台服务"
+UI3-shell.status.service_reconnect: "替换旧服务会清除仅保存在旧服务内的网络和密码。请打开已保存的配置，填写网络密钥，然后选择「保存并启动」。没有本地配置的网络需要重新填写或导入。"
 UI3-shell.status.installation: "后台服务：%{state}"
 UI3-shell.status.open_logs: "打开后台服务日志"
 UI3-shell.status.protocol: "通信版本：%{major}.%{minor}"

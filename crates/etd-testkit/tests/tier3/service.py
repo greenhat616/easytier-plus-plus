@@ -16,6 +16,19 @@ from inventory import assert_exited, capture, command, digest, output
 from consistency import adapter_defaults, managed_service_changes, management_processes, runner_noise, system_policy_changes, tun_created
 
 
+CORE_VERSION = "2.7.1"
+
+
+def packaged_core_dir(payload):
+    sha = os.environ["ETD_G2_SHA"]
+    assert re.fullmatch(r"[0-9a-f]{64}", sha), "expected the upstream SHA-256"
+    root = payload / "cores"
+    directory = root / sha
+    assert not root.is_symlink() and directory.is_dir() and not directory.is_symlink(), f"package misses {directory}"
+    assert set(root.iterdir()) == {directory}, "package must ship only the upstream SHA-256 directory"
+    return directory
+
+
 def require_runner():
     required = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "ETD_G2_CI": "1"}
     if any(os.environ.get(key) != value for key, value in required.items()):
@@ -92,12 +105,18 @@ def assert_driver_notice(stdout, retained, *, recorded=None):
 
 
 class Service:
-    def __init__(self):
+    def __init__(self, *, package_payload=None):
         require_runner()
-        binaries = Path(os.environ["ETD_G2_BIN"])
+        self.package_payload = package_payload
+        if package_payload is None:
+            binaries = Path(os.environ["ETD_G2_BIN"])
+            self.bundle = binaries / "cores" / CORE_VERSION
+        else:
+            binaries = Path(os.environ["ETD_G2_PACKAGE_BIN"])
+            self.bundle = packaged_core_dir(binaries)
         ext = ".exe" if os.name == "nt" else ""
         self.installer = binaries / ("edpp-host" + ext)
-        self.client = binaries / ("edpp-ctl" + ext)
+        self.client = (package_payload or binaries) / ("edpp-ctl" + ext)
         if sys.platform == "win32":
             base = Path(os.environ["ProgramFiles"]) / "EasytierPP"
             self.state = Path(os.environ["ProgramData"]) / "EasytierPP"
@@ -129,18 +148,17 @@ class Service:
     def verify_bundle(self, *, packaged=False):
         expected = {self.core.name: os.environ["ETD_G2_SHA"]}
         if os.name == "nt":
-            source = self.installer.parent / "cores" / "2.7.1"
             for name in ("Packet.dll", "wintun.dll"):
-                expected[name] = digest(source / name)
+                expected[name] = digest(self.bundle / name)
             # Only the raw upstream fixture includes the packet filter.
             # Exact equality below also rejects a driver in an MSI install.
             if not packaged:
-                expected["WinDivert64.sys"] = digest(source / "WinDivert64.sys")
+                expected["WinDivert64.sys"] = digest(self.bundle / "WinDivert64.sys")
             # A signed release ships our signed copy of the upstream kernel;
             # the host accepted it through check_sign and keeps it under the
             # upstream SHA-256 (topic#159). Unsigned runs ship it unchanged.
-            signed = digest(source / self.core.name)
-            if os.environ.get("ETD_SIGNING_ENABLED") == "true" and signed != expected[self.core.name]:
+            signed = digest(self.bundle / self.core.name)
+            if packaged and os.environ.get("ETD_SIGNING_ENABLED") == "true" and signed != expected[self.core.name]:
                 expected[self.core.name] = signed
                 print(f"the payload kernel is a signed copy ({signed}) of {os.environ['ETD_G2_SHA']}",
                       flush=True)
@@ -236,12 +254,13 @@ class Service:
               f"{status.stdout.strip()} {status.stderr.strip()}", flush=True)
 
     @contextmanager
-    def installed(self, *, fixture_tunnel=False, install=None, uninstall=None, packaged=False):
+    def installed(self, *, fixture_tunnel=False, install=None, uninstall=None):
         """Install, yield, uninstall, then compare the machine with before
         the install. `install` and `uninstall` replace `etd-host install`
         and `etd-host uninstall` (the MSI runs them itself); `uninstall`
-        returns a CompletedProcess. Set `packaged` when running the host
-        directly from an extracted MSI."""
+        returns a CompletedProcess."""
+        if self.package_payload is not None and (install is None or uninstall is None):
+            raise ValueError("a release fixture needs package manager install and uninstall callbacks")
         if self.state.exists() or self.host.exists() or self.cores.exists():
             raise RuntimeError("test needs a fresh service installation")
         before = self.inventory()
@@ -250,13 +269,13 @@ class Service:
         else:
             install()
         try:
-            self.verify_bundle(packaged=packaged or install is not None)
+            self.verify_bundle(packaged=install is not None)
             version = self.call(self.core, "--version").strip()
             assert re.fullmatch(r"easytier-core 2\.7\.1-0d9c52b1(?:-\S+)?", version), version
             status = eventually("installed service self-check", lambda: self.ctl("status"),
                                 lambda body: body["host"]["phase"] == "serving")
             assert status["host"]["mode"] == "service" and status["host"]["role"] == "admin"
-            assert status["default_core_version"] == "2.7.1", status
+            assert status["default_core_version"] == CORE_VERSION, status
             print(f"installed service handshake: serving, admin; kernel probe: {version}", flush=True)
             yield self
         finally:
@@ -282,7 +301,7 @@ class Service:
                 eventually("uninstall journal closed",
                            lambda: self.call(self.installer, "uninstall", "--status"),
                            lambda status: status.startswith("No maintenance journal:"))
-                if self.retained_drivers:
+                if self.retained_drivers and uninstall is None:
                     assert_driver_notice(result.stdout, self.retained_drivers)
                 if self.preexisting_drivers:
                     assert_driver_notice(result.stdout, self.preexisting_drivers, recorded=self.recorded_driver_images)

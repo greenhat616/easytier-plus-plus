@@ -51,7 +51,7 @@ import sys
 import time
 import winreg
 
-from service import Service, command, eventually, require_runner
+from service import Service, command, eventually, packaged_core_dir, require_runner
 from inventory import digest
 
 PAYLOAD = Path(os.environ["ProgramFiles"]) / "Easytier++"
@@ -259,7 +259,7 @@ def failed_first_install(service, msi):
 def refused_over_cli_install(service, msi):
     """A service installed with the CLI: the MSI's launch condition refuses
     before any change, so its rollback cannot remove that service."""
-    host = payload_image(msi)  # staged next to its kernel bundle, as installed
+    host = service.installer
     command(host, "install", timeout=300)
     try:
         serving(service, "CLI-installed service")
@@ -460,11 +460,11 @@ def msi_lifecycle():
             "edpp-ui.exe",
             "edpp-host.exe",
             "edpp-ctl.exe",
-            r"cores\2.7.1\easytier-core.exe",
             r"skills\edpp-ctl\SKILL.md",
             r"skills\edpp-ctl\references\apply-file.md",
         ):
             assert (PAYLOAD / name).is_file(), f"payload misses {name}"
+        assert (packaged_core_dir(PAYLOAD) / "easytier-core.exe").is_file()
         assert machine_path_has_payload(), "install did not add Easytier++ to machine PATH"
         assert (MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         command("cargo", "nextest", "run", "--locked", "--profile", "privileged",

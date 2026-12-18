@@ -35,6 +35,34 @@ pub enum Phase {
     InstallRemoved,
 }
 
+/// The packaged service's private runtime transaction. Kept outside the
+/// state directory so an interrupted removal can finish without its ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PackagedRuntime {
+    Initializing,
+    Ready,
+    Cleaning,
+    Reclaimed,
+}
+
+impl PackagedRuntime {
+    fn path(layout: &HostLayout) -> PathBuf {
+        layout.maintenance.join("packaged-runtime.json")
+    }
+
+    pub fn open(layout: &HostLayout) -> io::Result<Option<Self>> {
+        read_json(&Self::path(layout))
+    }
+
+    pub fn save(self, layout: &HostLayout) -> io::Result<()> {
+        save_json(&Self::path(layout), &self)
+    }
+
+    pub fn clear(layout: &HostLayout) -> io::Result<()> {
+        remove_record(&Self::path(layout))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
@@ -94,13 +122,7 @@ impl LifecycleJournal {
         Self::read(Self::path(layout))
     }
     fn read(path: PathBuf) -> io::Result<Option<Self>> {
-        let file = match fs::File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let record: Record = serde_json::from_reader(file).map_err(io::Error::other)?;
-        Ok(Some(Self { path, record }))
+        Ok(read_json(&path)?.map(|record| Self { path, record }))
     }
     pub fn begin(layout: &HostLayout) -> io::Result<Self> {
         Self::new_at(Self::path(layout))
@@ -298,46 +320,63 @@ impl LifecycleJournal {
         self.advance(phase)
     }
     pub fn clear(&self) -> io::Result<()> {
-        match fs::remove_file(&self.path) {
-            Ok(()) => sync_parent(&self.path),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
+        remove_record(&self.path)
     }
     fn save(&self) -> io::Result<()> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| io::Error::other("journal has no parent"))?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut file, &self.record).map_err(io::Error::other)?;
-        file.flush()?;
-        file.as_file().sync_all()?;
-        // Windows scanners can briefly hold either name without delete
-        // sharing. Retry only the atomic replacement of the same synced file;
-        // never delete the old journal or fall back to an in-place write.
-        #[cfg(windows)]
-        {
-            let mut attempts = 0;
-            loop {
-                match file.persist(&self.path) {
-                    Ok(_) => break,
-                    Err(error)
-                        if matches!(error.error.raw_os_error(), Some(5 | 32 | 33))
-                            && attempts < 20 =>
-                    {
-                        file = error.file;
-                        attempts += 1;
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                    }
-                    Err(error) => return Err(error.error),
+        save_json(&self.path, &self.record)
+    }
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    serde_json::from_reader(file)
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+fn remove_record(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => sync_parent(path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn save_json(path: &Path, record: &impl Serialize) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("journal has no parent"))?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(&mut file, record).map_err(io::Error::other)?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    // Windows scanners can briefly hold either name without delete
+    // sharing. Retry only the atomic replacement of the same synced file;
+    // never delete the old journal or fall back to an in-place write.
+    #[cfg(windows)]
+    {
+        let mut attempts = 0;
+        loop {
+            match file.persist(path) {
+                Ok(_) => break,
+                Err(error)
+                    if matches!(error.error.raw_os_error(), Some(5 | 32 | 33)) && attempts < 20 =>
+                {
+                    file = error.file;
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                 }
+                Err(error) => return Err(error.error),
             }
         }
-        #[cfg(unix)]
-        file.persist(&self.path).map_err(|error| error.error)?;
-        sync_parent(&self.path)
     }
+    #[cfg(unix)]
+    file.persist(path).map_err(|error| error.error)?;
+    sync_parent(path)
 }
 fn sync_parent(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -354,6 +393,39 @@ fn sync_parent(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_cleanup_progress_survives_removing_state() {
+        use super::super::{HostFilesystem, NativeHostFilesystem};
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let mut layout = NativeHostFilesystem
+            .user_layout(Some(&state), None)
+            .unwrap();
+        layout.maintenance = temp.path().to_owned();
+        fs::create_dir(&state).unwrap();
+        assert_eq!(PackagedRuntime::open(&layout).unwrap(), None);
+        for phase in [
+            PackagedRuntime::Initializing,
+            PackagedRuntime::Ready,
+            PackagedRuntime::Cleaning,
+            PackagedRuntime::Reclaimed,
+        ] {
+            phase.save(&layout).unwrap();
+            assert_eq!(PackagedRuntime::open(&layout).unwrap(), Some(phase));
+            assert!(LifecycleJournal::open(&layout).unwrap().is_none());
+        }
+        fs::remove_dir(&state).unwrap();
+        assert_eq!(
+            PackagedRuntime::open(&layout).unwrap(),
+            Some(PackagedRuntime::Reclaimed)
+        );
+        PackagedRuntime::clear(&layout).unwrap();
+        PackagedRuntime::clear(&layout).unwrap();
+        assert_eq!(PackagedRuntime::open(&layout).unwrap(), None);
+    }
+
     #[test]
     fn every_creation_failure_preserves_intent_for_rollback_and_reinstall() {
         let resources = [

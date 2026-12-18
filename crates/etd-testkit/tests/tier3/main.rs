@@ -44,6 +44,13 @@ fn installed_kernel_and_host_crash_recovery() {
     run_case("recovery");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires root and a fresh systemd registration on a disposable hosted runner"]
+fn packaged_runtime_restarts_and_retries_cleanup() {
+    run_script("packaged_runtime.py", "lifecycle");
+}
+
 #[test]
 #[ignore = "plants native fixtures only on a disposable hosted runner"]
 fn independent_inventory_detects_native_foreign_objects() {

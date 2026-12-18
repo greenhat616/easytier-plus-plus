@@ -80,6 +80,7 @@ pub enum SimpleJoinFailure {
     HostOrRoleMismatch,
     RoomAlreadyActive,
     RoomIdentityChanged,
+    ReconnectPasswordRequired,
 }
 
 /// Node information for the selected instance only. Missing/failed queries

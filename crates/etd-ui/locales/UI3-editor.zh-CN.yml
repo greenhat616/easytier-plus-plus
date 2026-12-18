@@ -114,6 +114,7 @@ UI3-editor.lock_capability: "已锁定：当前后台服务不支持此能力。
 UI3-editor.forward_protocol_invalid: "端口转发协议必须为 TCP 或 UDP。"
 UI3-editor.forward_address_invalid: "请输入 IP:端口 格式的转发地址。"
 UI3-editor.first_secret_choice: "应用前请选择新网络密钥或明确清除密钥。"
+UI3-editor.network_secret_missing: "后台服务已找不到此网络。请重新输入网络密钥。如果此网络无需密钥，请选择「清除密钥」。"
 UI3-editor.secret_required_new: "请输入网络密钥，或选择清除密钥。"
 UI3-editor.uri_credentials_locked: "暂不支持编辑 URI 中的凭据。请移除地址中的用户信息。"
 UI3-editor.clear_endpoint_changed: "节点地址已更改，请检查清除凭据选项。"

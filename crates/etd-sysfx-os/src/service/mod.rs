@@ -18,7 +18,9 @@ pub use running::running_image_matches;
 mod journal;
 #[cfg(unix)]
 mod unix;
-pub use journal::{DeferredOutcome, LifecycleJournal, Phase, Resource, UpgradeStage};
+pub use journal::{
+    DeferredOutcome, LifecycleJournal, PackagedRuntime, Phase, Resource, UpgradeStage,
+};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -29,6 +31,8 @@ use unix as native;
 pub const SERVICE_NAME: &str = "edpp-host";
 /// Service name of pre-rename 0.1.x installations (Option 1 legacy removal).
 pub const LEGACY_SERVICE_NAME: &str = "easytier-desk-host";
+/// Native packages install this empty file beside the protected service image.
+pub const PACKAGE_SERVICE_MARKER: &str = "package-managed-service";
 
 /// Host directories. Service paths come from the OS, not from RPC clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +49,13 @@ pub struct HostLayout {
     /// (`<state>\..\profile`).
     pub profile: Option<PathBuf>,
     user_host: bool,
+    packaged: bool,
+}
+
+impl HostLayout {
+    pub fn is_packaged(&self) -> bool {
+        self.packaged
+    }
 }
 
 /// A protected host directory that exists but does not conform (owner,
@@ -484,6 +495,42 @@ pub fn installed_host_dir() -> io::Result<PathBuf> {
         .map(Path::to_owned)
         .ok_or_else(|| io::Error::other("installed host directory missing"))
 }
+
+/// The fixed image directory of the native system package.
+pub fn packaged_host_dir() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    return absolute(native::program_files()?.join("Easytier++"));
+    #[cfg(target_os = "linux")]
+    return Ok(PathBuf::from("/usr/lib/easytierpp"));
+    #[cfg(target_os = "macos")]
+    return Ok(PathBuf::from("/Library/Application Support/easytierpp"));
+}
+
+/// Whether the fixed directory contains a native package marker. Clients
+/// still authenticate the actual service process before sending requests.
+pub fn packaged_service_present() -> io::Result<bool> {
+    let install = packaged_host_dir()?;
+    let marker = install.join(PACKAGE_SERVICE_MARKER);
+    #[cfg(windows)]
+    match native::validate_packaged_parents(&marker) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    match fs::symlink_metadata(marker) {
+        Ok(metadata) if metadata.is_file() && !related_path(&metadata) && metadata.len() == 0 => {
+            #[cfg(windows)]
+            native::validate_packaged_marker(&install)?;
+            Ok(true)
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid native service package marker",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 #[cfg(unix)]
 pub use unix::group_id as service_group_id;
 #[cfg(windows)]
@@ -495,6 +542,58 @@ pub use windows::{
 
 #[derive(Default)]
 pub struct NativeHostFilesystem;
+
+impl NativeHostFilesystem {
+    pub fn packaged_service_layout(&self) -> io::Result<HostLayout> {
+        let mut layout = service_layout()?;
+        let install = packaged_host_dir()?;
+        layout.executable = install.join(layout.executable.file_name().expect("fixed host image"));
+        layout.cores = install.join("cores");
+        layout.packaged = true;
+        Ok(layout)
+    }
+
+    pub fn validate_packaged_image(&self, layout: &HostLayout) -> io::Result<()> {
+        native::validate_packaged_image(layout)
+    }
+
+    /// Select the Windows package candidate without resolving an unverified
+    /// path. The protected directory must be checked before comparing images.
+    #[cfg(windows)]
+    pub fn is_packaged_image_candidate(&self, layout: &HostLayout) -> io::Result<bool> {
+        let running = std::env::current_exe()?;
+        Ok(running
+            .to_str()
+            .zip(layout.executable.to_str())
+            .is_some_and(|(running, fixed)| {
+                running
+                    .strip_prefix(r"\\?\")
+                    .unwrap_or(running)
+                    .eq_ignore_ascii_case(fixed)
+            }))
+    }
+
+    pub fn validate_packaged_cores(&self, layout: &HostLayout) -> io::Result<()> {
+        native::validate_packaged_cores(layout)
+    }
+
+    pub fn prepare_packaged_state(
+        &self,
+        layout: &HostLayout,
+        initializing: bool,
+    ) -> io::Result<()> {
+        native::prepare_packaged_state(layout, initializing)
+    }
+
+    pub fn validate_packaged_state(&self, layout: &HostLayout) -> io::Result<()> {
+        native::validate_packaged_state(layout)
+    }
+
+    #[cfg(windows)]
+    pub fn packaged_allow_user(&self, layout: &HostLayout) -> io::Result<Option<String>> {
+        native::packaged_allow_user(layout)
+    }
+}
 
 #[cfg(unix)]
 fn missing(name: &str) -> io::Error {
@@ -564,6 +663,7 @@ impl HostFilesystem for NativeHostFilesystem {
             socket_dir,
             profile: None,
             user_host: true,
+            packaged: false,
         })
     }
     fn service_layout(&self) -> io::Result<HostLayout> {
@@ -686,6 +786,7 @@ fn service_layout() -> io::Result<HostLayout> {
         maintenance: native::program_data()?.join("EasytierPP.maintenance"),
         profile: None,
         user_host: false,
+        packaged: false,
     })
 }
 #[cfg(target_os = "linux")]
@@ -701,6 +802,7 @@ fn service_layout() -> io::Result<HostLayout> {
         maintenance: PathBuf::from("/var/lib/easytierpp-maintenance"),
         profile: None,
         user_host: false,
+        packaged: false,
     })
 }
 #[cfg(target_os = "macos")]
@@ -716,6 +818,7 @@ fn service_layout() -> io::Result<HostLayout> {
         maintenance: PathBuf::from("/Library/Application Support/easytierpp-maintenance"),
         profile: None,
         user_host: false,
+        packaged: false,
     })
 }
 
