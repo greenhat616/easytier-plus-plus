@@ -62,6 +62,9 @@ jobs:
             suite: recovery
             root_filter: test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_survives_upgrade)
           - os: macos-latest
+            suite: pkg
+            root_filter: test(=pkg_package_lifecycle)
+          - os: macos-latest
             suite: recovery
             root_filter: test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_survives_upgrade) | test(=installed_host_refuses_magic_dns_and_preserves_resolvers)
           - os: windows-2025
@@ -186,7 +189,7 @@ jobs:
           cargo build --locked -p etd-host -p etd-ctl
           $digest = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
           $bin = "$env:GITHUB_WORKSPACE/target/debug"
-          if ($env:ETD_G2_SUITE -in 'msi', 'deb', 'rpm', 'arch') {
+          if ($env:ETD_G2_SUITE -in 'msi', 'deb', 'rpm', 'arch', 'pkg') {
             # The package build below replaces target/debug/edpp-host with
             # a fault-enabled build. Keep regular CLI installations separate.
             $cli = Join-Path $env:RUNNER_TEMP 'cli-payload'
@@ -198,6 +201,20 @@ jobs:
           }
           "ETD_G2_BIN=$bin" >> $env:GITHUB_ENV
           "ETD_G2_SHA=$digest" >> $env:GITHUB_ENV
+      - name: Build two macOS product archives
+        if: matrix.suite == 'pkg'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in A:0.2.0 B:0.2.1; do
+            version=${pair#*:}
+            out="$RUNNER_TEMP/pkg-${pair%:*}"
+            ETD_BUILD_VERSION="$version" cargo build --locked -p etd-host -p etd-ui -p etd-ctl
+            cargo run --locked -p xtask -- dist --bin-dir target/debug --cores target/debug/cores/2.7.1 \
+              --out "$out" --package-version "$version"
+            packages=("$out"/*/*.pkg)
+            echo "ETD_PKG_${pair%:*}=${packages[0]}" >> "$GITHUB_ENV"
+          done
       - name: Setup .NET 11 SDK for WiX
         if: matrix.suite == 'msi'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -418,6 +435,7 @@ jobs:
             "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
             "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
             "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
+            "ETD_PKG_A=${ETD_PKG_A:-}" "ETD_PKG_B=${ETD_PKG_B:-}" \
             "ETD_DEB_A=${ETD_DEB_A:-}" "ETD_DEB_B=${ETD_DEB_B:-}" "ETD_DEB_C=${ETD_DEB_C:-}" \
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
