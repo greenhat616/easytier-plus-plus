@@ -134,17 +134,11 @@ def deb_release():
     with service.installed(install=install, uninstall=purge):
         assert deb.status() == "ii", deb.status()
         version = deb.version()
-        deb.package_files_present()
-        assert digest(service.host) == digest(deb.PAYLOAD / "edpp-host")
+        deb.assert_native(service)
         assert_package_build(service, deb.PAYLOAD, version)
-        record = deb.journal()
-        assert record.get("owner") == deb.OWNER, record
-        install_id = record["install_id"]
+        run_installed_network(service)
         key = digest(service.state / "repair-index.json")
         kept = deb.settings(service)
-        print(f"installed {version}: the service serves from the payload image, owned by "
-              f"{deb.OWNER}", flush=True)
-
         result = deb.apt_install(next_, "upgrade")
         assert result.returncode == 0, f"apt-get exited {result.returncode}"
         version_next = deb.version()
@@ -157,15 +151,11 @@ def deb_release():
         for older, newer in ordered:
             deb.command("dpkg", "--compare-versions", older, "lt", newer)
         print(f"dpkg orders {', '.join(f'{a} < {b}' for a, b in ordered)}", flush=True)
-        deb.serving(service, "upgraded service")
-        assert digest(service.host) == digest(deb.PAYLOAD / "edpp-host")
+        deb.assert_native(service)
         assert_package_build(service, deb.PAYLOAD, version_next)
-        record = deb.journal()
-        assert record["install_id"] == install_id and "upgrade" not in record, record
         assert digest(service.state / "repair-index.json") == key, "the install key changed"
         assert deb.settings(service) == kept, "the ledger settings changed"
-        deb.no_backups(service)
-        print(f"upgraded to {version_next}: install id, install key and settings kept", flush=True)
+        print(f"upgraded to {version_next}: install key and settings kept", flush=True)
     assert deb.not_installed(), deb.status()
     deb.package_files_absent()
     assert not deb.UNIT.exists(), "purge left the unit"

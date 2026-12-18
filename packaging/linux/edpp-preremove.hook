@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Remove
+Type = Package
+Target = easytierpp
+
+[Action]
+Description = Preparing Easytier++ service for remove
+When = PreTransaction
+Exec = /usr/lib/easytierpp/preremove
+AbortOnFail

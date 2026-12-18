@@ -377,6 +377,11 @@ jobs:
           (cd "$x/rpm" && rpm2cpio "$rpm" | cpio -idm --quiet)
           tar --zstd -xf "$arch" -C "$x/arch"
           python=$(mise which python)
+          for tree in "$x/deb" "$x/rpm" "$x/arch"; do
+            marker="$tree/usr/lib/easytierpp/package-managed-service"
+            [[ -f "$marker" && ! -L "$marker" && ! -s "$marker" ]]
+            cmp packaging/linux/edpp-host.service "$tree/usr/lib/systemd/system/edpp-host.service"
+          done
           "$python" -I "$FIXTURE_CHECK" --upstream-sha256 "$ETD_CORE_SHA" "$x/deb" "$x/rpm" "$x/arch"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

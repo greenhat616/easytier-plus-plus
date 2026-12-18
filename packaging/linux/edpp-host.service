@@ -1,0 +1,21 @@
+[Unit]
+Description=Easytier++ Host
+After=network.target
+# A dependency or explicit start must not race cleanup or run a downgrade.
+ConditionPathExists=!/var/lib/easytierpp-maintenance/package-removing
+ConditionPathExists=!/var/lib/easytierpp-maintenance/arch-minimum
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/easytierpp/edpp-host run --mode service
+Restart=on-failure
+TimeoutStopSec=90
+RuntimeDirectory=easytierpp
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ReadOnlyPaths=/usr/lib/easytierpp
+KillMode=control-group
+Delegate=yes
+
+[Install]
+WantedBy=multi-user.target
