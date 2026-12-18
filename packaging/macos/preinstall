@@ -55,28 +55,34 @@ verify_version() {
     check_version "$build"
 }
 
+# Quote relative paths so a filename cannot inject another log line.
+reject_entry() {
+    local relative=${2#"$1"/}
+    fail "$3: $(printf '%q' "$relative")"
+}
+
 # Reject additions to the installation and kernel directories before
 # disrupting a working service. Repeat after shutdown, including runtime
 # files that can change while the service is live.
 check_tree() {
-    local dir=$1 binary=$2 file relative sha
+    local dir=$1 binary=$2 file relative sha instance entry
     shopt -s nullglob dotglob
     for file in "$dir"/*; do
         case ${file##*/} in
             "$binary") regular "$file" ;;
             state|run|cores) directory "$file" ;;
-            *) fail "move additional files out of the old installation before retrying" ;;
+            *) reject_entry "$dir" "$file" "move additional files out of the old installation before retrying" ;;
         esac
     done
     for file in "$dir"/cores/*; do
         sha=${file##*/}
         if [[ $sha == manifest.json ]]; then regular "$file"; continue; fi
-        [[ $sha =~ ^[0-9a-f]{64}$ ]] || fail "unexpected old kernel directory"
+        [[ $sha =~ ^[0-9a-f]{64}$ ]] || reject_entry "$dir" "$file" "unexpected old kernel directory"
         directory "$file"
         for relative in "$file"/*; do
-            [[ ${relative##*/} == easytier-core ]] || fail "extra file in old kernel directory"
+            [[ ${relative##*/} == easytier-core ]] || reject_entry "$dir" "$relative" "extra file in old kernel directory"
             regular "$relative"
-            [[ $(shasum -a 256 "$relative" | cut -d' ' -f1) == "$sha" ]] || fail "changed old kernel"
+            [[ $(shasum -a 256 "$relative" | cut -d' ' -f1) == "$sha" ]] || reject_entry "$dir" "$relative" "changed old kernel"
         done
     done
     if [[ $3 == preflight ]]; then
@@ -84,12 +90,13 @@ check_tree() {
         return
     fi
     for file in "$dir"/run/*; do
-        [[ ${file##*/} == host.sock && -S $file && ! -L $file ]] || fail "unexpected old IPC file"
+        [[ ${file##*/} == host.sock && -S $file && ! -L $file ]] || reject_entry "$dir" "$file" "unexpected old IPC file"
     done
     for file in "$dir"/state/*; do
         relative=${file##*/}
         case $relative in
-            ledger.sqlite3|ledger.sqlite3-wal|ledger.sqlite3-shm|repair-index.json|installed-group|installed-pf-reference)
+            ledger.sqlite3|ledger.sqlite3-wal|ledger.sqlite3-shm|repair-index.json|\
+            native-adapter-history.json|installed-group|installed-pf-reference)
                 regular "$file" ;;
             run)
                 directory "$file"
@@ -97,11 +104,11 @@ check_tree() {
                 # may remain. Never pass an unknown nested file to uninstall.
                 for instance in "$file"/*; do
                     directory "$instance"
-                    [[ ${instance##*/} =~ ^[[:xdigit:]-]{36}$ ]] || fail "unexpected runtime directory"
-                    for entry in "$instance"/*; do fail "old runtime not empty"; done
+                    [[ ${instance##*/} =~ ^[[:xdigit:]-]{36}$ ]] || reject_entry "$dir" "$instance" "unexpected runtime directory"
+                    for entry in "$instance"/*; do reject_entry "$dir" "$entry" "old runtime not empty"; done
                 done ;;
             *)
-                [[ $relative =~ ^host\.log\.[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || fail "extra old state file"
+                [[ $relative =~ ^host\.log\.[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || reject_entry "$dir" "$file" "extra old state file"
                 regular "$file" ;;
         esac
     done

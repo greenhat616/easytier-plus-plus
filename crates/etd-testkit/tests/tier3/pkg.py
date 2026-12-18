@@ -120,6 +120,7 @@ def lifecycle():
         cli = Service()
         command(cli.installer, "install", timeout=300)
         serving(cli)
+        assert (cli.state / "native-adapter-history.json").is_file()
         old = install_key(index)
         # Same path and version but a different executable inode. The live
         # peer must remain untouched until its actual image is restored.
@@ -137,7 +138,7 @@ def lifecycle():
         # A foreign file, even below a known directory, must stop the handoff.
         extra = cli.cores / ".administrator-file"
         extra.write_bytes(b"keep")
-        install(first, success=False, rejection="unexpected old kernel directory")
+        install(first, success=False, rejection="unexpected old kernel directory: cores/.administrator-file")
         assert extra.read_bytes() == b"keep" and install_key(index) == old
         assert pid() == previous
         serving(cli)
