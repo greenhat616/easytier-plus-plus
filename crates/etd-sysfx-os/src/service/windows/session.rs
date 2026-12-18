@@ -97,6 +97,7 @@ pub(in crate::service) fn session_layout(sid: &str) -> io::Result<HostLayout> {
         // host locks serialize every privileged host and command.
         maintenance: program_data()?.join("EasytierPP.maintenance"),
         user_host: false,
+        packaged: false,
     })
 }
 

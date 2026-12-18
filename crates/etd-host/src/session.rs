@@ -119,7 +119,11 @@ fn owner_sid(layout: &HostLayout) -> String {
 /// neither registered nor leave its state directory (doc#13 #ownership).
 fn enter(layout: &HostLayout) -> Result<MaintenanceLock> {
     let command = NativeHostFilesystem.lock_maintenance(layout)?;
-    if NativeServiceManager.is_registered()? || etd_sysfx_os::service::service_state_exists()? {
+    if NativeServiceManager.is_registered()?
+        || etd_sysfx_os::service::service_state_exists()?
+        || super::PackagedRuntime::open(layout)?.is_some()
+        || super::LifecycleJournal::open(layout)?.is_some()
+    {
         bail!(SessionRefusal::ServiceInstalled);
     }
     if etd_sysfx_os::service::legacy_service_present()? {

@@ -18,7 +18,9 @@ pub use running::running_image_matches;
 mod journal;
 #[cfg(unix)]
 mod unix;
-pub use journal::{DeferredOutcome, LifecycleJournal, Phase, Resource, UpgradeStage};
+pub use journal::{
+    DeferredOutcome, LifecycleJournal, PackagedRuntime, Phase, Resource, UpgradeStage,
+};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -47,6 +49,13 @@ pub struct HostLayout {
     /// (`<state>\..\profile`).
     pub profile: Option<PathBuf>,
     user_host: bool,
+    packaged: bool,
+}
+
+impl HostLayout {
+    pub fn is_packaged(&self) -> bool {
+        self.packaged
+    }
 }
 
 /// A protected host directory that exists but does not conform (owner,
@@ -525,6 +534,42 @@ pub use windows::{
 #[derive(Default)]
 pub struct NativeHostFilesystem;
 
+impl NativeHostFilesystem {
+    pub fn packaged_service_layout(&self) -> io::Result<HostLayout> {
+        let mut layout = service_layout()?;
+        let install = packaged_host_dir()?;
+        layout.executable = install.join(layout.executable.file_name().expect("fixed host image"));
+        layout.cores = install.join("cores");
+        layout.packaged = true;
+        Ok(layout)
+    }
+
+    pub fn validate_packaged_image(&self, layout: &HostLayout) -> io::Result<()> {
+        native::validate_packaged_image(layout)
+    }
+
+    pub fn validate_packaged_cores(&self, layout: &HostLayout) -> io::Result<()> {
+        native::validate_packaged_cores(layout)
+    }
+
+    pub fn prepare_packaged_state(
+        &self,
+        layout: &HostLayout,
+        initializing: bool,
+    ) -> io::Result<()> {
+        native::prepare_packaged_state(layout, initializing)
+    }
+
+    pub fn validate_packaged_state(&self, layout: &HostLayout) -> io::Result<()> {
+        native::validate_packaged_state(layout)
+    }
+
+    #[cfg(windows)]
+    pub fn packaged_allow_user(&self, layout: &HostLayout) -> io::Result<Option<String>> {
+        native::packaged_allow_user(layout)
+    }
+}
+
 #[cfg(unix)]
 fn missing(name: &str) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("{name} not configured"))
@@ -593,6 +638,7 @@ impl HostFilesystem for NativeHostFilesystem {
             socket_dir,
             profile: None,
             user_host: true,
+            packaged: false,
         })
     }
     fn service_layout(&self) -> io::Result<HostLayout> {
@@ -715,6 +761,7 @@ fn service_layout() -> io::Result<HostLayout> {
         maintenance: native::program_data()?.join("EasytierPP.maintenance"),
         profile: None,
         user_host: false,
+        packaged: false,
     })
 }
 #[cfg(target_os = "linux")]
@@ -730,6 +777,7 @@ fn service_layout() -> io::Result<HostLayout> {
         maintenance: PathBuf::from("/var/lib/easytierpp-maintenance"),
         profile: None,
         user_host: false,
+        packaged: false,
     })
 }
 #[cfg(target_os = "macos")]
@@ -745,6 +793,7 @@ fn service_layout() -> io::Result<HostLayout> {
         maintenance: PathBuf::from("/Library/Application Support/easytierpp-maintenance"),
         profile: None,
         user_host: false,
+        packaged: false,
     })
 }
 

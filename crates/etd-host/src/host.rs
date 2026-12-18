@@ -33,7 +33,8 @@ use etd_sysfx_os::{
     OsConfig, OsError,
     service::{
         DeferredOutcome, HostFilesystem, HostLayout, LifecycleJournal, MaintenanceLock,
-        NativeHostFilesystem, NativeServiceManager, Phase, Resource, ServiceManager, UpgradeStage,
+        NativeHostFilesystem, NativeServiceManager, PackagedRuntime, Phase, Resource,
+        ServiceManager, UpgradeStage,
     },
 };
 #[cfg(windows)]
@@ -245,18 +246,26 @@ fn install_files_gone(layout: &HostLayout) -> Result<bool> {
 /// the service runs.
 async fn reclaim_without_image(layout: &HostLayout) -> Result<()> {
     NativeHostFilesystem.validate_state(layout)?;
+    reclaim_existing_ledger(layout, etd_sysfx_os::service::current_exe()?, true).await
+}
+
+async fn reclaim_existing_ledger(
+    layout: &HostLayout,
+    helper: std::path::PathBuf,
+    purge: bool,
+) -> Result<()> {
     ensure!(
         storage::ledger_exists(&layout.state)?,
-        "ownership ledger missing; refusing unverified purge"
+        "ownership ledger missing; refusing unverified reclaim"
     );
-    let parts = ledger_parts(layout, etd_sysfx_os::service::current_exe()?).await?;
-    reclaim_with(
+    let parts = ledger_parts(layout, helper).await?;
+    let result = reclaim_with(
         parts.ledger.as_ref(),
         parts.reclaim.as_ref(),
         parts.observer.as_ref(),
-        true,
+        purge,
     )
-    .await?;
+    .await;
     let LedgerParts {
         sqlite,
         ledger,
@@ -265,10 +274,12 @@ async fn reclaim_without_image(layout: &HostLayout) -> Result<()> {
         ..
     } = parts;
     drop((ledger, reclaim, process));
-    Arc::try_unwrap(sqlite)
+    let closed = Arc::try_unwrap(sqlite)
         .map_err(|_| anyhow::anyhow!("ledger still has active owners"))?
         .close()
-        .await?;
+        .await;
+    result?;
+    closed?;
     Ok(())
 }
 
@@ -384,7 +395,12 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
     if mode == HostMode::User {
         storage::cleanup_user_core_orphans(&layout.cores)?;
     }
-    if mode == HostMode::User && !storage::manifest_exists(&layout.cores)? {
+    if layout.is_packaged() {
+        storage::initialize_packaged_cores(&layout.cores, &layout.state).await?;
+        if PackagedRuntime::open(layout)? == Some(PackagedRuntime::Initializing) {
+            seed_packaged_authorization(layout, ledger.as_ref()).await?;
+        }
+    } else if mode == HostMode::User && !storage::manifest_exists(&layout.cores)? {
         storage::install_bundled_cores(
             layout
                 .executable
@@ -408,12 +424,17 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         }
         None => Arc::new(EasyTierDriver),
     };
-    let store = ManifestCoreStore::new(
-        layout.cores.clone(),
-        mode,
-        driver.clone(),
-        storage::trusted_cores(&layout.cores)?,
-    )?;
+    let trusted = storage::trusted_cores(&layout.cores)?;
+    let store = if layout.is_packaged() {
+        ManifestCoreStore::new_packaged(
+            layout.cores.clone(),
+            layout.state.clone(),
+            driver.clone(),
+            trusted,
+        )?
+    } else {
+        ManifestCoreStore::new(layout.cores.clone(), mode, driver.clone(), trusted)?
+    };
     // Privileged hosts may load drivers from a kernel directory.
     let privileged = match mode {
         HostMode::Service | HostMode::ElevatedSession => true,
@@ -632,14 +653,30 @@ async fn serve_until(
     mode: HostMode,
     managed_stop: Option<watch::Receiver<bool>>,
 ) -> Result<HostExit> {
-    let layout = layout(mode)?;
+    let mut layout = layout(mode)?;
+    let mut command = None;
+    if mode == HostMode::Service {
+        require_service_account()?;
+        let packaged = NativeHostFilesystem.packaged_service_layout()?;
+        if NativeHostFilesystem.is_installed_image(&packaged)?
+            && etd_sysfx_os::service::packaged_service_present()?
+        {
+            NativeHostFilesystem.validate_packaged_image(&packaged)?;
+            command = Some(NativeHostFilesystem.lock_maintenance(&packaged)?);
+            layout = packaged;
+        }
+    }
     let guard = if mode == HostMode::ElevatedSession {
         session::acquire(&layout).await?
+    } else if layout.is_packaged() {
+        service_guard(&layout, NativeHostFilesystem.lock(&layout)?)?
     } else {
         lock_service_or_user(mode, &layout)?
     };
     let mut on_serving: Option<Box<dyn FnOnce() + Send>> = None;
-    if mode == HostMode::Service {
+    if layout.is_packaged() {
+        prepare_packaged_runtime(&layout).await?;
+    } else if mode == HostMode::Service {
         let journal = LifecycleJournal::open(&layout)?
             .filter(|journal| journal.phase() == Phase::Installed)
             .context(
@@ -665,7 +702,89 @@ async fn serve_until(
             }
         }
     }
-    serve_locked(mode, layout, guard, managed_stop, on_serving).await
+    serve_locked(mode, layout, guard, managed_stop, on_serving, command).await
+}
+
+fn require_service_account() -> Result<()> {
+    #[cfg(windows)]
+    ensure!(
+        matches!(platform::current_user()?, OsUserId::WindowsSid(ref sid) if sid == "S-1-5-18"),
+        "service requires LocalSystem"
+    );
+    #[cfg(unix)]
+    ensure!(
+        matches!(platform::current_user()?, OsUserId::UnixUid(0)),
+        "service requires root"
+    );
+    Ok(())
+}
+
+fn service_guard(layout: &HostLayout, lock: etd_sysfx_os::service::HostLock) -> Result<LayoutLock> {
+    Ok(LayoutLock::new(
+        lock,
+        endpoint(HostMode::Service, layout)?,
+        HostForm::Service,
+    ))
+}
+
+fn path_present(path: &std::path::Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn require_packaged_ownership(layout: &HostLayout) -> Result<()> {
+    ensure!(
+        LifecycleJournal::open(layout)?.is_none(),
+        "the previous service still has a lifecycle journal; finish its uninstall first"
+    );
+    Ok(())
+}
+
+fn require_ownership_data(layout: &HostLayout) -> Result<()> {
+    ensure!(
+        storage::ledger_exists(&layout.state)?,
+        "ownership ledger is missing from the packaged service"
+    );
+    ensure!(
+        FileIndex::new(&layout.state).load()?.is_some(),
+        "repair index is missing from the packaged service; restore it before retrying"
+    );
+    Ok(())
+}
+
+async fn prepare_packaged_runtime(layout: &HostLayout) -> Result<()> {
+    require_packaged_ownership(layout)?;
+    NativeHostFilesystem.validate_packaged_cores(layout)?;
+    let initializing = match PackagedRuntime::open(layout)? {
+        None => {
+            ensure!(
+                !path_present(&layout.state)?,
+                "service state exists without a packaged runtime record; finish the previous uninstall first"
+            );
+            ensure!(
+                !etd_sysfx_os::service::legacy_service_present()?,
+                "the legacy service or its state is still present; finish its uninstall first"
+            );
+            session::drain(true)
+                .await
+                .context("leftover elevated sessions could not be reclaimed")?;
+            PackagedRuntime::Initializing.save(layout)?;
+            true
+        }
+        Some(PackagedRuntime::Initializing) => true,
+        Some(PackagedRuntime::Ready) => false,
+        Some(PackagedRuntime::Cleaning | PackagedRuntime::Reclaimed) => {
+            bail!("packaged runtime cleanup is incomplete; retry edpp-host cleanup-runtime")
+        }
+    };
+    NativeHostFilesystem.prepare_packaged_state(layout, initializing)?;
+    if !initializing {
+        require_ownership_data(layout)?;
+    }
+    Ok(())
 }
 
 /// The service and user forms: prepare, then the host lock.
@@ -675,16 +794,6 @@ fn lock_service_or_user(mode: HostMode, layout: &HostLayout) -> Result<LayoutLoc
         ensure!(
             NativeHostFilesystem.is_installed_image(layout)?,
             "service must run from the protected installed executable"
-        );
-        #[cfg(windows)]
-        ensure!(
-            matches!(platform::current_user()?, OsUserId::WindowsSid(ref sid) if sid == "S-1-5-18"),
-            "service requires LocalSystem"
-        );
-        #[cfg(unix)]
-        ensure!(
-            matches!(platform::current_user()?, OsUserId::UnixUid(0)),
-            "service requires root"
         );
     }
     Ok(LayoutLock::new(
@@ -723,6 +832,7 @@ async fn serve_locked(
     guard: LayoutLock,
     managed_stop: Option<watch::Receiver<bool>>,
     on_serving: Option<Box<dyn FnOnce() + Send>>,
+    command: Option<MaintenanceLock>,
 ) -> Result<HostExit> {
     let logging = logging(&layout)?;
     let Dependencies {
@@ -731,6 +841,12 @@ async fn serve_locked(
         missing,
         sqlite,
     } = dependencies(mode, &layout).await?;
+    if layout.is_packaged()
+        && PackagedRuntime::open(&layout)? == Some(PackagedRuntime::Initializing)
+    {
+        PackagedRuntime::Ready.save(&layout)?;
+    }
+    drop(command);
     #[cfg(windows)]
     let dns_policy = (mode == HostMode::Service).then(|| {
         Arc::new(NativeDnsPolicy) as Arc<dyn etd_host_core::lifecycle::prereq::DnsPolicyProbe>
@@ -985,6 +1101,28 @@ fn seed_entries(users: Vec<AllowEntry>) -> Result<Vec<AllowEntry>> {
     Ok(entries)
 }
 
+async fn seed_packaged_authorization(layout: &HostLayout, ledger: &dyn Ledger) -> Result<()> {
+    if !ledger.settings().await?.allow_list.is_empty() {
+        // A previous boot committed the defaults before reaching Ready.
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let users: Vec<_> = NativeHostFilesystem
+        .packaged_allow_user(layout)?
+        .into_iter()
+        .collect();
+    #[cfg(unix)]
+    let users = {
+        let _ = layout;
+        Vec::new()
+    };
+    let entries = seed_entries(enrolled_users(&users)?)?;
+    policy(HostMode::Service, &entries)?;
+    let receipt = maintenance_change(ledger, Change::SetAllowList(entries)).await?;
+    ledger.complete_ticket(&receipt.ticket).await?;
+    Ok(())
+}
+
 async fn maintenance_change(ledger: &dyn Ledger, change: Change) -> Result<v1::Receipt> {
     let revision = ledger.desired().await?.0;
     Ok(ledger
@@ -1012,6 +1150,12 @@ pub async fn install(users: &[String], owner: Option<String>, replace_legacy: bo
         "administrator privileges required"
     );
     let command = lock_install_command(&layout).await?;
+    if LifecycleJournal::open(&layout)?.is_none() {
+        ensure!(
+            !packaged_install_present(&layout)?,
+            "a native service package owns this installation; use the platform installer"
+        );
+    }
     #[cfg(windows)]
     if let Some(journal) = LifecycleJournal::open(&layout)? {
         // An installation whose service registration is gone (deleted by
@@ -1731,11 +1875,98 @@ pub async fn reclaim(mode: HostMode, _all: bool, purge: bool, all_users: bool) -
         HostMode::Service | HostMode::User | HostMode::Unspecified => (),
     }
     let _command = service_maintenance(mode, &layout)?;
+    if mode == HostMode::Service
+        && let Some(runtime) = PackagedRuntime::open(&layout)?
+    {
+        ensure!(
+            runtime == PackagedRuntime::Ready,
+            "packaged runtime initialization or cleanup is incomplete"
+        );
+        let layout = NativeHostFilesystem.packaged_service_layout()?;
+        let _guard = NativeHostFilesystem.lock(&layout)?;
+        NativeHostFilesystem.validate_packaged_image(&layout)?;
+        NativeHostFilesystem.validate_packaged_cores(&layout)?;
+        NativeHostFilesystem.validate_packaged_state(&layout)?;
+        require_ownership_data(&layout)?;
+        return reclaim_existing_ledger(&layout, layout.executable.clone(), purge).await;
+    }
     prepare(mode, &layout)?;
     let _guard = NativeHostFilesystem.lock(&layout)?;
     let deps = dependencies(mode, &layout).await?;
     reclaim_locked(&deps.host, purge).await?;
     deps.close().await
+}
+
+/// Reclaim the private state of a stopped native package. The platform
+/// transaction holds the service stopped until its registration is removed.
+#[cfg_attr(test, allow(dead_code))] // Integration fixtures include this file without the CLI.
+pub async fn cleanup_runtime() -> Result<()> {
+    ensure!(
+        NativeServiceManager.entry_is_elevated()?,
+        "administrator privileges required"
+    );
+    let layout = NativeHostFilesystem.packaged_service_layout()?;
+    ensure!(
+        NativeHostFilesystem.is_installed_image(&layout)?,
+        "run cleanup-runtime from the fixed packaged host executable"
+    );
+    NativeHostFilesystem.validate_packaged_image(&layout)?;
+    let _command = NativeHostFilesystem.lock_maintenance(&layout)?;
+    #[cfg(windows)]
+    NativeServiceManager.verify_packaged_service_stopped(&layout)?;
+    let guard = service_guard(
+        &layout,
+        lock_after_stop(STOPPED_LOCK_WAIT, || NativeHostFilesystem.lock(&layout)).await?,
+    )?;
+    require_packaged_ownership(&layout)?;
+    cleanup_packaged_runtime(&layout, &guard).await.context(
+        "packaged runtime cleanup incomplete; keep the package files and retry cleanup-runtime",
+    )
+}
+
+async fn cleanup_packaged_runtime(layout: &HostLayout, guard: &LayoutLock) -> Result<()> {
+    let state_exists = path_present(&layout.state)?;
+    let cores_exist = path_present(&layout.cores)?;
+    if cores_exist {
+        NativeHostFilesystem.validate_packaged_cores(layout)?;
+    }
+    let phase = PackagedRuntime::open(layout)?;
+    match phase {
+        None => ensure!(
+            !state_exists,
+            "service state exists without a packaged runtime record; refusing to purge it"
+        ),
+        // Initialization precedes serving. A reclaimed runtime already
+        // completed its last system operation with the ownership ledger.
+        Some(PackagedRuntime::Initializing | PackagedRuntime::Reclaimed) => {}
+        Some(PackagedRuntime::Ready | PackagedRuntime::Cleaning) => {
+            PackagedRuntime::Cleaning.save(layout)?;
+            NativeHostFilesystem.validate_packaged_state(layout)?;
+            require_ownership_data(layout)?;
+            reclaim_existing_ledger(layout, layout.executable.clone(), true).await?;
+        }
+    }
+    if cores_exist && let Some(reference) = etd_sysfx_os::driver_bundle_reference(&layout.cores)? {
+        bail!(
+            "packaged kernel directory is still referenced: {reference}; retry when the reference is gone"
+        );
+    }
+    if phase.is_some() {
+        PackagedRuntime::Reclaimed.save(layout)?;
+        if state_exists {
+            NativeHostFilesystem.validate_packaged_state(layout)?;
+        }
+        clean_ipc(layout, guard)?;
+        etd_sysfx_os::remove_service_boot_marker()?;
+        NativeServiceManager.remove_state(layout)?;
+        PackagedRuntime::clear(layout)?;
+    }
+    Ok(())
+}
+
+fn packaged_install_present(layout: &HostLayout) -> Result<bool> {
+    Ok(PackagedRuntime::open(layout)?.is_some()
+        || etd_sysfx_os::service::packaged_service_present()?)
 }
 
 /// `only_owner`: remove only an installation recorded with that owner and
@@ -1822,6 +2053,10 @@ async fn uninstall_locked(layout: &HostLayout, expected_id: Option<&str>) -> Res
     let guard = LayoutLock::new(lock, endpoint(mode, layout)?, HostForm::Service);
     let Some(mut journal) = LifecycleJournal::open(layout)? else {
         ensure!(first.is_none(), "maintenance journal disappeared");
+        ensure!(
+            !packaged_install_present(layout)?,
+            "a native service package owns this installation; use the platform uninstaller"
+        );
         // A second uninstall is success only if there are no foreign or
         // unjournaled resources; never adopt a name merely because it exists.
         NativeServiceManager.preflight_install(layout)?;
@@ -2024,6 +2259,12 @@ pub async fn remove_core(mode: HostMode, version: &str) -> Result<()> {
     );
     let layout = layout(mode)?;
     let _command = service_maintenance(mode, &layout)?;
+    if mode == HostMode::Service && LifecycleJournal::open(&layout)?.is_none() {
+        ensure!(
+            !packaged_install_present(&layout)?,
+            "packaged kernels are read-only; update them through the platform package"
+        );
+    }
     prepare(mode, &layout)?;
     let _guard = NativeHostFilesystem.lock(&layout)?;
     let resources = dependencies(mode, &layout).await?;
@@ -2048,6 +2289,31 @@ pub async fn remove_core(mode: HostMode, version: &str) -> Result<()> {
     }
     deps.core_store.remove(version).await?;
     resources.close().await
+}
+
+#[cfg(test)]
+mod packaged_runtime_tests {
+    use super::*;
+
+    #[test]
+    fn existing_runtime_requires_the_ledger_and_original_install_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = NativeHostFilesystem
+            .user_layout(Some(dir.path()), None)
+            .unwrap();
+        let index = FileIndex::new(&layout.state);
+        assert!(require_ownership_data(&layout).is_err());
+        let key = index.initialize(false).unwrap();
+        assert!(require_ownership_data(&layout).is_err());
+        std::fs::write(layout.state.join(LEDGER), []).unwrap();
+        require_ownership_data(&layout).unwrap();
+        assert_eq!(index.load().unwrap().unwrap().install_key.0, key.0);
+
+        std::fs::remove_file(layout.state.join("repair-index.json")).unwrap();
+        assert!(require_ownership_data(&layout).is_err());
+        assert!(index.load().unwrap().is_none());
+        assert!(storage::ledger_exists(&layout.state).unwrap());
+    }
 }
 
 #[cfg(test)]

@@ -555,6 +555,72 @@ pub(super) fn validate_state(layout: &HostLayout) -> io::Result<()> {
     verify_tree(&layout.state, false)
 }
 
+pub(super) fn validate_packaged_image(layout: &HostLayout) -> io::Result<()> {
+    let install = layout.executable.parent().ok_or_else(denied)?;
+    for directory in install.ancestors() {
+        let metadata = fs::symlink_metadata(directory)?;
+        if !metadata.is_dir() || super::related_path(&metadata) {
+            return Err(denied());
+        }
+    }
+    validate_acl(install, true, true)?;
+    if !fs::symlink_metadata(&layout.executable)?.is_file() {
+        return Err(denied());
+    }
+    validate_acl(&layout.executable, true, false)?;
+    let marker = install.join(super::PACKAGE_SERVICE_MARKER);
+    let metadata = fs::symlink_metadata(&marker)?;
+    if !metadata.is_file() || metadata.len() != 0 {
+        return Err(denied());
+    }
+    validate_acl(&marker, true, false)
+}
+
+pub(super) fn validate_packaged_cores(layout: &HostLayout) -> io::Result<()> {
+    if !fs::symlink_metadata(&layout.cores)?.is_dir() {
+        return Err(denied());
+    }
+    verify_tree(&layout.cores, true)
+}
+
+pub(super) fn validate_packaged_state(layout: &HostLayout) -> io::Result<()> {
+    validate_state(layout)
+}
+
+pub(super) fn prepare_packaged_state(layout: &HostLayout, initializing: bool) -> io::Result<()> {
+    if initializing && !layout.state.try_exists()? {
+        create_protected(&layout.state, false)?;
+    }
+    validate_state(layout)?;
+    if initializing && !layout.run.try_exists()? {
+        fs::create_dir(&layout.run)?;
+    }
+    if !fs::symlink_metadata(&layout.run)?.is_dir() {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+pub(super) fn packaged_allow_user(layout: &HostLayout) -> io::Result<Option<String>> {
+    use std::io::Read;
+    let path = layout.executable.with_file_name("allow-user");
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.len() > 256 {
+        return Err(denied());
+    }
+    validate_acl(&path, true, false)?;
+    let mut sid = String::new();
+    File::open(path)?.take(257).read_to_string(&mut sid)?;
+    if sid.len() > 256 {
+        return Err(denied());
+    }
+    Ok(Some(sid.trim().to_owned()))
+}
+
 pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     if !elevated()? {
         return Err(denied());
@@ -680,6 +746,27 @@ fn open_service(access: ServiceAccess) -> io::Result<Service> {
 }
 
 impl NativeServiceManager {
+    pub fn verify_packaged_service_stopped(&self, layout: &HostLayout) -> io::Result<()> {
+        let svc = match open_service(ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS) {
+            Ok(svc) => svc,
+            Err(error) if error.raw_os_error() == Some(1060) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        verify_service(&svc, layout)?;
+        if svc
+            .query_status()
+            .map_err(scm("QueryServiceStatus"))?
+            .current_state
+            != ServiceState::Stopped
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "stop the packaged service before cleaning its runtime",
+            ));
+        }
+        Ok(())
+    }
+
     /// A stale SCM handle can outlive the registry key used by MSI AppSearch.
     /// Only ERROR_SERVICE_DOES_NOT_EXIST permits an install to re-register.
     pub fn registered_for_install(&self, layout: &HostLayout) -> io::Result<bool> {

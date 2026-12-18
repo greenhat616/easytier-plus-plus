@@ -415,6 +415,55 @@ pub(super) fn validate_service(layout: &HostLayout) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn validate_packaged_image(layout: &HostLayout) -> io::Result<()> {
+    let install = layout.executable.parent().ok_or_else(denied)?;
+    for directory in install.ancestors() {
+        check(directory, true)?;
+    }
+    check(&layout.executable, false)?;
+    let marker = install.join(super::PACKAGE_SERVICE_MARKER);
+    check(&marker, false)?;
+    if fs::metadata(&marker)?.len() != 0 {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_packaged_cores(layout: &HostLayout) -> io::Result<()> {
+    verify_tree(&layout.cores)
+}
+
+pub(super) fn validate_packaged_state(layout: &HostLayout) -> io::Result<()> {
+    verify_parent(&layout.state)?;
+    if fs::symlink_metadata(&layout.state)?.mode() & 0o7777 != 0o700 {
+        return Err(denied());
+    }
+    verify_tree(&layout.state)
+}
+
+pub(super) fn prepare_packaged_state(layout: &HostLayout, initializing: bool) -> io::Result<()> {
+    if initializing && !layout.state.try_exists()? {
+        make(&layout.state, 0o700)?;
+    }
+    validate_packaged_state(layout)?;
+    if initializing && !layout.run.try_exists()? {
+        make(&layout.run, 0o700)?;
+    }
+    check(&layout.run, true)?;
+    if let Some(socket) = &layout.socket_dir {
+        if !socket.try_exists()? {
+            make(socket, 0o755)?;
+        }
+        verify_parent(socket)?;
+        check(socket, true)?;
+    }
+    if initializing {
+        File::open(&layout.state)?.sync_all()?;
+        File::open(layout.state.parent().ok_or_else(denied)?)?.sync_all()?;
+    }
+    Ok(())
+}
+
 fn verify_unit(partial_install: bool) -> io::Result<()> {
     let path = Path::new(UNIT);
     check(path, false)?;
@@ -601,7 +650,11 @@ fn remove_owned_tree(path: &Path) -> io::Result<()> {
     fs::remove_dir_all(path)
 }
 pub(super) fn remove_state(layout: &HostLayout) -> io::Result<()> {
-    remove_owned_tree(&layout.state)
+    remove_owned_tree(&layout.state)?;
+    if layout.is_packaged() {
+        File::open(layout.state.parent().ok_or_else(denied)?)?.sync_all()?;
+    }
+    Ok(())
 }
 pub(super) fn remove_install(layout: &HostLayout) -> io::Result<()> {
     remove_owned_tree(layout.executable.parent().ok_or_else(denied)?)

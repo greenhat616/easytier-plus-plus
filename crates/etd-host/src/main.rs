@@ -109,6 +109,8 @@ enum Action {
               conflicts_with_all = ["status", "wait_parent", "install_id"])]
         only_owner: Option<String>,
     },
+    /// Reclaim and remove the private runtime of a stopped native service package.
+    CleanupRuntime,
     /// Re-enable a service disabled by an incomplete uninstall (before reclaim finished).
     ResumeService,
     /// Check and reclaim ownership records while the host is stopped.
@@ -271,6 +273,7 @@ fn execute(cli: Cli) -> Result<()> {
             run_bounded(runtime, host::uninstall(only_owner.as_deref())).0
         }
         Action::ResumeService => run_bounded(runtime, host::resume_service()).0,
+        Action::CleanupRuntime => run_bounded(runtime, host::cleanup_runtime()).0,
     }
 }
 
