@@ -8,6 +8,10 @@ on:
         description: Run only the four static IPv6 acceptance cells
         type: boolean
         default: false
+      packaged_runtime:
+        description: Include the packaged runtime acceptance after the Phase 1 integration
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -17,7 +21,7 @@ on:
       - 'Cargo.lock'
       - '.gitmodules'
       - 'vendor/gpui-fast'
-      - 'packaging/cores.toml'
+      - 'packaging/**'
       - 'rust-toolchain.toml'
       - 'mise.toml'
       - 'mise.lock'
@@ -29,6 +33,8 @@ on:
   pull_request:
     paths:
       - 'crates/**'
+      - 'xtask/**'
+      - 'packaging/**'
       - 'Cargo.*'
       - '.gitmodules'
       - 'vendor/gpui-fast'
@@ -37,6 +43,7 @@ on:
       - 'mise.toml'
       - 'mise.lock'
       - '.github/actions/setup-tools/**'
+      - '.github/scripts/**'
       - '.github/workflows/privileged.yml'
 
 permissions:
@@ -53,8 +60,10 @@ jobs:
         include:
           - os: ubuntu-26.04
             suite: recovery
+            root_filter: test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_survives_upgrade)
           - os: macos-latest
             suite: recovery
+            root_filter: test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_survives_upgrade) | test(=installed_host_refuses_magic_dns_and_preserves_resolvers)
           - os: windows-2025
             suite: recovery
           - os: windows-2025
@@ -86,10 +95,13 @@ jobs:
             suite: msi
           - os: ubuntu-26.04
             suite: deb
+            root_filter: test(=deb_installs_upgrades_rolls_back_and_purges)
           - os: ubuntu-26.04
             suite: takeover
+            root_filter: test(/^takeover_/)
           - os: macos-latest
             suite: takeover
+            root_filter: test(/^takeover_/)
           - os: windows-2025
             suite: takeover
     runs-on: ${{ matrix.os }}
@@ -160,12 +172,25 @@ jobs:
         run: cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
       - name: Build the host with the committed release hashes
         shell: pwsh
+        env:
+          ETD_G2_SUITE: ${{ matrix.suite }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked -p etd-host -p etd-ctl
           $digest = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
-          "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
+          $bin = "$env:GITHUB_WORKSPACE/target/debug"
+          if ($env:ETD_G2_SUITE -in 'msi', 'deb') {
+            # The package build below replaces target/debug/edpp-host with
+            # a fault-enabled build. Keep regular CLI installations separate.
+            $cli = Join-Path $env:RUNNER_TEMP 'cli-payload'
+            New-Item -ItemType Directory $cli | Out-Null
+            $suffix = if ($IsWindows) { '.exe' } else { '' }
+            Copy-Item "$bin/edpp-host$suffix", "$bin/edpp-ctl$suffix" $cli
+            Copy-Item "$bin/cores" $cli -Recurse
+            $bin = $cli
+          }
+          "ETD_G2_BIN=$bin" >> $env:GITHUB_ENV
           "ETD_G2_SHA=$digest" >> $env:GITHUB_ENV
       - name: Setup .NET 11 SDK for WiX
         if: matrix.suite == 'msi'
@@ -351,8 +376,13 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         env:
-          ETD_G2_FILTER: ${{ matrix.suite == 'takeover' && 'test(/^takeover_/)' || matrix.suite == 'deb' && 'test(=deb_installs_upgrades_rolls_back_and_purges)' || 'not test(/^takeover_/) and not test(/^batch_a_/) and not test(=deb_installs_upgrades_rolls_back_and_purges)' }}
+          ETD_G2_FILTER: ${{ matrix.root_filter }}
+          ETD_PACKAGED_RUNTIME: ${{ inputs.packaged_runtime && matrix.os == 'ubuntu-26.04' && matrix.suite == 'recovery' }}
         run: |
+          set -euo pipefail
+          if [[ "$ETD_PACKAGED_RUNTIME" == "true" ]]; then
+            ETD_G2_FILTER="$ETD_G2_FILTER | test(=packaged_runtime_restarts_and_retries_cleanup)"
+          fi
           cargo nextest archive --locked -p etd-testkit --test tier3 --archive-file "$RUNNER_TEMP/tier3.tar.zst"
           sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
             "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \

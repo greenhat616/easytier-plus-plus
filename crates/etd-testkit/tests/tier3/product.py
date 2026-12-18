@@ -129,7 +129,7 @@ def recovery_fixtures(service, instance, stack, native_keys=None):
     return inventory, keys
 
 
-def recovery(with_fixtures=True, *, packaged=False, configuration=None, verify_configuration=None,
+def recovery(with_fixtures=True, *, configuration=None, verify_configuration=None,
              replacement=None, verify_replacement=None):
     service = Service()
     instance = str(uuid.uuid4())
@@ -141,8 +141,7 @@ def recovery(with_fixtures=True, *, packaged=False, configuration=None, verify_c
         native_keys = (lifetime.enter_context(foreign.macos())
                        if with_fixtures and configuration is not None and sys.platform == "darwin"
                        else None)
-        lifetime.enter_context(service.installed(fixture_tunnel=with_fixtures and os.name == "nt",
-                                                 packaged=packaged))
+        lifetime.enter_context(service.installed(fixture_tunnel=with_fixtures and os.name == "nt"))
         stack = lifetime.enter_context(ExitStack())
         inventory, keys = (recovery_fixtures(service, instance, stack, native_keys) if with_fixtures
                            else (service.inventory, set()))
@@ -210,7 +209,7 @@ def recovery(with_fixtures=True, *, packaged=False, configuration=None, verify_c
             old_dir = service.runtime / instance / str(old_epoch)
             old_pid = service.crash_installed(image)
             first = service.ready(instance, after=old_epoch)
-            service.verify_bundle(packaged=packaged)
+            service.verify_bundle()
             wait_for_firewall_readback(service, instance, first["epoch"])
             after = inventory()
             check_closed(service, instance, old_epoch)
@@ -365,6 +364,34 @@ def verify_shared_driver_purge(service, baseline, stopped, inventory, foreign_ke
         assert result.returncode == 0, f"standalone purge exited {result.returncode}"
         assert_driver_notice(result.stdout, service.retained_drivers)
     assert not delta, f"post-purge native differences: {sorted(delta)}"
+
+
+def run_installed_network(service):
+    """Use the installed package's CLI and verify the actual running core image."""
+    before = service.inventory()
+    instance = str(uuid.uuid4())
+    service.apply(spec(), instance, str(uuid.uuid4()), str(service.ctl("status")["revision"]))
+    view = service.ready(instance)
+    running = service.inventory()
+    kernels = [(int(key[1]), value[1]) for key, value in running.rows.items()
+               if key[0] == "process" and installed_image(value) == service.core]
+    assert len(kernels) == 1, "expected one kernel from the verified installed bundle"
+    if os.name == "nt":
+        tuns = [row for row in service.effects() if row["kind"] == "win.tun"
+                and row["scope"] == scope(instance, view["epoch"]) and row["state"] != "reclaimed"]
+        assert len(tuns) == 1, "expected one adapter record for the running network"
+        record_windows_adapter(before, running, tuns[0]["key"], view["interface_name"], service.adapter_indices)
+    service.ctl("stop", instance)
+    eventually("stopped instance", lambda: service.view(instance),
+               lambda status: status.get("state") == "stopped", timeout=240 if os.name == "nt" else 75)
+    check_closed(service, instance, view["epoch"])
+    assert_exited(kernels)
+    if os.name == "nt":
+        stopped = service.inventory()
+        service.retained_drivers = {
+            name: stopped.rows["service", name] for name in ("wintun", "windivert")
+            if ("service", name) not in before.rows and ("service", name) in stopped.rows
+        }
 
 
 def driver_registration(name):
@@ -722,9 +749,6 @@ def upgrade_running():
 if __name__ == "__main__":
     require_runner()
     {"recovery": recovery, "clean_install": lambda: recovery(with_fixtures=False),
-     # The release smoke: the release package's own host runs a network
-     # with the kernel it ships (our signed copy when signed, topic#159).
-     "release_network": lambda: recovery(with_fixtures=False, packaged=True, configuration=spec()),
      "magic_dns": magic_dns, "inventory": inventory_case,
      "driver_conflict": driver_conflict, "driver_uninstall": lambda: driver_conflict(through_uninstall=True),
      "program_rule_conflict": program_rule_conflict, "stop_running": stop_running,
