@@ -1,4 +1,5 @@
 @COMMON@
+lock_package
 ! present "$installing" || fail "installation in progress or interrupted, retry the installer"
 directory "$root"
 regular "$root/package-version"

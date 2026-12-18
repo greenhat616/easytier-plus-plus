@@ -1,5 +1,6 @@
 #!/bin/bash -p
 @COMMON@
+lock_package
 [[ $3 == / ]] || fail "only the boot volume is supported"
 regular "$installing"
 guard=$installing

@@ -23,44 +23,58 @@ trusted() {
 directory() { [[ -d $1 ]] || fail "missing directory: $1"; trusted "$1"; }
 regular() { [[ -f $1 && $(stat -f %l "$1") == 1 ]] || fail "expected regular file: $1"; trusted "$1"; }
 
-[[ $EUID == 0 ]] || fail "run as root"
-for parent in /Library "$support" "$daemon"; do directory "$parent"; done
+lock_package() {
+    [[ $EUID == 0 ]] || fail "run as root"
+    for parent in /Library "$support" "$daemon"; do directory "$parent"; done
 
-# Installer serializes product transactions, but the standalone uninstaller
-# can run at any time. Hold the BSD flock via the shell's inherited fd 9.
-# The durable intent bridges the gap between preinstall and postinstall.
-maintenance="$root-maintenance"
-if ! present "$maintenance"; then mkdir -m 700 "$maintenance"; fi
-directory "$maintenance"
-[[ $(stat -f %Lp "$maintenance") == 700 ]] || fail "unsafe maintenance directory"
-lock="$maintenance/pkg.lock"
-if present "$lock"; then regular "$lock"; fi
-exec 9>>"$lock"
-/usr/bin/env -i /usr/bin/perl -MFcntl=:flock -e 'open(my $fd, ">&=9") && flock($fd, LOCK_EX|LOCK_NB) or die "package maintenance busy\n"'
-installing="$maintenance/package-installing"
-removing="$maintenance/package-removing"
+    # Installer serializes product transactions, but the standalone uninstaller
+    # can run at any time. Hold the BSD flock via the shell's inherited fd 9.
+    # The durable intent bridges the gap between preinstall and postinstall.
+    maintenance="$root-maintenance"
+    if ! present "$maintenance"; then mkdir -m 700 "$maintenance"; fi
+    directory "$maintenance"
+    [[ $(stat -f %Lp "$maintenance") == 700 ]] || fail "unsafe maintenance directory"
+    lock="$maintenance/pkg.lock"
+    if present "$lock"; then regular "$lock"; fi
+    exec 9>>"$lock"
+    /usr/bin/env -i /usr/bin/perl -MFcntl=:flock -e 'open(my $fd, ">&=9") && flock($fd, LOCK_EX|LOCK_NB) or die "package maintenance busy\n"'
+    installing="$maintenance/package-installing"
+    removing="$maintenance/package-removing"
+}
 
 policy() {
     local settings
-    settings=$(launchctl print-disabled system)
+    # Bash clears errexit inside command substitutions. A failed query
+    # must not become a successful parse, even if it wrote valid output.
+    settings=$(launchctl print-disabled system) || return $?
     awk '
-        BEGIN { policy = "enabled" }
-        $1 == "\"edpp-host\"" && $2 == "=>" {
-            if ($3 == "disabled" || $3 == "true") policy = "disabled"
-            else if ($3 != "enabled" && $3 != "false") exit 2
+        /^[[:space:]]*$/ { next }
+        !opened && /^[[:space:]]*disabled services = \{[[:space:]]*$/ { opened = 1; next }
+        !opened || closed { invalid = 1; exit }
+        /^[[:space:]]*\}[[:space:]]*$/ { closed = 1; next }
+        !/^[[:space:]]*"[^"]+"[[:space:]]*=>[[:space:]]*(enabled|disabled|true|false)[[:space:]]*$/ {
+            invalid = 1; exit
         }
-        END { print policy }
+        /^[[:space:]]*"edpp-host"/ {
+            if (seen++) { invalid = 1; exit }
+            disabled = $0 ~ /=>[[:space:]]*(disabled|true)[[:space:]]*$/
+        }
+        END {
+            if (invalid || !closed) exit 2
+            print (disabled ? "disabled" : "enabled")
+        }
     ' <<< "$settings"
 }
 
 begin_transaction() {
-    local tmp
+    local tmp current
+    current=$(policy) || fail "cannot read launchd policy"
     if present "$1"; then
         regular "$1"
         original=$(cat "$1")
         [[ $original == enabled || $original == disabled ]] || fail "invalid launchd policy record"
     else
-        original=$(policy)
+        original=$current
         tmp=$(mktemp "$maintenance/policy.XXXXXX")
         printf '%s\n' "$original" > "$tmp"
         mv "$tmp" "$1"
@@ -68,12 +82,18 @@ begin_transaction() {
     guard=$1
     trap 'restore_policy' EXIT
     launchctl disable system/edpp-host
-    [[ $(policy) == disabled ]] || fail "could not disable edpp-host"
+    current=$(policy) || fail "cannot verify launchd policy"
+    [[ $current == disabled ]] || fail "could not disable edpp-host"
 }
 
 restore_launchd() {
-    if [[ $original == enabled ]]; then launchctl enable system/edpp-host; fi
-    [[ $(policy) == "$original" ]] || fail "could not restore edpp-host policy"
+    local current
+    current=$(policy) || fail "cannot read launchd policy during recovery"
+    if [[ $original == enabled && $current == disabled ]]; then
+        launchctl enable system/edpp-host
+        current=$(policy) || fail "cannot verify restored launchd policy"
+    fi
+    [[ $current == "$original" ]] || fail "could not restore edpp-host policy"
 }
 
 restore_policy() {

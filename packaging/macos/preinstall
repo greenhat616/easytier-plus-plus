@@ -1,5 +1,6 @@
 #!/bin/bash -p
 @COMMON@
+lock_package
 [[ $3 == / ]] || fail "only the boot volume is supported"
 
 ! present "$removing" || fail "uninstall interrupted, retry uninstall"

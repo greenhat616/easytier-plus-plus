@@ -5,6 +5,7 @@ import plistlib
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import psutil
@@ -78,6 +79,9 @@ def verify(service, package):
 def lifecycle():
     require_runner()
     assert sys.platform == "darwin" and not APP.exists() and not PLIST.exists()
+    with tempfile.TemporaryDirectory() as directory:
+        common = Path(os.environ["GITHUB_WORKSPACE"]) / "packaging/macos/common.sh"
+        command("/bin/bash", "-p", Path(__file__).with_name("pkg-policy.sh"), common, directory)
     first, newer = (Path(os.environ[key]) for key in ("ETD_PKG_A", "ETD_PKG_B"))
     os.environ.setdefault("ETD_G2_PACKAGE_BIN", str(first.parent / "payload"))
     service = Service(package_payload=ROOT)
