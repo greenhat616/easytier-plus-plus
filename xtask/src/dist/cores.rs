@@ -97,7 +97,7 @@ pub(super) fn verify(
 }
 
 /// The kernel bundle files `lock` pins for `triple` `version` by checksum
-/// only (no `check_sign` row), as payload paths `cores/<version>/<name>`:
+/// only (no `check_sign` row), as payload paths `cores/<sha256>/<name>`:
 /// the files a signing step must not touch.
 pub(super) fn checksum_only(
     lock: &str,
@@ -109,15 +109,16 @@ pub(super) fn checksum_only(
     let row = table
         .get(&(triple, version))
         .with_context(|| format!("{LOCK} has no {triple} {version} rows"))?;
+    let hash = row.exe.context("missing kernel executable SHA-256")?;
     Ok(std::iter::once(executable)
         .chain(row.files.keys().copied())
         .filter(|name| !row.signed.contains_key(name))
-        .map(|name| format!("cores/{version}/{name}"))
+        .map(|name| format!("cores/{hash}/{name}"))
         .collect())
 }
 
-/// The SHA-256 digests `lock` pins for `triple` `version`: the executable
-/// and every companion.
+/// The SHA-256 digests `lock` pins for `triple` `version`, with the
+/// executable's upstream digest first.
 pub(super) fn digests(lock: &str, triple: &str, version: &str) -> Result<Vec<String>> {
     let table = core_lock::parse(lock).map_err(anyhow::Error::msg)?;
     let row = table
@@ -251,7 +252,7 @@ mod tests {
         let pinned = checksum_only(&table, TRIPLE, "2.7.1", "easytier-core.exe").unwrap();
         assert_eq!(
             pinned,
-            BTreeSet::from(["cores/2.7.1/wintun.dll".to_owned()])
+            BTreeSet::from([format!("cores/{}/wintun.dll", sha256(b"core"))])
         );
         let all =
             checksum_only(&lock(b"core", b"tun"), TRIPLE, "2.7.1", "easytier-core.exe").unwrap();
