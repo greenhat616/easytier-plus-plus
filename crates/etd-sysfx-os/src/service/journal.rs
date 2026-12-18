@@ -346,7 +346,7 @@ fn remove_record(path: &Path) -> io::Result<()> {
     }
 }
 
-fn save_json(path: &Path, record: &impl Serialize) -> io::Result<()> {
+pub(super) fn save_json(path: &Path, record: &impl Serialize) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("journal has no parent"))?;

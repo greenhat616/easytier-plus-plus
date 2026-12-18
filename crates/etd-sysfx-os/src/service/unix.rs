@@ -237,9 +237,8 @@ fn create_group(layout: &HostLayout, gid: u32) -> io::Result<()> {
     }
     // CLI installs already have a journaled reservation. A PKG needs the
     // same durable evidence before DirectoryService can create the group.
-    if layout.is_packaged() && !layout.state.join(GROUP_RECORD).try_exists()? {
-        record_group(layout, gid)?;
-        File::open(&layout.state)?.sync_all()?;
+    if layout.is_packaged() {
+        super::journal::save_json(&layout.state.join(GROUP_RECORD), &gid)?;
     }
     #[cfg(target_os = "linux")]
     invoke(
@@ -480,7 +479,10 @@ pub(super) fn prepare_packaged_state(layout: &HostLayout, initializing: bool) ->
         // The package owns launchd registration. The group and PF receipt
         // belong to this runtime and survive package repairs.
         if initializing && !group_exists()? {
-            let gid = if layout.state.join(GROUP_RECORD).try_exists()? {
+            let record = layout.state.join(GROUP_RECORD);
+            // An interrupted pre-atomic publication can leave an empty
+            // file. Only start over while initializing with no live group.
+            let gid = if record.try_exists()? && record.metadata()?.len() != 0 {
                 let reserved = recorded_gid(layout)?;
                 if Group::from_gid(nix::unistd::Gid::from_raw(reserved))
                     .map_err(other)?
@@ -693,7 +695,8 @@ pub(super) fn remove_state(layout: &HostLayout) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     if layout.is_packaged() && layout.state.try_exists()? {
         crate::macos::uninstall_anchor(&layout.state, true)?;
-        if layout.state.join(GROUP_RECORD).try_exists()? {
+        let record = layout.state.join(GROUP_RECORD);
+        if record.try_exists()? && (record.metadata()?.len() != 0 || group_exists()?) {
             remove_group(layout, Some(recorded_gid(layout)?))?;
         }
     }
