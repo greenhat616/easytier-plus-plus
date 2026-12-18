@@ -3,6 +3,8 @@
 mod cli;
 mod commands;
 mod error;
+#[cfg(windows)]
+mod msi;
 mod output;
 mod skill;
 mod spec;
@@ -13,6 +15,13 @@ use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--msi-check")) {
+        return match msi::check() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let cli = cli::Cli::parse();
     // Silent unless asked for through RUST_LOG; stdout carries results only.
     tracing_subscriber::fmt()

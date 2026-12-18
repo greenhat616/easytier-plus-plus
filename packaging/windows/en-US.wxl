@@ -4,9 +4,9 @@
 <WixLocalization Culture="en-US" Codepage="1252" xmlns="http://wixtoolset.org/schemas/v4/wxl">
   <String Id="ProductLanguage" Value="1033" />
   <String Id="UIFont" Value="Tahoma" />
+  <String Id="RollbackRequired" Value="Enable Windows Installer rollback before changing Easytier++." />
   <String Id="NewerInstalled" Value="A newer version of Easytier++ is already installed." />
-  <String Id="ServiceAlreadyInstalled" Value="The Easytier++ background service is already installed on this computer. Uninstall it first (command: edpp-host uninstall), or install a package that upgrades the installed product. If you just uninstalled it, restart Windows first." />
-  <String Id="AllowUserInvalid" Value="ETD_ALLOW_USER must be one account SID (S-1-5-21-...) without quotes or spaces." />
+  <String Id="WelcomeDlgDescription" Value="Replacing an older or command-line background service erases its networks and extra permissions. Save your settings and credentials first. You will need them to reconnect." />
   <String Id="LaunchApp" Value="Launch Easytier++" />
-  <String Id="FatalErrorDescription1" Value="If you recently removed Easytier++ or its background service, restart Windows and try again. If setup still fails, check the installation log." />
+  <String Id="FatalErrorDescription1" Value="Setup stopped before it could finish. If background service files are missing, repair the installed version and retry." />
 </WixLocalization>

@@ -1,58 +1,25 @@
-"""The Windows MSI on a disposable runner (PK3, doc#16).
-
-privileged.yml builds four MSIs with `cargo xtask dist
---allow-test-fixtures` from this build: ETD_MSI_A (0.1.0), ETD_MSI_A2 (a
-rebuild of 0.1.0), ETD_MSI_B (0.1.1) and ETD_MSI_C (0.1.2), each with a
-distinct etd-host image. Their etd-host carries ci-test-fixtures, so a CI
-fault can make an upgrade fail; dist refuses that in release packages.
-
-The case walks one machine through:
-1. a first install that fails (a foreign Program Files\\EasyTierDesk):
-   Windows Installer and etd-host leave nothing behind; then a service
-   installed with the CLI: the MSI refuses to install over it before any
-   change, and the service keeps running untouched;
-2. a first install (A) with ETD_ALLOW_USER: payload, Start menu shortcut,
-   App Paths, the easytierpp:// URL scheme, and a serving service whose
-   image is the payload's, recorded as owned by A's ProductCode; then a
-   rebuild of the same version (A2) upgrades it in place, keeping install
-   id, install key and settings;
-3. a major upgrade (B): the service runs B's image and keeps its install
-   id, install key, ledger settings (allow list) and state;
-4. an upgrade (C) whose new host never serves: etd-host rolls the service
-   back, Windows Installer rolls the payload back; B stays installed;
-5. with a WinDivert driver loaded from a store-length path, a process
-   without SeDebugPrivilege reads complete loaded-driver paths from the
-   kernel module list (driver_probe.py), the fallback etd-host uses where
-   Windows Installer custom actions run (msg#1764);
-6. a full uninstall, whose driver reference check runs under the Windows
-   Installer service's token, without SeDebugPrivilege: Service.installed
-   compares the machine with before step 2, and no payload, shortcut, App
-   Paths entry, URL scheme or product remains;
-7. a product whose service was deleted outside it (topic#131): B installed
-   over A repairs the service and keeps its install id and settings; with
-   the service deleted again, the uninstall succeeds and leaves nothing;
-   with the service only marked for deletion (another program holds a
-   handle to it), the uninstall succeeds too;
-8. a product a third-party uninstall tool removed by force (topic#131):
-   with only the payload deleted, the uninstall runs the service's own image
-   and leaves nothing; with the service and its protected folder deleted
-   too, the uninstall runs no etd-host, and installing again removes what
-   was left and serves. A command line that sets the image searches does
-   not change the command the uninstall runs.
-"""
+"""Native MSI lifecycle on a disposable runner, including legacy service replacement."""
 
 import ctypes
 import json
 import os
-from pathlib import Path
 import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 import winreg
+from pathlib import Path
 
-from service import Service, command, eventually, packaged_core_dir, require_runner
-from inventory import digest
+import psutil
+from service import (
+    Service,
+    command,
+    digest,
+    eventually,
+    packaged_core_dir,
+    require_runner,
+)
 
 PAYLOAD = Path(os.environ["ProgramFiles"]) / "Easytier++"
 MENU = Path(os.environ["ProgramData"]) / r"Microsoft\Windows\Start Menu\Programs\Easytier++"
@@ -62,6 +29,8 @@ MACHINE_ENV = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 URL_SCHEME = r"SOFTWARE\Classes\easytierpp"
 UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 SERVICE = "edpp-host"
+OLD_ROOT = PAYLOAD.with_name("EasytierPP")
+POWERSHELL = Path(os.environ["SystemRoot"]) / r"System32\WindowsPowerShell\v1.0\powershell.exe"
 # A well-formed SID enrolled through ETD_ALLOW_USER; no account needs it.
 ALLOWED = "S-1-5-21-1111111111-2222222222-3333333333-4242"
 LOGS = Path(os.environ.get("RUNNER_TEMP", ".")) / "msi-logs"
@@ -135,6 +104,24 @@ def url_handler():
         return None
 
 
+def startup_diagnostics():
+    """Report startup milestones and SCM errors after Windows Installer rolls back."""
+    state = MAINTENANCE.with_name("EasytierPP")
+    for path in (MAINTENANCE / "packaged-runtime.json", MAINTENANCE / "lifecycle.json",
+                 state / "repair-index.json", state / "ledger.sqlite3"):
+        print(f"  {path.name} present: {path.is_file()}", flush=True)
+    events = command(POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", r"""
+        $filter = @{LogName='System'; ProviderName='Service Control Manager'
+                    StartTime=(Get-Date).AddMinutes(-15); Level=2}
+        Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue |
+            Where-Object { $_.Properties[0].Value -in 'edpp-host','Easytier++' } |
+            Select-Object -First 5 | ForEach-Object {
+                "SCM $($_.Id): " + ($_.Message -replace '[\r\n]+',' ')
+            }
+    """, check=False)
+    print(events.stdout, flush=True)
+
+
 def msiexec(action, target, name, *properties):
     LOGS.mkdir(parents=True, exist_ok=True)
     log = LOGS / f"{name}.log"
@@ -143,21 +130,68 @@ def msiexec(action, target, name, *properties):
                      check=False, timeout=900)
     print(f"msiexec {action} {Path(target).name} ({name}): exit {result.returncode} "
           f"after {time.monotonic() - started:.1f}s", flush=True)
-    # What the custom actions ran and printed, and where the script failed.
+    # Keep encoded custom action bodies out of the diagnostic summary.
     raw = log.read_bytes() if log.exists() else b""
     text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
     for line in text.splitlines():
+        if "-EncodedCommand" in line:
+            continue
         if "WixQuietExec" in line or "Return value 3" in line or "Product: Easytier++" in line:
             print(f"  {line.strip()[:400]}", flush=True)
+    if result.returncode and "Error 1920" in text:
+        startup_diagnostics()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\EasytierPP.MsiPreflight") as key:
+            winreg.QueryValueEx(key, "Evidence")
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError(f"{name} left service evidence behind")
     return result
+
+
+def failed_action(name, action, reason=None):
+    raw = (LOGS / f"{name}.log").read_bytes()
+    text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
+    assert any(f"CustomAction {action} returned actual error code" in line or
+               f"{action}. Return value 3" in line for line in text.splitlines()), action
+    if reason:
+        assert any(f"{action} failed at line " in line and reason in line
+                   for line in text.splitlines()), reason
 
 
 def service_registered():
     return command("sc.exe", "query", SERVICE, check=False).returncode != 1060
 
 
-def journal():
-    return json.loads((MAINTENANCE / "lifecycle.json").read_text(encoding="utf-8"))
+def package_service(*, release=False):
+    service = Service(package_payload=PAYLOAD if release else None)
+    service.host = PAYLOAD / "edpp-host.exe"
+    service.client = PAYLOAD / "edpp-ctl.exe"
+    service.cores = PAYLOAD / "cores"
+    service.core = service.cores / os.environ["ETD_G2_SHA"] / "easytier-core.exe"
+    return service
+
+
+def assert_native_service(service):
+    """Check the SCM record and the actual live process independently of the client."""
+    result = command(POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", """
+        $ErrorActionPreference = 'Stop'
+        $services = @(Get-CimInstance Win32_Service -Filter "Name='edpp-host' OR Name='easytier-desk-host'")
+        if ($services.Count -ne 1) { throw 'expected exactly one registration' }
+        $s = $services[0]
+        $image = (Get-Process -Id $s.ProcessId).MainModule.FileName
+        @($s.Name,$s.StartName,$s.State,$s.PathName,$image) | ConvertTo-Json -Compress
+    """)
+    assert json.loads(result.stdout) == [
+        SERVICE, "LocalSystem", "Running", f'"{service.host}" run --mode service', str(service.host)
+    ], result.stdout
+    assert not (PAYLOAD / "edpp-msi-check.exe").exists()
+    assert not OLD_ROOT.exists(), "a second service image remains"
+    assert (PAYLOAD / "package-managed-service").read_bytes() == b""
+    assert not (MAINTENANCE / "lifecycle.json").exists()
+    assert json.loads((MAINTENANCE / "packaged-runtime.json").read_text()) == "Ready"
+    assert machine_path_has_payload()
 
 
 def settings(service):
@@ -175,6 +209,8 @@ def serving(service, what):
                         lambda body: body["host"]["phase"] == "serving")
     assert status["host"]["mode"] == "service", status
     assert status["default_core_version"] == "2.7.1", status
+    assert_native_service(service)
+    assert status["host"]["build"] == service.call(service.host, "--version").strip().split()[1]
     return status
 
 
@@ -194,10 +230,10 @@ def module_path(raw):
     return Path(path)
 
 
-def probe_loaded_driver_paths(service):
+def probe_loaded_driver_paths(service, msi):
     """A WinDivert driver loaded from a path as long as the protected store's
     is reported completely to a process without SeDebugPrivilege."""
-    root = Path(os.environ["ProgramFiles"]) / "EasytierPP-driver-probe"
+    root = PAYLOAD / "driver-probe"
     # Use the verified upstream fixture beside the test binary. The MSI
     # deliberately leaves the driver out of the installed kernel store.
     source = service.installer.parent / "cores" / "2.7.1"
@@ -208,7 +244,15 @@ def probe_loaded_driver_paths(service):
     name = "etd-driver-probe"
     command("sc.exe", "create", name, "type=", "kernel", "start=", "demand", "binPath=", driver)
     try:
+        # Stopped registration, then a loaded image whose SCM entry has
+        # moved outside the package. Both must block repair before file I/O.
+        assert msiexec("/fa", msi, "registered-driver").returncode == 1603
+        failed_action("registered-driver", "CheckDrivers")
         command("sc.exe", "start", name)
+        command("sc.exe", "config", name, "binPath=", source / driver.name)
+        assert msiexec("/fa", msi, "loaded-driver").returncode == 1603
+        failed_action("loaded-driver", "CheckDrivers")
+        assert service.host.is_file() and service_registered()
         result = command(sys.executable, "-B", "-I", Path(__file__).with_name("driver_probe.py"))
         report = json.loads(result.stdout)
         found = [raw for raw in report["modules"]
@@ -233,9 +277,8 @@ def probe_loaded_driver_paths(service):
 
 
 def failed_first_install(service, msi):
-    """A refused first install: etd-host install fails, Windows Installer
-    rolls back, a foreign directory stays as it was."""
-    foreign = service.host.parent
+    """An unverified legacy directory must never be adopted or removed."""
+    foreign = OLD_ROOT
     assert not foreign.exists() and not products()
     foreign.mkdir()
     marker = foreign / "foreign.txt"
@@ -256,31 +299,85 @@ def failed_first_install(service, msi):
           "the foreign directory untouched", flush=True)
 
 
-def refused_over_cli_install(service, msi):
-    """A service installed with the CLI: the MSI's launch condition refuses
-    before any change, so its rollback cannot remove that service."""
-    host = service.installer
-    command(host, "install", timeout=300)
+def refuse_redirected_state(msi):
+    """A reparse point under ProgramData must fail before opening its children."""
+    link = MAINTENANCE.with_name("EasyTierDesk.maintenance")
+    assert not os.path.lexists(link)
+    link.symlink_to(LOGS, target_is_directory=True)
     try:
-        serving(service, "CLI-installed service")
-        before = journal()
-        assert "owner" not in before, before
-        key = digest(service.state / "repair-index.json")
-        kept = settings(service)
-        result = msiexec("/i", msi, "install-over-cli")
-        assert result.returncode == 1603, f"msiexec exited {result.returncode}"
-        assert not products(), products()
-        assert not PAYLOAD.exists(), f"a refused install left {PAYLOAD}"
-        assert not MENU.exists() and app_path() is None and not machine_path_has_payload()
-        serving(service, "CLI-installed service after the refused MSI")
-        assert journal() == before, "the refused MSI changed the installation"
-        assert digest(service.state / "repair-index.json") == key
-        assert settings(service) == kept
+        assert msiexec("/i", msi, "redirected-state").returncode == 1603
+        failed_action("redirected-state", "CheckRoots")
+        assert not products() and not service_registered()
     finally:
-        command(host, "uninstall", timeout=300)
-    assert not service_registered(), "the CLI uninstall left the service"
-    print("MSI over a CLI-installed service: refused (1603) before any change; the service "
-          "kept serving with its install id, key and settings", flush=True)
+        link.unlink()
+
+
+def service_process():
+    pid = psutil.win_service_get(SERVICE).pid()
+    assert pid
+    return pid, psutil.Process(pid).create_time()
+
+
+def refuse_restarted_service(msi):
+    with tempfile.TemporaryDirectory() as temp:
+        transform = Path(temp) / "restart.mst"
+        command(POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", Path(__file__).with_name("msi_transform.ps1"),
+                "-Msi", msi, "-Restart", "-Out", transform)
+        original = service_process()
+        assert msiexec("/i", msi, "restart-after-check", f"TRANSFORMS={transform}").returncode == 1603
+    failed_action("restart-after-check", "PrepareService", "Service changed after version verification")
+    assert service_process() != original and not products()
+
+
+def replace_previous(service, older, current, beta):
+    """An older MSI cannot stop a newer CLI service. Same-version replacement
+    and a real beta.2 upgrade both start with fresh credentials and grants."""
+    rc = Path(os.environ["ETD_MSI_RC"])
+    for kind in ("cli", "beta2"):
+        if kind == "cli":
+            command(service.installer, "install", "--allow-user", ALLOWED, timeout=300)
+        else:
+            assert msiexec("/i", beta, "install-beta2", f"ETD_ALLOW_USER={ALLOWED}").returncode == 0
+        previous = Service()
+        if kind == "beta2":
+            previous.client = PAYLOAD / "edpp-ctl.exe"
+        status = eventually("previous service", lambda previous=previous: previous.ctl("status"),
+                            lambda body: body["host"]["phase"] == "serving")
+        assert status["host"]["build"] == ("0.2.0" if kind == "cli" else "0.2.0-beta.2")
+        index = service.state / "repair-index.json"
+        before = digest(index)
+        assert ALLOWED.encode() in settings(service)
+        if kind == "cli":
+            assert msiexec("/i", older, "refuse-cli-downgrade").returncode == 1603
+            failed_action("refuse-cli-downgrade", "CheckVersions")
+            assert not products() and digest(index) == before
+            assert previous.ctl("status")["host"]["phase"] == "serving"
+            previous.stop()
+            assert msiexec("/i", older, "refuse-offline-downgrade").returncode == 1603
+            failed_action("refuse-offline-downgrade", "PrepareService", "Unknown or newer service version")
+            assert digest(index) == before
+            previous.start()
+            eventually("CLI service restarted", lambda previous=previous: previous.ctl("status"),
+                       lambda body: body["host"]["phase"] == "serving")
+            refuse_restarted_service(current)
+            assert digest(index) == before
+            eventually("replacement refused after restart", lambda previous=previous: previous.ctl("status"),
+                       lambda body: body["host"]["phase"] == "serving")
+        target = current if kind == "cli" else rc
+        assert msiexec("/i", target, f"replace-{kind}").returncode == 0
+        status = serving(service, f"replaced {kind}")
+        assert not status["instances"]
+        assert digest(index) != before and ALLOWED.encode() not in settings(service)
+        if kind == "beta2":
+            # All three releases have the same first three MSI fields.
+            assert msiexec("/i", current, "rc-to-stable").returncode == 0
+            assert msiexec("/i", rc, "refuse-stable-to-rc").returncode == 1603
+            serving(service, "stable after refused RC downgrade")
+            assert digest(service.host) == digest(payload_image(current))
+        [(code, _)] = products()
+        assert msiexec("/x", code, f"remove-after-{kind}").returncode == 0
+        nothing_left(service, kind)
 
 
 def delete_service(hold=False):
@@ -313,128 +410,84 @@ def delete_service(hold=False):
 def nothing_left(service, what):
     assert not products(), f"{what}: {products()}"
     assert not service_registered(), f"{what}: the service is registered"
-    for path in (PAYLOAD, MENU, service.host.parent, service.state, MAINTENANCE / "lifecycle.json"):
+    for path in (PAYLOAD, MENU, OLD_ROOT, service.state, MAINTENANCE / "lifecycle.json",
+                 MAINTENANCE / "packaged-runtime.json"):
         assert not path.exists(), f"{what}: {path} left"
 
 
+def retry_cleanup(service, msi):
+    """Failed reclamation must leave both service registration and repair tools."""
+    assert msiexec("/i", msi, "retry-install").returncode == 0
+    serving(service, "before cleanup fault")
+    [(code, _)] = products()
+    original = service_process()
+    assert msiexec("/x", code, "rollback-disabled", "DISABLEROLLBACK=1").returncode == 1603
+    assert service_process() == original and products()
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{SERVICE}") as key:
+        assert winreg.QueryValueEx(key, "Start")[0] == 2
+    serving(service, "rollback disabled removal refused")
+    service.stop()
+    index = service.state / "repair-index.json"
+    backup = index.with_suffix(".saved")
+    index.rename(backup)
+    try:
+        assert msiexec("/x", code, "cleanup-blocked").returncode == 1603
+        failed_action("cleanup-blocked", "CleanupRuntime")
+        assert service_registered() and service.host.is_file() and products()
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{SERVICE}") as key:
+            assert winreg.QueryValueEx(key, "Start")[0] == 2, "rollback left the service disabled"
+        assert (service.state / "ledger.sqlite3").exists()
+    finally:
+        backup.rename(index)
+    assert msiexec("/x", code, "retry-cleanup").returncode == 0
+    nothing_left(service, "cleanup retry")
+
+
 def serviceless_product(service, a, b):
-    """7. The product installed, its service gone (topic#131)."""
-    result = msiexec("/i", a, "serviceless-install")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    assert msiexec("/i", a, "serviceless-install").returncode == 0
     serving(service, "service before deleting it")
-    install_id = journal()["install_id"]
     kept = settings(service)
-    delete_service()
-    result = msiexec("/i", b, "upgrade-over-deleted-service")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    [(code_b, version)] = products()
-    assert version == "0.1.1", products()
-    serving(service, "service repaired by the upgrade")
-    assert digest(service.host) == digest(PAYLOAD / "edpp-host.exe")
-    record = journal()
-    assert record["install_id"] == install_id and "upgrade" not in record, record
-    assert settings(service) == kept, "the repair changed the ledger settings"
-    print("B over A with A's service deleted: msiexec 0, the service registered again and "
-          "serving B, install id and settings kept", flush=True)
-
-    delete_service()
-    result = msiexec("/x", code_b, "uninstall-deleted-service")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    nothing_left(service, "uninstall with the service deleted")
-    print("uninstall with the service deleted: msiexec 0, nothing left", flush=True)
-
-    result = msiexec("/i", b, "marked-install")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    serving(service, "service before marking it for deletion")
-    [(code_b, _)] = products()
     release = delete_service(hold=True)
     try:
-        result = msiexec("/x", code_b, "uninstall-marked-service")
-        assert result.returncode == 0, f"msiexec exited {result.returncode}"
+        started = time.monotonic()
+        assert msiexec("/i", b, "deletion-pending").returncode == 1603
+        assert 60 <= time.monotonic() - started < 180
     finally:
         release()
-    eventually("marked service removed", service_registered, lambda present: not present,
-               timeout=30)
-    nothing_left(service, "uninstall with the service marked for deletion")
-    print("uninstall with the service marked for deletion: msiexec 0; once the handle closed "
-          "nothing was left", flush=True)
-
-
-def ran(name, needle):
-    """Whether the custom-action command recorded in msiexec's log `name`
-    contains `needle`."""
-    raw = (LOGS / f"{name}.log").read_bytes()
-    text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
-    return any("Adding UninstallHostService property" in line and needle in line
-               for line in text.splitlines())
-
-
-# An existing file a forged search property could name.
-NOTEPAD = str(Path(os.environ["SystemRoot"]) / "notepad.exe")
-
-
-def forced_removal(service, b):
-    """8. What a third-party uninstall tool leaves (topic#131)."""
-    protected = service.host.parent
-    result = msiexec("/i", b, "forced-payload-install")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    serving(service, "service before deleting the payload")
-    [(code, _)] = products()
-    shutil.rmtree(PAYLOAD)
-    result = msiexec("/x", code, "uninstall-without-payload")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    assert ran("uninstall-without-payload", f'"{protected / "edpp-host.exe"}" uninstall'), \
-        "the uninstall did not run the service's own image"
-    # The service's image hands its own removal to a helper.
-    eventually("uninstall journal closed", lambda: (MAINTENANCE / "lifecycle.json").exists(),
-               lambda present: not present, timeout=60)
-    nothing_left(service, "uninstall without the payload")
-    print("uninstall with the payload deleted: the service's own image uninstalled; "
-          "nothing left", flush=True)
-
-    result = msiexec("/i", b, "forced-thorough-install")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    serving(service, "service before the thorough removal")
+    eventually("pending deletion completed", service_registered, lambda present: not present)
+    assert msiexec("/i", b, "upgrade-over-deleted-service").returncode == 0
+    serving(service, "service repaired by the upgrade")
+    assert settings(service) == kept
     [(code, _)] = products()
     delete_service()
-    command("takeown.exe", "/f", protected, "/r", "/d", "y")
-    command("icacls.exe", protected, "/grant", "*S-1-5-32-544:F", "/t")
-    shutil.rmtree(protected)
-    shutil.rmtree(PAYLOAD)
-    # The image searches are set on the command line: the uninstall still
-    # runs no etd-host, whose images are gone.
-    result = msiexec("/x", code, "uninstall-thorough", "ETD_PROTECTED_HOST=" + NOTEPAD)
-    assert result.returncode in (0, 1603), f"msiexec exited {result.returncode}"
-    assert not ran("uninstall-thorough", "notepad"), "a command-line value reached the command"
-    if result.returncode == 1603:
-        # The forged search made the fixed fallback path run, which is gone.
-        assert ran("uninstall-thorough", f'"{protected / "edpp-host.exe"}" uninstall')
-        result = msiexec("/x", code, "uninstall-thorough-again")
-        assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    assert not products() and not service_registered()
-    assert service.state.exists() and (MAINTENANCE / "lifecycle.json").exists(), \
-        "the thorough case should leave state and journal for the next install"
-    result = msiexec("/i", b, "install-over-leftovers")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    serving(service, "service installed over the leftovers")
+    assert msiexec("/x", code, "uninstall-deleted-service").returncode == 0
+    nothing_left(service, "uninstall with the service deleted")
+
+
+def preserve_disabled(service, a, b):
+    assert msiexec("/i", a, "policy-install").returncode == 0
+    serving(service, "before disabling the service")
+    service.stop()
+    command("sc.exe", "config", SERVICE, "start=", "disabled")
+    for action, package in (("/fa", a), ("/i", b)):
+        assert msiexec(action, package, f"policy-{action[1:]}").returncode == 0
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{SERVICE}") as key:
+            assert winreg.QueryValueEx(key, "Start")[0] == 4
+        assert "STOPPED" in command("sc.exe", "query", SERVICE).stdout
     [(code, _)] = products()
-    result = msiexec("/x", code, "uninstall-forged-payload", "ETD_PAYLOAD_HOST=" + NOTEPAD)
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    assert ran("uninstall-forged-payload", f'"{PAYLOAD / "edpp-host.exe"}" uninstall'), \
-        "a forged search property changed the uninstall command"
-    nothing_left(service, "uninstall after the thorough removal")
-    print("thorough removal: the uninstall ran no edpp-host; installing again reclaimed the "
-          "leftovers and served; a forged search property did not change the command", flush=True)
+    assert msiexec("/x", code, "policy-uninstall").returncode == 0
+    nothing_left(service, "disabled service uninstall")
 
 
 def msi_lifecycle():
-    service = Service()
+    service = package_service()
     a, a2, b, c = (Path(os.environ[name])
                    for name in ("ETD_MSI_A", "ETD_MSI_A2", "ETD_MSI_B", "ETD_MSI_C"))
     images = {msi: digest(payload_image(msi)) for msi in (a, a2, b, c)}
     assert len(set(images.values())) == 4, "the packages must carry distinct images"
     failed_first_install(service, a)
-    refused_over_cli_install(service, a)
+    refuse_redirected_state(a)
+    replace_previous(service, a, Path(os.environ["ETD_MSI_D"]), Path(os.environ["ETD_MSI_BETA2"]))
 
     def install():
         result = msiexec("/i", a, "install", f"ETD_ALLOW_USER={ALLOWED}")
@@ -478,13 +531,14 @@ def msi_lifecycle():
         print(f"product icon: {icon}", flush=True)
         assert digest(service.host) == images[a], "the service image is not the payload's"
         assert ALLOWED.encode() in settings(service), "ETD_ALLOW_USER did not reach the allow list"
-        record = journal()
-        assert record.get("owner") == code_a, record
-        install_id = record["install_id"]
-        key = digest(service.state / "repair-index.json")
+        assert_native_service(service)
+        assert (PAYLOAD / "allow-user").read_text() == ALLOWED
         kept = settings(service)
-        print(f"installed 0.1.0 ({code_a}): service serving from the payload image, "
-              f"owned by its ProductCode, {ALLOWED} enrolled", flush=True)
+        key = digest(service.state / "repair-index.json")
+        service.client.unlink()
+        assert msiexec("/fa", a, "repair").returncode == 0
+        serving(service, "repair restored the CLI")
+        assert digest(service.state / "repair-index.json") == key and settings(service) == kept
 
         # 2b. A rebuild of the same version upgrades in place.
         result = msiexec("/i", a2, "same-version")
@@ -493,13 +547,9 @@ def msi_lifecycle():
         assert version == "0.1.0" and code_a2 != code_a, products()
         serving(service, "service after the same-version rebuild")
         assert digest(service.host) == digest(PAYLOAD / "edpp-host.exe") == images[a2]
-        record = journal()
-        assert record["install_id"] == install_id and "upgrade" not in record, record
-        assert digest(service.state / "repair-index.json") == key, "the install key changed"
-        assert settings(service) == kept, "the ledger settings (allow list) changed"
+        assert digest(service.state / "repair-index.json") == key
+        assert settings(service) == kept
         no_backups(service)
-        print(f"same-version rebuild 0.1.0 ({code_a2}) replaced {code_a}: one product; install "
-              f"id, install key and settings kept; the service runs the rebuild", flush=True)
 
         # 3. Major upgrade.
         result = msiexec("/i", b, "upgrade")
@@ -508,35 +558,17 @@ def msi_lifecycle():
         assert version == "0.1.1" and code_b != code_a, products()
         serving(service, "upgraded service self-check")
         assert digest(service.host) == digest(PAYLOAD / "edpp-host.exe") == images[b]
-        record = journal()
-        assert record["install_id"] == install_id and "upgrade" not in record, record
-        assert digest(service.state / "repair-index.json") == key, "the install key changed"
-        assert settings(service) == kept, "the ledger settings (allow list) changed"
-        no_backups(service)
-        print(f"upgraded to 0.1.1 ({code_b}): the service runs its image; install id, install key "
-              f"and settings kept", flush=True)
-
-        # 4. An upgrade whose new host never serves.
-        fault = MAINTENANCE / "ci-upgrade-fault"
-        fault.write_text("new-host-unready", encoding="utf-8")
-        try:
-            result = msiexec("/i", c, "upgrade-refused")
-        finally:
-            fault.unlink()
-        assert result.returncode == 1603, f"msiexec exited {result.returncode}"
-        assert products() == [(code_b, "0.1.1")], products()
-        serving(service, "previous service after the failed upgrade")
-        assert digest(PAYLOAD / "edpp-host.exe") == images[b], "the payload was not rolled back"
-        assert digest(service.host) == images[b], "the service image was not restored"
-        record = journal()
-        assert record["install_id"] == install_id and "upgrade" not in record, record
+        assert digest(service.state / "repair-index.json") == key
         assert settings(service) == kept
         no_backups(service)
-        print("failed upgrade to 0.1.2: msiexec 1603; edpp-host restored and restarted 0.1.1, "
-              "Windows Installer restored its payload", flush=True)
+
+        assert msiexec("/i", a, "downgrade").returncode == 1603
+        assert products() == [(code_b, "0.1.1")]
+        serving(service, "downgrade left B serving")
+        assert digest(service.host) == images[b] and settings(service) == kept
 
         # 5. Loaded-driver paths without SeDebugPrivilege.
-        probe_loaded_driver_paths(service)
+        probe_loaded_driver_paths(service, b)
 
     # 6. Full uninstall (Service.installed compared the machine).
     assert removed == ["0.1.1"], f"uninstalled {removed}"
@@ -551,7 +583,8 @@ def msi_lifecycle():
           flush=True)
 
     serviceless_product(service, a, b)
-    forced_removal(service, b)
+    retry_cleanup(service, c)
+    preserve_disabled(service, a, b)
 
 
 if __name__ == "__main__":

@@ -58,6 +58,21 @@ fn msi_version(version: &str) -> Result<String> {
     })
 }
 
+/// A non-numeric prefix forces an MSI string comparison. Fixed-width
+/// fields put stable after rc and beta even for same-version upgrades.
+fn service_rank(version: &str) -> Result<String> {
+    let super::Version {
+        release: [major, minor, patch],
+        pre,
+    } = super::check_version(version)?;
+    let rank = match pre {
+        None => 200,
+        Some((super::PreRelease::Beta, n)) => n,
+        Some((super::PreRelease::Rc, n)) => 100 + n,
+    };
+    Ok(format!("v{major:03}{minor:03}{patch:05}{rank:03}"))
+}
+
 /// The architecture part of the package file name and `wix build -arch`.
 fn arch(triple: &str) -> Result<(&'static str, &'static str)> {
     Ok(match triple.split('-').next() {
@@ -122,6 +137,8 @@ fn render(
     }
     let values = [
         ("@VERSION@", escape(&msi_version(&payload.version)?)),
+        ("@RANK@", service_rank(&payload.version)?),
+        ("@SEMVER@", payload.version.clone()),
         ("@PAYLOAD@", escape(payload_dir)),
         ("@CORE_VERSION@", escape(&payload.core_version)),
         ("@CORE_COMPONENTS@", components.trim_end().to_owned()),
@@ -146,16 +163,52 @@ fn render(
 /// The PE optional header's Subsystem field: 2 is the Windows GUI, 3 the
 /// console.
 fn pe_subsystem(image: &[u8]) -> Result<u16> {
+    let offset = subsystem_offset(image)?;
+    Ok(u16::from_le_bytes(image[offset..offset + 2].try_into()?))
+}
+
+fn subsystem_offset(image: &[u8]) -> Result<usize> {
     let field = |at: usize, len: usize| image.get(at..at + len).context("truncated PE image");
     ensure!(field(0, 2)? == b"MZ", "not a PE image");
     let pe = u32::from_le_bytes(field(0x3c, 4)?.try_into()?) as usize;
     ensure!(field(pe, 4)? == b"PE\0\0", "not a PE image");
     // Signature (4) + file header (20); Subsystem is at 68 in the optional
     // header for both PE32 and PE32+.
-    Ok(u16::from_le_bytes(field(pe + 24 + 68, 2)?.try_into()?))
+    field(pe + 24 + 68, 2)?;
+    Ok(pe + 24 + 68)
 }
 
 const GUI_SUBSYSTEM: u16 = 2;
+
+const PREFLIGHT: &str = "edpp-msi-check.exe";
+
+/// MSI runs a Binary-table executable directly without CREATE_NO_WINDOW.
+/// Keep the CLI entry point but make its installer-only copy a GUI image
+/// before signing. The console CLI itself is never modified.
+pub(super) fn stage_preflight(dir: &Path) -> Result<()> {
+    let mut image = fs::read(dir.join("edpp-ctl.exe"))?;
+    make_windowless(&mut image)?;
+    fs::write(dir.join(PREFLIGHT), image)?;
+    Ok(())
+}
+
+fn make_windowless(image: &mut [u8]) -> Result<()> {
+    let offset = subsystem_offset(image)?;
+    let optional = offset - 68;
+    // PE32+ only (x64 and arm64). Do not invalidate an existing signature.
+    ensure!(
+        image[optional..optional + 2] == [0x0b, 0x02],
+        "expected PE32+"
+    );
+    let certificates = optional + 112 + 4 * 8;
+    ensure!(
+        image.get(certificates..certificates + 8) == Some(&[0; 8]),
+        "stage an unsigned edpp-ctl before signing the MSI"
+    );
+    image[offset - 4..offset].fill(0); // CheckSum, recalculated by signtool
+    image[offset..offset + 2].copy_from_slice(&GUI_SUBSYSTEM.to_le_bytes());
+    Ok(())
+}
 
 fn wix(args: &[&str]) -> Command {
     let mut command = Command::new("wix");
@@ -207,6 +260,9 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
     }
     let skills = skills.to_str().context("skills path is not UTF-8")?;
     let template = fs::read_to_string(root.join(TEMPLATE)).context(TEMPLATE)?;
+    // It is carried only in the MSI Binary table, never installed.
+    fs::rename(payload.dir.join(PREFLIGHT), payload.out.join(PREFLIGHT))?;
+    fs::write(payload.dir.join("package-managed-service"), [])?;
     let source = payload.out.join("Product.wxs");
     fs::write(&source, render(&template, payload, dir, icon, skills)?)?;
     println!("rendered {}", source.display());
@@ -218,6 +274,15 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
         "building an MSI needs Windows and wix {WIX_VERSION}; use --dry-run elsewhere"
     );
     check_wix()?;
+    let mut build_actions = powershell_script(root, "packaging/windows/build-actions.ps1")?;
+    let status = build_actions
+        .arg("-Version")
+        .arg(&payload.version)
+        .arg("-OutputFile")
+        .arg(payload.out.join("ServiceActions.wxi"))
+        .status()
+        .context("cannot embed service actions")?;
+    ensure!(status.success(), "embedding MSI service actions failed");
     let msi = payload
         .out
         .join(format!("easytierpp-{}-{file_arch}.msi", payload.version));
@@ -278,9 +343,8 @@ fn windows_powershell(system_root: &Path) -> PathBuf {
     system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }
 
-/// Runs `EMBED_SCRIPT` with Windows PowerShell, which every Windows has.
-fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> Result<()> {
-    let script = std::path::absolute(root.join(EMBED_SCRIPT))?;
+fn powershell_script(root: &Path, name: &str) -> Result<Command> {
+    let script = std::path::absolute(root.join(name))?;
     let system_root = std::env::var_os("SystemRoot").context("SystemRoot is not set")?;
     let powershell = windows_powershell(Path::new(&system_root));
     let mut command = Command::new(&powershell);
@@ -292,7 +356,16 @@ fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> R
             "Bypass",
             "-File",
         ])
-        .arg(&script)
+        .arg(script);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    Ok(command)
+}
+
+/// Runs `EMBED_SCRIPT` with Windows PowerShell, which every Windows has.
+fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> Result<()> {
+    let mut command = powershell_script(root, EMBED_SCRIPT)?;
+    command
         .arg("-Base")
         .arg(msi)
         .arg("-Localized")
@@ -301,11 +374,9 @@ fn embed_language(root: &Path, msi: &Path, localized: &Path, language: u16) -> R
         .arg(language.to_string())
         .arg("-Out")
         .arg(msi);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     let status = command
         .status()
-        .with_context(|| format!("cannot run {}", powershell.display()))?;
+        .context("cannot run language embedding script")?;
     ensure!(
         status.success(),
         "{EMBED_SCRIPT} failed for language {language} ({status})"
@@ -398,55 +469,87 @@ mod tests {
     }
 
     #[test]
-    fn the_custom_actions_follow_doc16() {
+    fn msi_does_not_create_the_hosts_private_boot_marker_parent() {
+        let actions = include_str!("../../../packaging/windows/service.ps1");
+        for source in [template().as_str(), actions] {
+            let source = source.to_ascii_lowercase();
+            assert!(!source.contains(r"software\easytierpp\"));
+            assert!(source.contains(r"software\easytierpp.package"));
+        }
+    }
+
+    #[test]
+    fn native_service_control_brackets_runtime_cleanup() {
         let text = template();
-        // Uninstall only on a full removal, never while an upgrade removes
-        // the old product: that would purge the ledger and allow list.
-        assert!(text.contains(
-            r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (ETD_PAYLOAD_HOST OR ETD_PROTECTED_HOST)""#
-        ));
-        // Without the payload's image the service's own uninstalls, from a
-        // fixed path: the search properties are conditions only, never
-        // secure, never part of a command line.
-        assert!(text.contains(
-            r#"Value="&quot;[ProgramFiles64Folder]EasytierPP\edpp-host.exe&quot; uninstall""#
-        ));
-        assert!(!text.contains("[ETD_PAYLOAD_HOST]") && !text.contains("[ETD_PROTECTED_HOST]"));
-        assert!(!text.contains("SecureCustomProperties"));
-        assert!(text.contains(r#"<Custom Action="UpgradeHostService" Before="InstallFinalize""#));
-        assert!(text.contains(r#"<Custom Action="InstallHostService" Before="InstallFinalize""#));
-        // A failed install's rollback removes only what this product made,
-        // and a first install over an existing service is refused up front.
-        assert!(text.contains("uninstall --only-owner [ProductCode]"));
-        assert!(text.contains("install --owner [ProductCode]"));
-        // Administrators use the service through their group; the package
-        // enrolls no installing account.
-        assert!(!text.contains("--enroll-installer") && !text.contains("[UserSID]"));
-        assert!(text.contains(
-            r#"Condition="Installed OR WIX_UPGRADE_DETECTED OR (NOT ETD_SERVICE_PRESENT AND NOT ETD_LEGACY_SERVICE_PRESENT)""#
-        ));
-        assert!(text.contains("--replace-legacy"));
-        assert_eq!(
-            text.matches(
-                r#"NOT Installed AND NOT ETD_SERVICE_PRESENT AND NOT (REMOVE~=&quot;ALL&quot;)"#
-            )
-            .count(),
-            2
-        );
-        assert!(text.contains("WIX_UPGRADE_DETECTED AND ETD_SERVICE_PRESENT AND"));
-        assert!(text.contains(r#"AllowSameVersionUpgrades="yes""#));
-        // The Upgrade rows carry no language, so the zh-CN transform cannot
-        // hide an English-installed product from the upgrade (msg#5469).
-        assert!(text.contains(r#"IgnoreLanguage="yes""#));
-        assert!(
-            !text.contains("Secure="),
-            "ETD_ALLOW_USER is for administrators only"
-        );
-        assert!(text.contains(r#"Execute="rollback" Impersonate="no""#));
-        // Every action runs without a console window, as LocalSystem.
-        assert_eq!(text.matches(r#"DllEntry="WixQuietExec""#).count(), 4);
-        assert_eq!(text.matches(r#"Impersonate="no""#).count(), 4);
-        assert!(text.contains(r#"Scope="perMachine""#));
+        for required in [
+            r#"<ServiceInstall Id="HostRegistration" Name="edpp-host""#,
+            r#"Arguments="run --mode service" Vital="yes""#,
+            r#"Name="edpp-host" Stop="both""#,
+            r#"Name="edpp-host" Start="install""#,
+            r#"Action="VerifyServing" After="StartServices""#,
+            r#"Action="RestoreStart" Before="StartServices""#,
+            r#"Remove="uninstall" Wait="yes""#,
+            r#"Condition="NOT RollbackDisabled AND NOT DISABLEROLLBACK""#,
+            r#"Id="RequireRollback" Execute="immediate" Error="25171""#,
+            r#"<Error Id="25171" Message="!(loc.RollbackRequired)""#,
+            r#"Action="RequireRollback" Before="CheckRoots""#,
+            r#"Action="CheckRoots" Before="ClearEvidence""#,
+            r#"Action="ClearEvidence" Before="WaitForDeletion""#,
+            r#"Action="CheckVersions" Before="RollbackAuto""#,
+            r#"Action="RollbackManual" Before="PrepareService""#,
+            r#"Action="PrepareService" Before="StopPackage""#,
+            r#"Action="CheckDrivers" Before="CleanupRuntime""#,
+            r#"Action="StopPackage" Before="StopServices""#,
+            r#"Action="CleanupRuntime" Before="DeleteServices""#,
+            r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE""#,
+            r#"Action="ProtectPayload" Before="InstallServices""#,
+            r#"AllowSameVersionUpgrades="yes""#,
+            r#"IgnoreLanguage="yes""#,
+            r#"Scope="perMachine""#,
+            "package-managed-service",
+        ] {
+            assert!(text.contains(required), "{required}");
+        }
+        for retired in [
+            "ETD_SERVICE_PRESENT",
+            "install --owner",
+            "--only-owner",
+            "--replace-legacy",
+            "UpgradeHostService",
+        ] {
+            assert!(!text.contains(retired), "{retired}");
+        }
+        for action in text.split("<CustomAction ").skip(1) {
+            let definition = action.split_once("/>").unwrap().0;
+            if definition.contains("Execute=\"immediate\"") {
+                continue;
+            }
+            assert!(definition.contains(r#"Impersonate="no" Return="check""#));
+            assert!(
+                definition.contains(r#"DllEntry="WixQuietExec""#)
+                    || definition.contains(r#"BinaryRef="MsiPreflight" ExeCommand="--msi-check "#)
+            );
+        }
+        assert_eq!(text.matches("[ETD_ALLOW_USER]").count(), 1);
+        assert!(text.contains(r#"Name="InitialUser" Type="string" Value="[ETD_ALLOW_USER]""#));
+    }
+
+    #[test]
+    fn service_versions_order_prereleases_and_stable() {
+        let versions = [
+            "0.1.21",
+            "0.2.0-beta.2",
+            "0.2.0-beta.10",
+            "0.2.0-rc.1",
+            "0.2.0-rc.99",
+            "0.2.0",
+            "0.2.1-beta.1",
+            "0.10.0",
+        ];
+        for [older, newer] in versions.array_windows() {
+            assert!(service_rank(older).unwrap() < service_rank(newer).unwrap());
+        }
+        assert!(service_rank("0.2.0-preview.1").is_err());
     }
 
     /// The wizard has no folder page and no way to move the install folder,
@@ -511,11 +614,10 @@ mod tests {
             .split("!(loc.")
             .skip(1)
             .map(|rest| rest.split_once(')').unwrap().0)
-            // The WiX UI extension references this string in its failure dialog.
-            .chain(["FatalErrorDescription1"])
+            // The UI extension owns the welcome and failure dialogs.
+            .chain(["WelcomeDlgDescription", "FatalErrorDescription1"])
             .collect();
-        // "background service", never the internal names; the one command
-        // an administrator types is quoted literally.
+        // "background service", never the internal names.
         let forbidden = [
             (
                 "en-US",
@@ -534,7 +636,7 @@ mod tests {
             assert_eq!(lang.1, language.to_string());
             let terms = forbidden.iter().find(|(c, _)| *c == culture).unwrap().1;
             for (id, value) in &strings {
-                let visible = value.replace("edpp-host uninstall", "").to_lowercase();
+                let visible = value.to_lowercase();
                 let words = format!(
                     " {} ",
                     visible
@@ -590,6 +692,25 @@ mod tests {
         assert_eq!(pe_subsystem(&image).unwrap(), 3);
         assert!(pe_subsystem(&image[..0x90]).is_err());
         assert!(pe_subsystem(b"not a program").is_err());
+    }
+
+    #[test]
+    fn preflight_keeps_the_entry_point_and_refuses_signed_input() {
+        let mut image = vec![0u8; 512];
+        image[..2].copy_from_slice(b"MZ");
+        image[60..64].copy_from_slice(&128u32.to_le_bytes());
+        image[128..132].copy_from_slice(b"PE\0\0");
+        let header = 128 + 24;
+        image[header..header + 2].copy_from_slice(&[11, 2]);
+        image[header + 16] = 99;
+        image[header + 64..header + 68].fill(42);
+        image[header + 68] = 3;
+        make_windowless(&mut image).unwrap();
+        assert_eq!(image[header + 16], 99);
+        assert_eq!(image[header + 64..header + 68], [0; 4]);
+        assert_eq!(pe_subsystem(&image).unwrap(), GUI_SUBSYSTEM);
+        image[header + 144] = 1;
+        assert!(make_windowless(&mut image).is_err());
     }
 
     #[test]
