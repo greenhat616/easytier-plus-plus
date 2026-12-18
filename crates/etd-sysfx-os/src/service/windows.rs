@@ -645,6 +645,76 @@ fn path_exists_no_follow(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Check every ancestor before the installer reads either layout. The
+/// directory probes use no-follow handles, including relocated system roots.
+pub fn validate_msi_paths() -> io::Result<()> {
+    let files = program_files()?;
+    let data = program_data()?;
+    validate_packaged_parents(&files.join("Easytier++"))?;
+    validate_data_ancestors(&data.join("EasytierPP"))?;
+    for name in ["EasyTierDesk", "EasytierPP"] {
+        for suffix in ["", ".maintenance", ".session", ".results"] {
+            let path = data.join(format!("{name}{suffix}"));
+            if path_exists_no_follow(&path)? {
+                path_acl::validate_directory(&path)?;
+                validate_acl(&path, false, true)?;
+            }
+        }
+        let path = files.join(name);
+        if path_exists_no_follow(&path)? {
+            path_acl::validate_directory(&path)?;
+            validate_acl(&path, true, true)?;
+            verify_tree(&path, true)?;
+        }
+    }
+    let package = files.join("Easytier++");
+    if path_exists_no_follow(&package)? {
+        path_acl::validate_directory(&package)?;
+    }
+    Ok(())
+}
+
+/// Return the fixed image directories and SCM PIDs requiring an authenticated
+/// handshake before replacement. Only an explicitly stopped service may use
+/// offline version evidence. A transitional service must settle first.
+pub fn msi_online_services() -> io::Result<Vec<(PathBuf, u32)>> {
+    validate_msi_paths()?;
+    let files = program_files()?;
+    let access = ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS;
+    let current = match open_service(access) {
+        Ok(service) => Some(service),
+        Err(error) if error.raw_os_error() == Some(1060) => None,
+        Err(error) => return Err(error),
+    };
+    let mut online = Vec::new();
+    for (service, legacy) in [(open_legacy_service(access)?, true), (current, false)] {
+        let Some(service) = service else { continue };
+        let image = if legacy {
+            files.join(r"EasyTierDesk\etd-host.exe")
+        } else {
+            let package = files.join(r"Easytier++\edpp-host.exe");
+            if verify_service_exe(&service, &package).is_ok() {
+                package
+            } else {
+                files.join(r"EasytierPP\edpp-host.exe")
+            }
+        };
+        verify_service_exe(&service, &image)?;
+        let status = service.query_status().map_err(scm("QueryServiceStatus"))?;
+        match status.current_state {
+            ServiceState::Stopped => continue,
+            ServiceState::Running => {
+                let directory = image.parent().ok_or_else(denied)?;
+                validate_acl(directory, true, true)?;
+                validate_acl(&image, true, false)?;
+                online.push((directory.to_owned(), status.process_id.ok_or_else(denied)?));
+            }
+            _ => return Err(io::Error::other("service state is changing; retry setup")),
+        }
+    }
+    Ok(online)
+}
+
 pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     if !elevated()? {
         return Err(denied());

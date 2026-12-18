@@ -225,6 +225,9 @@ jobs:
           Write-Output "dist refused the ci-test-fixtures etd-host without --allow-test-fixtures"
           foreach ($package in @(@('A', '0.1.0'), @('A2', '0.1.0'), @('B', '0.1.1'), @('C', '0.1.2'), @('D', '0.2.0'), @('RC', '0.2.0-rc.1'))) {
             $name, $version = $package
+            # The running Host must report the version being replaced.
+            $env:ETD_BUILD_VERSION = $version
+            cargo build --locked -p etd-host --features etd-sysfx-os/ci-test-fixtures
             $bin = Join-Path $env:RUNNER_TEMP "msi-bin-$name"
             New-Item -ItemType Directory -Force $bin | Out-Null
             foreach ($exe in 'edpp-ui.exe', 'edpp-host.exe', 'edpp-ctl.exe') { Copy-Item "target/debug/$exe" $bin }

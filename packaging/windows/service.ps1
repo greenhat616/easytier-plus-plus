@@ -3,9 +3,19 @@
 param([string]$Action, [string]$Version)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$programs = [Environment]::GetFolderPath('ProgramFiles')
-$data = [Environment]::GetFolderPath('CommonApplicationData')
 $system = [Environment]::SystemDirectory
+# Resolve the same 64-bit machine locations validated by validate_msi_paths.
+function Get-MachineLocation($Key, $Value) {
+    $entry = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Key)
+    try {
+        $raw = $entry.GetValue($Value, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $path = $raw -replace '%SystemDrive%', ([IO.Path]::GetPathRoot($system).TrimEnd('\'))
+        if ($path -notmatch '^[a-z]:\\' -or $path.Contains('%')) { throw 'Invalid machine location' }
+        return $path.TrimEnd('\')
+    } finally { $entry.Dispose() }
+}
+$programs = Get-MachineLocation 'SOFTWARE\Microsoft\Windows\CurrentVersion' 'ProgramFilesDir'
+$data = Get-MachineLocation 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' 'ProgramData'
 $payload = "$programs\Easytier++"
 $exe = "$payload\edpp-host.exe"
 $maintenance = "$data\EasytierPP.maintenance"
@@ -14,7 +24,7 @@ $admins = 'S-1-5-32-544','S-1-5-18'
 $trusted = $admins + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 $env:PSModulePath = "$system\WindowsPowerShell\v1.0\Modules"
 
-function Assert-SafePath($Path, [switch]$Ancestor, [switch]$Private) {
+function Assert-SafePath($Path, [switch]$Private) {
     $item = Get-Item -Force -LiteralPath $Path
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType -eq 'HardLink') {
         throw "Refusing linked path: $Path"
@@ -30,8 +40,7 @@ function Assert-SafePath($Path, [switch]$Ancestor, [switch]$Private) {
         $sid = $ace.SecurityIdentifier.Value
         if ($trusted -contains $sid) { continue }
         if ($sid -eq 'S-1-3-4' -and $ace.AccessMask -eq 0x20000) { $restricted = $true; continue }
-        # Stock drive roots also grant creation of sibling directories.
-        $mask = if ($Private) { 0 } elseif ($Ancestor) { 0x1200ad } else { 0x1200a9 }
+        $mask = if ($Private) { 0 } else { 0x1200a9 }
         if ($ace.AccessMask -band (-bnot $mask)) { throw "Unsafe permissions: $Path" }
     }
     if ($trusted -notcontains $owner -and ($item.PSIsContainer -or !$restricted)) {
@@ -112,7 +121,7 @@ function Invoke-Tool($File, $Arguments, $Timeout) {
 }
 
 function Get-VersionRank([string]$Text) {
-    if ($Text -cnotmatch '\A([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(beta|rc)\.([1-9][0-9]?))?\z') {
+    if ($Text -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(beta|rc)\.([1-9][0-9]?))?\z') {
         throw 'Unrecognized service version'
     }
     $rank = 200
@@ -129,6 +138,14 @@ function Wait-PendingDeletion($Name) {
     while ([Microsoft.Win32.Registry]::GetValue($key, 'DeleteFlag', 0)) {
         if ($clock.ElapsedMilliseconds -ge 60000) { throw "Service deletion timed out: $Name" }
         Start-Sleep -Milliseconds 200
+    }
+}
+
+function Assert-PackageRank {
+    $v = Get-VersionRank $Version
+    $expected = 'v{0:000}{1:000}{2:00000}{3:000}' -f $v.Major,$v.Minor,$v.Build,$v.Revision
+    if ([Microsoft.Win32.Registry]::GetValue($packageKey, 'Rank', '') -cne $expected) {
+        throw 'Cannot verify the installed package version'
     }
 }
 
@@ -157,13 +174,23 @@ function Stop-VerifiedService($Service, $File) {
             $process = [Diagnostics.Process]::GetProcessById($Service.ProcessId)
             if ($process.MainModule.FileName -ne $File) { throw 'Unexpected running service image' }
         }
+        $remaining = 60000 - $clock.ElapsedMilliseconds
+        if ($remaining -le 0) { throw "Service stop timed out: $($Service.Name)" }
         if ($Service.State -notin 'Stopped','Stop Pending') {
-            Invoke-Tool "$system\sc.exe" "stop $($Service.Name)" 60000
+            Invoke-Tool "$system\sc.exe" "stop $($Service.Name)" $remaining
         }
-        while ((Get-Registration $Service.Name).State -ne 'Stopped' -or ($process -and !$process.HasExited)) {
-            if ($clock.ElapsedMilliseconds -ge 60000) { throw "Service stop timed out: $($Service.Name)" }
-            Start-Sleep -Milliseconds 200
-        }
+        # Query SCM directly. Do not start a CIM operation with its own
+        # timeout near the end of the common stop and process-exit budget.
+        $controller = [System.ServiceProcess.ServiceController]::new($Service.Name)
+        try {
+            do {
+                $controller.Refresh()
+                $stopped = $controller.Status -eq 'Stopped' -and (!$process -or $process.HasExited)
+                $remaining = 60000 - $clock.ElapsedMilliseconds
+                if ($remaining -le 0) { throw "Service stop timed out: $($Service.Name)" }
+                if (!$stopped) { Start-Sleep -Milliseconds ([Math]::Min(200L, $remaining)) }
+            } until ($stopped)
+        } finally { $controller.Dispose() }
     } finally { if ($process) { $process.Dispose() } }
 }
 
@@ -173,9 +200,7 @@ function Get-PreviousInstall($Name, $Folder, $Binary) {
     $service = Get-Registration $Name
     if ($Name -eq 'edpp-host' -and $service -and $service.PathName -eq """$exe"" run --mode service") {
         Assert-Registration $service $exe
-        if (![Microsoft.Win32.Registry]::GetValue($packageKey, 'Rank', '')) {
-            throw 'Cannot verify the installed package version'
-        }
+        Assert-PackageRank
         return
     }
     if (!$service -and !(Test-Path -LiteralPath $root) -and
@@ -189,10 +214,13 @@ function Get-PreviousInstall($Name, $Folder, $Binary) {
     foreach ($part in '', '.session', '.results') {
         if (Test-Path -LiteralPath "$data\$Folder$part") { Assert-SafePath "$data\$Folder$part" -Private }
     }
-    $reported = Invoke-Tool $file '--version' 10000
-    if (!$reported.StartsWith("$Binary ") -or
-        (Get-VersionRank $reported.Substring($Binary.Length + 1)) -gt (Get-VersionRank $Version)) {
-        throw "Unknown or newer service version: $Name"
+    # CheckVersions has already authenticated each running SCM PID.
+    if (!$service -or $service.State -eq 'Stopped') {
+        $reported = Invoke-Tool $file '--version' 10000
+        if (!$reported.StartsWith("$Binary ") -or
+            (Get-VersionRank $reported.Substring($Binary.Length + 1)) -gt (Get-VersionRank $Version)) {
+            throw "Unknown or newer service version: $Name"
+        }
     }
     return @{ Name=$Name; Folder=$Folder; File=$file; Service=$service }
 }
@@ -227,15 +255,23 @@ function Assert-Quiescent {
             }
         }
     }
-    foreach ($driver in Get-CimInstance Win32_SystemDriver -OperationTimeoutSec 10) {
-        if ($driver.PathName -and $driver.PathName.IndexOf("$payload\", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            throw 'A driver still references the package directory'
-        }
-    }
 }
 
-Assert-SafePath ([IO.Path]::GetPathRoot($programs)) -Ancestor
-Assert-SafePath $programs -Ancestor
+if ($Action -eq 'WaitForDeletion') {
+    Wait-PendingDeletion 'edpp-host'
+    Wait-PendingDeletion 'easytier-desk-host'
+    return
+}
+if ($Action -in 'RollbackAuto','RollbackManual') {
+    $service = Get-Registration 'edpp-host'
+    if ($service -and $service.StartMode -eq 'Disabled') {
+        Assert-Registration $service $exe
+        $mode = if ($Action -eq 'RollbackAuto') { 'auto' } else { 'demand' }
+        Invoke-Tool "$system\sc.exe" "config edpp-host start= $mode" 10000
+    }
+    return
+}
+
 if (Test-Path -LiteralPath $payload) { Assert-SafeTree $payload }
 switch ($Action) {
     'ProtectPayload' { Protect-Payload }
@@ -258,16 +294,27 @@ switch ($Action) {
         } while ($clock.ElapsedMilliseconds -lt 60000)
         throw 'Service did not become ready'
     }
-    'CleanupRuntime' { Invoke-Tool $exe 'cleanup-runtime' 300000 }
-    'StopPackage' {
-        Wait-PendingDeletion 'edpp-host'
+    'CleanupRuntime' {
         $service = Get-Registration 'edpp-host'
-        if ($service) { Stop-VerifiedService $service $exe }
+        if ($service) {
+            Assert-Registration $service $exe
+            if ($service.StartMode -ne 'Disabled') { throw 'Service restart is not inhibited' }
+        }
+        Invoke-Tool $exe 'cleanup-runtime' 300000
+    }
+    'CheckInstalledRank' { Assert-PackageRank }
+    'StopPackage' {
+        $service = Get-Registration 'edpp-host'
+        if ($service) {
+            Assert-Registration $service $exe
+            # Keep SCM unable to restart this service even after cleanup
+            # releases the runtime lock. MSI rollback restores the policy.
+            Invoke-Tool "$system\sc.exe" 'config edpp-host start= disabled' 10000
+            Stop-VerifiedService (Get-Registration 'edpp-host') $exe
+        }
         Assert-Quiescent
     }
     'PrepareService' {
-        Wait-PendingDeletion 'edpp-host'
-        Wait-PendingDeletion 'easytier-desk-host'
         # Verify both candidates before either is stopped.
         $old = Get-PreviousInstall 'easytier-desk-host' 'EasyTierDesk' 'etd-host'
         $current = Get-PreviousInstall 'edpp-host' 'EasytierPP' 'edpp-host'

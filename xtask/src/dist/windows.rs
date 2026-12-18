@@ -138,6 +138,7 @@ fn render(
     let values = [
         ("@VERSION@", escape(&msi_version(&payload.version)?)),
         ("@RANK@", service_rank(&payload.version)?),
+        ("@SEMVER@", payload.version.clone()),
         ("@PAYLOAD@", escape(payload_dir)),
         ("@CORE_VERSION@", escape(&payload.core_version)),
         ("@CORE_COMPONENTS@", components.trim_end().to_owned()),
@@ -162,16 +163,52 @@ fn render(
 /// The PE optional header's Subsystem field: 2 is the Windows GUI, 3 the
 /// console.
 fn pe_subsystem(image: &[u8]) -> Result<u16> {
+    let offset = subsystem_offset(image)?;
+    Ok(u16::from_le_bytes(image[offset..offset + 2].try_into()?))
+}
+
+fn subsystem_offset(image: &[u8]) -> Result<usize> {
     let field = |at: usize, len: usize| image.get(at..at + len).context("truncated PE image");
     ensure!(field(0, 2)? == b"MZ", "not a PE image");
     let pe = u32::from_le_bytes(field(0x3c, 4)?.try_into()?) as usize;
     ensure!(field(pe, 4)? == b"PE\0\0", "not a PE image");
     // Signature (4) + file header (20); Subsystem is at 68 in the optional
     // header for both PE32 and PE32+.
-    Ok(u16::from_le_bytes(field(pe + 24 + 68, 2)?.try_into()?))
+    field(pe + 24 + 68, 2)?;
+    Ok(pe + 24 + 68)
 }
 
 const GUI_SUBSYSTEM: u16 = 2;
+
+const PREFLIGHT: &str = "edpp-msi-check.exe";
+
+/// MSI runs a Binary-table executable directly without CREATE_NO_WINDOW.
+/// Keep the CLI entry point but make its installer-only copy a GUI image
+/// before signing. The console CLI itself is never modified.
+pub(super) fn stage_preflight(dir: &Path) -> Result<()> {
+    let mut image = fs::read(dir.join("edpp-ctl.exe"))?;
+    make_windowless(&mut image)?;
+    fs::write(dir.join(PREFLIGHT), image)?;
+    Ok(())
+}
+
+fn make_windowless(image: &mut [u8]) -> Result<()> {
+    let offset = subsystem_offset(image)?;
+    let optional = offset - 68;
+    // PE32+ only (x64 and arm64). Do not invalidate an existing signature.
+    ensure!(
+        image[optional..optional + 2] == [0x0b, 0x02],
+        "expected PE32+"
+    );
+    let certificates = optional + 112 + 4 * 8;
+    ensure!(
+        image.get(certificates..certificates + 8) == Some(&[0; 8]),
+        "stage an unsigned edpp-ctl before signing the MSI"
+    );
+    image[offset - 4..offset].fill(0); // CheckSum, recalculated by signtool
+    image[offset..offset + 2].copy_from_slice(&GUI_SUBSYSTEM.to_le_bytes());
+    Ok(())
+}
 
 fn wix(args: &[&str]) -> Command {
     let mut command = Command::new("wix");
@@ -223,6 +260,8 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
     }
     let skills = skills.to_str().context("skills path is not UTF-8")?;
     let template = fs::read_to_string(root.join(TEMPLATE)).context(TEMPLATE)?;
+    // It is carried only in the MSI Binary table, never installed.
+    fs::rename(payload.dir.join(PREFLIGHT), payload.out.join(PREFLIGHT))?;
     fs::write(payload.dir.join("package-managed-service"), [])?;
     let source = payload.out.join("Product.wxs");
     fs::write(&source, render(&template, payload, dir, icon, skills)?)?;
@@ -440,7 +479,11 @@ mod tests {
             r#"Action="VerifyServing" After="StartServices""#,
             r#"Action="RestoreStart" Before="StartServices""#,
             r#"Remove="uninstall" Wait="yes""#,
-            r#"Action="PrepareService" Before="StopServices""#,
+            r#"Action="CheckRoots" Before="WaitForDeletion""#,
+            r#"Action="CheckVersions" Before="PrepareService""#,
+            r#"Action="PrepareService" Before="RollbackAuto""#,
+            r#"Action="RollbackManual" Before="StopPackage""#,
+            r#"Action="CheckDrivers" Before="CleanupRuntime""#,
             r#"Action="StopPackage" Before="StopServices""#,
             r#"Action="CleanupRuntime" Before="DeleteServices""#,
             r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE""#,
@@ -461,11 +504,17 @@ mod tests {
         ] {
             assert!(!text.contains(retired), "{retired}");
         }
-        assert_eq!(text.matches(r#"DllEntry="WixQuietExec""#).count(), 6);
-        assert_eq!(
-            text.matches(r#"Impersonate="no" Return="check""#).count(),
-            6
-        );
+        for action in text.split("<CustomAction ").skip(1) {
+            let definition = action.split_once("/>").unwrap().0;
+            if definition.contains("Execute=\"immediate\"") {
+                continue;
+            }
+            assert!(definition.contains(r#"Impersonate="no" Return="check""#));
+            assert!(
+                definition.contains(r#"DllEntry="WixQuietExec""#)
+                    || definition.contains(r#"BinaryRef="MsiPreflight" ExeCommand="--msi-check "#)
+            );
+        }
         assert_eq!(text.matches("[ETD_ALLOW_USER]").count(), 1);
         assert!(text.contains(r#"Name="InitialUser" Type="string" Value="[ETD_ALLOW_USER]""#));
     }
@@ -628,6 +677,25 @@ mod tests {
         assert_eq!(pe_subsystem(&image).unwrap(), 3);
         assert!(pe_subsystem(&image[..0x90]).is_err());
         assert!(pe_subsystem(b"not a program").is_err());
+    }
+
+    #[test]
+    fn preflight_keeps_the_entry_point_and_refuses_signed_input() {
+        let mut image = vec![0u8; 512];
+        image[..2].copy_from_slice(b"MZ");
+        image[60..64].copy_from_slice(&128u32.to_le_bytes());
+        image[128..132].copy_from_slice(b"PE\0\0");
+        let header = 128 + 24;
+        image[header..header + 2].copy_from_slice(&[11, 2]);
+        image[header + 16] = 99;
+        image[header + 64..header + 68].fill(42);
+        image[header + 68] = 3;
+        make_windowless(&mut image).unwrap();
+        assert_eq!(image[header + 16], 99);
+        assert_eq!(image[header + 64..header + 68], [0; 4]);
+        assert_eq!(pe_subsystem(&image).unwrap(), GUI_SUBSYSTEM);
+        image[header + 144] = 1;
+        assert!(make_windowless(&mut image).is_err());
     }
 
     #[test]

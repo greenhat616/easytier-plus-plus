@@ -329,17 +329,62 @@ impl Listener for LocalListener {
     }
 }
 
+/// Installer-only peer proof. The caller supplies the fixed directory from
+/// the machine layout and the PID from the verified SCM registration.
+pub struct MsiServiceConnector {
+    pub directory: PathBuf,
+    pub pid: u32,
+}
+
+#[async_trait::async_trait]
+impl Connector for MsiServiceConnector {
+    async fn connect(&self, endpoint: &Endpoint) -> io::Result<(BoxConn, ServerIdentity)> {
+        let binary = match pipe_name(endpoint)? {
+            r"\\.\pipe\easytier-desk-host" if self.directory.ends_with("EasyTierDesk") => {
+                "etd-host"
+            }
+            crate::SERVICE_PIPE_NAME
+                if self.directory.ends_with("EasytierPP")
+                    || self.directory.ends_with("Easytier++") =>
+            {
+                "edpp-host"
+            }
+            _ => return Err(denied("unexpected MSI service target")),
+        };
+        let expect = ServerExpectation {
+            exe_dir: self.directory.clone(),
+            requirement: ServerRequirement::Service,
+        };
+        connect_image(endpoint, &expect, binary, Some(self.pid)).await
+    }
+}
+
 pub(super) async fn connect(
     endpoint: &Endpoint,
     expect: &ServerExpectation,
+) -> io::Result<(BoxConn, ServerIdentity)> {
+    connect_image(endpoint, expect, "edpp-host", None).await
+}
+
+async fn connect_image(
+    endpoint: &Endpoint,
+    expect: &ServerExpectation,
+    binary: &str,
+    service_pid: Option<u32>,
 ) -> io::Result<(BoxConn, ServerIdentity)> {
     let proof = proof(expect)?;
     let name = pipe_name(endpoint)?;
     let before = SystemTime::now();
     let file = open_client(name).await?;
+    // SAFETY: transfer the sole live client handle to Tokio.
     let mut pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle())? };
     let server =
-        identity::server_identity(&pipe, &expect.exe_dir, proof, before).map_err(denied)?;
+        identity::server_identity(&pipe, &expect.exe_dir, binary, proof, before).map_err(denied)?;
+    if service_pid.is_some_and(|pid| pid == 0 || server.peer.pid != pid) {
+        return Err(denied(
+            "pipe does not belong to the registered service process",
+        ));
+    }
     pipe.write_u8(1).await?;
     Ok((Box::new(pipe), server))
 }

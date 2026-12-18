@@ -121,6 +121,13 @@ def msiexec(action, target, name, *properties):
     return result
 
 
+def failed_action(name, action):
+    raw = (LOGS / f"{name}.log").read_bytes()
+    text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
+    assert any(f"CustomAction {action} returned actual error code" in line or
+               f"{action}. Return value 3" in line for line in text.splitlines()), action
+
+
 def service_registered():
     return command("sc.exe", "query", SERVICE, check=False).returncode != 1060
 
@@ -147,6 +154,7 @@ def assert_native_service(service):
     assert json.loads(result.stdout) == [
         SERVICE, "LocalSystem", "Running", f'"{service.host}" run --mode service', str(service.host)
     ], result.stdout
+    assert not (PAYLOAD / "edpp-msi-check.exe").exists()
     assert not OLD_ROOT.exists(), "a second service image remains"
     assert (PAYLOAD / "package-managed-service").read_bytes() == b""
     assert not (MAINTENANCE / "lifecycle.json").exists()
@@ -190,10 +198,10 @@ def module_path(raw):
     return Path(path)
 
 
-def probe_loaded_driver_paths(service):
+def probe_loaded_driver_paths(service, msi):
     """A WinDivert driver loaded from a path as long as the protected store's
     is reported completely to a process without SeDebugPrivilege."""
-    root = Path(os.environ["ProgramFiles"]) / "EasytierPP-driver-probe"
+    root = PAYLOAD / "driver-probe"
     # Use the verified upstream fixture beside the test binary. The MSI
     # deliberately leaves the driver out of the installed kernel store.
     source = service.installer.parent / "cores" / "2.7.1"
@@ -204,7 +212,15 @@ def probe_loaded_driver_paths(service):
     name = "etd-driver-probe"
     command("sc.exe", "create", name, "type=", "kernel", "start=", "demand", "binPath=", driver)
     try:
+        # Stopped registration, then a loaded image whose SCM entry has
+        # moved outside the package. Both must block repair before file I/O.
+        assert msiexec("/fa", msi, "registered-driver").returncode == 1603
+        failed_action("registered-driver", "CheckDrivers")
         command("sc.exe", "start", name)
+        command("sc.exe", "config", name, "binPath=", source / driver.name)
+        assert msiexec("/fa", msi, "loaded-driver").returncode == 1603
+        failed_action("loaded-driver", "CheckDrivers")
+        assert service.host.is_file() and service_registered()
         result = command(sys.executable, "-B", "-I", Path(__file__).with_name("driver_probe.py"))
         report = json.loads(result.stdout)
         found = [raw for raw in report["modules"]
@@ -251,6 +267,19 @@ def failed_first_install(service, msi):
           "the foreign directory untouched", flush=True)
 
 
+def refuse_redirected_state(msi):
+    """A reparse point under ProgramData must fail before opening its children."""
+    link = MAINTENANCE.with_name("EasyTierDesk.maintenance")
+    assert not os.path.lexists(link)
+    link.symlink_to(LOGS, target_is_directory=True)
+    try:
+        assert msiexec("/i", msi, "redirected-state").returncode == 1603
+        failed_action("redirected-state", "CheckRoots")
+        assert not products() and not service_registered()
+    finally:
+        link.unlink()
+
+
 def replace_previous(service, older, current, beta):
     """An older MSI cannot stop a newer CLI service. Same-version replacement
     and a real beta.2 upgrade both start with fresh credentials and grants."""
@@ -271,8 +300,16 @@ def replace_previous(service, older, current, beta):
         assert ALLOWED.encode() in settings(service)
         if kind == "cli":
             assert msiexec("/i", older, "refuse-cli-downgrade").returncode == 1603
+            failed_action("refuse-cli-downgrade", "CheckVersions")
             assert not products() and digest(index) == before
             assert previous.ctl("status")["host"]["phase"] == "serving"
+            previous.stop()
+            assert msiexec("/i", older, "refuse-offline-downgrade").returncode == 1603
+            failed_action("refuse-offline-downgrade", "PrepareService")
+            assert digest(index) == before
+            previous.start()
+            eventually("CLI service restarted", lambda previous=previous: previous.ctl("status"),
+                       lambda body: body["host"]["phase"] == "serving")
         target = current if kind == "cli" else rc
         assert msiexec("/i", target, f"replace-{kind}").returncode == 0
         status = serving(service, f"replaced {kind}")
@@ -335,7 +372,10 @@ def retry_cleanup(service, msi):
     index.rename(backup)
     try:
         assert msiexec("/x", code, "cleanup-blocked").returncode == 1603
+        failed_action("cleanup-blocked", "CleanupRuntime")
         assert service_registered() and service.host.is_file() and products()
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{SERVICE}") as key:
+            assert winreg.QueryValueEx(key, "Start")[0] == 2, "rollback left the service disabled"
         assert (service.state / "ledger.sqlite3").exists()
     finally:
         backup.rename(index)
@@ -386,6 +426,7 @@ def msi_lifecycle():
     images = {msi: digest(payload_image(msi)) for msi in (a, a2, b, c)}
     assert len(set(images.values())) == 4, "the packages must carry distinct images"
     failed_first_install(service, a)
+    refuse_redirected_state(a)
     replace_previous(service, a, Path(os.environ["ETD_MSI_D"]), Path(os.environ["ETD_MSI_BETA2"]))
 
     def install():
@@ -467,7 +508,7 @@ def msi_lifecycle():
         assert digest(service.host) == images[b] and settings(service) == kept
 
         # 5. Loaded-driver paths without SeDebugPrivilege.
-        probe_loaded_driver_paths(service)
+        probe_loaded_driver_paths(service, b)
 
     # 6. Full uninstall (Service.installed compared the machine).
     assert removed == ["0.1.1"], f"uninstalled {removed}"

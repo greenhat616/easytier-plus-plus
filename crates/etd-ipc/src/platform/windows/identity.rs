@@ -426,6 +426,7 @@ fn elevated_session_peer(
 pub(super) fn server_identity(
     pipe: &NamedPipeClient,
     exe_dir: &Path,
+    binary: &str,
     proof: Proof<'_>,
     opened_after: std::time::SystemTime,
 ) -> io::Result<ServerIdentity> {
@@ -471,7 +472,7 @@ pub(super) fn server_identity(
         .map_err(|e| io::Error::other(format!("QueryFullProcessImageNameW: {e}")))?;
     }
     let path = PathBuf::from(OsString::from_wide(&path[..len as usize]));
-    let exe = verify_image(exe_dir, &path)?;
+    let exe = verify_named_image(exe_dir, &path, binary)?;
     let pipe_handle = HANDLE(pipe.as_raw_handle());
     let system = OsUserId::WindowsSid("S-1-5-18".into());
     let peer = if proof.privileged {
