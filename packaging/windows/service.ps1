@@ -27,7 +27,7 @@ $env:PSModulePath = "$system\WindowsPowerShell\v1.0\Modules"
 
 function Assert-SafePath($Path, [switch]$Private, [switch]$PreviousChild) {
     $item = Get-Item -Force -LiteralPath $Path
-    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType -eq 'HardLink') {
+    if (([int]$item.Attributes -band [int][IO.FileAttributes]::ReparsePoint) -or $item.LinkType -eq 'HardLink') {
         throw "Refusing linked path: $Path"
     }
     $acl = $item.GetAccessControl()
@@ -36,7 +36,8 @@ function Assert-SafePath($Path, [switch]$Private, [switch]$PreviousChild) {
     if (!$descriptor.DiscretionaryAcl) { throw "Missing ACL: $Path" }
     $restricted = $false
     foreach ($ace in $descriptor.DiscretionaryAcl) {
-        if ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) { continue }
+        # Windows PowerShell 5.1 cannot apply -band to byte-backed enums.
+        if ([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) { continue }
         if ($ace.AceType -ne 'AccessAllowed') { throw "Unknown permission: $Path" }
         $sid = $ace.SecurityIdentifier.Value
         if ($trusted -contains $sid) { continue }
@@ -221,6 +222,8 @@ function Disable-AndStop($Name, $File) {
     $service = Get-CheckedRegistration $Name
     if (!$service) { return }
     Assert-Registration $service $File
+    # A clean Windows PowerShell 5.1 session may not have ServiceController loaded.
+    Add-Type -AssemblyName System.ServiceProcess
     Invoke-Tool "$system\sc.exe" "config $Name start= disabled" 10000
     $service = Get-CheckedRegistration $Name
     if ($service.StartMode -ne 'Disabled') { throw 'Service restart is not inhibited' }
