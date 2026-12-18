@@ -12,9 +12,17 @@ $lines = foreach ($action in 'ClearEvidence','WaitForDeletion','CheckInstalledRa
     'RollbackAuto','RollbackManual','CleanupRuntime','ProtectPayload','VerifyServing') {
     $command = @'
 $ErrorActionPreference = 'Stop'
-$source = [IO.MemoryStream]::new([Convert]::FromBase64String('DATA'))
-$stream = [IO.Compression.GZipStream]::new($source, [IO.Compression.CompressionMode]::Decompress)
-& ([scriptblock]::Create([IO.StreamReader]::new($stream).ReadToEnd())) 'ACTION' 'VERSION'
+try {
+    $source = [IO.MemoryStream]::new([Convert]::FromBase64String('DATA'))
+    $stream = [IO.Compression.GZipStream]::new($source, [IO.Compression.CompressionMode]::Decompress)
+    & ([scriptblock]::Create([IO.StreamReader]::new($stream).ReadToEnd())) 'ACTION' 'VERSION'
+} catch {
+    # EncodedCommand serializes uncaught errors as CLIXML. WixQuietExec
+    # only sees its header. Emit one line without the command or stack.
+    $message = $_.Exception.Message -replace '[\r\n]+', ' '
+    [Console]::Out.WriteLine("ACTION failed at line $($_.InvocationInfo.ScriptLineNumber): $message")
+    exit 1
+}
 '@
     $command = $command.Replace('ACTION', $action).Replace('VERSION', $Version).Replace('DATA', $data)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))

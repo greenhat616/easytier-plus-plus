@@ -25,7 +25,7 @@ $admins = 'S-1-5-32-544','S-1-5-18'
 $trusted = $admins + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 $env:PSModulePath = "$system\WindowsPowerShell\v1.0\Modules"
 
-function Assert-SafePath($Path, [switch]$Private) {
+function Assert-SafePath($Path, [switch]$Private, [switch]$PreviousChild) {
     $item = Get-Item -Force -LiteralPath $Path
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType -eq 'HardLink') {
         throw "Refusing linked path: $Path"
@@ -44,15 +44,18 @@ function Assert-SafePath($Path, [switch]$Private) {
         $mask = if ($Private) { 0 } else { 0x1200a9 }
         if ($ace.AccessMask -band (-bnot $mask)) { throw "Unsafe permissions: $Path" }
     }
-    if ($trusted -notcontains $owner -and ($item.PSIsContainer -or !$restricted)) {
+    # Match validate_service_tree: the CLI creates subdirectories such as
+    # cores as the installer. OWNER RIGHTS must restrict that owner's access
+    # to READ_CONTROL. The install root still requires a trusted owner.
+    if ($trusted -notcontains $owner -and (!$restricted -or ($item.PSIsContainer -and !$PreviousChild))) {
         throw "Unsafe owner: $Path"
     }
 }
 
-function Assert-SafeTree($Path) {
-    Assert-SafePath $Path
+function Assert-SafeTree($Path, [switch]$Previous, [switch]$Child) {
+    Assert-SafePath $Path -PreviousChild:($Previous -and $Child)
     foreach ($entry in Get-ChildItem -LiteralPath $Path -Force) {
-        if ($entry.PSIsContainer) { Assert-SafeTree $entry.FullName }
+        if ($entry.PSIsContainer) { Assert-SafeTree $entry.FullName -Previous:$Previous -Child }
         else { Assert-SafePath $entry.FullName }
     }
 }
@@ -114,7 +117,10 @@ function Invoke-Tool($File, $Arguments, $Timeout) {
         }
         if ($Arguments -eq '--host service --json --timeout 2 status') {
             if ($child.ExitCode -eq 3) { return } # IPC still unavailable
-            if (!$child.ExitCode) { return ($stdout.Result | ConvertFrom-Json).host }
+            if (!$child.ExitCode) {
+                try { return ($stdout.Result | ConvertFrom-Json).host }
+                catch { throw 'Invalid service status response' }
+            }
         }
         if ($child.ExitCode) { throw "$File $Arguments failed ($($child.ExitCode))" }
         if ($Arguments -eq '--version') { return $stdout.Result.Trim() }
@@ -263,7 +269,7 @@ function Get-PreviousInstall($Name, $Folder, $Binary) {
         !(Test-Path -LiteralPath "$data\$Folder.maintenance\lifecycle.json") -and
         !(($Folder -eq 'EasyTierDesk') -and (Test-Path -LiteralPath "$data\$Folder"))) { return }
     if ($service) { Assert-Registration $service $file }
-    Assert-SafeTree $root
+    Assert-SafeTree $root -Previous
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Repair missing service image: $file" }
     Assert-SafePath "$data\$Folder.maintenance" -Private
     Assert-SafePath "$data\$Folder.maintenance\lifecycle.json" -Private

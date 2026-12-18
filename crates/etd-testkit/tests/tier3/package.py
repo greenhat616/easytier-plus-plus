@@ -130,11 +130,14 @@ def msiexec(action, target, name, *properties):
     return result
 
 
-def failed_action(name, action):
+def failed_action(name, action, reason=None):
     raw = (LOGS / f"{name}.log").read_bytes()
     text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
     assert any(f"CustomAction {action} returned actual error code" in line or
                f"{action}. Return value 3" in line for line in text.splitlines()), action
+    if reason:
+        assert any(f"{action} failed at line " in line and reason in line
+                   for line in text.splitlines()), reason
 
 
 def service_registered():
@@ -303,7 +306,7 @@ def refuse_restarted_service(msi):
                 "-Msi", msi, "-Restart", "-Out", transform)
         original = service_process()
         assert msiexec("/i", msi, "restart-after-check", f"TRANSFORMS={transform}").returncode == 1603
-    failed_action("restart-after-check", "PrepareService")
+    failed_action("restart-after-check", "PrepareService", "Service changed after version verification")
     assert service_process() != original and not products()
 
 
@@ -332,7 +335,7 @@ def replace_previous(service, older, current, beta):
             assert previous.ctl("status")["host"]["phase"] == "serving"
             previous.stop()
             assert msiexec("/i", older, "refuse-offline-downgrade").returncode == 1603
-            failed_action("refuse-offline-downgrade", "PrepareService")
+            failed_action("refuse-offline-downgrade", "PrepareService", "Unknown or newer service version")
             assert digest(index) == before
             previous.start()
             eventually("CLI service restarted", lambda previous=previous: previous.ctl("status"),
