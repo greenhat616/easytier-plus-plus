@@ -1,0 +1,28 @@
+#!/bin/bash -p
+@COMMON@
+lock_package
+[[ $3 == / ]] || fail "only the boot volume is supported"
+regular "$installing"
+guard=$installing
+original=$(cat "$guard")
+[[ $original == enabled || $original == disabled ]] || fail "invalid launchd policy record"
+trap 'restore_policy' EXIT
+directory "$root"
+regular "$host"
+regular "$root/edpp-ctl"
+regular "$plist"
+verify_job edpp-host "$host"
+restore_policy
+if [[ $original == disabled ]]; then exit 0; fi
+launchctl bootstrap system "$plist" || fail "bootstrap failed, repair and retry"
+end=$((SECONDS + 60))
+while (( SECONDS < end )); do
+    if status=$("$root/edpp-ctl" --host service --timeout 2 --json status 2>/dev/null) &&
+       [[ $(plutil -extract host.phase raw - <<< "$status") == serving &&
+          $(plutil -extract host.build raw - <<< "$status") == '@VERSION@' ]]; then
+        exit 0
+    fi
+    sleep 1
+done
+stop_job edpp-host
+fail "service did not become ready, repair and retry"

@@ -11,11 +11,12 @@
 //!    `packaging/<platform>/` and, unless `--dry-run`, runs its tool.
 //! 4. The sign hook runs over the package; v1 ships unsigned (issue #2).
 //!
-//! A packager is one module (`windows`, `linux`) with a
+//! A packager is one module (`windows`, `linux`, `macos`) with a
 //! `package(root, &Payload, dry_run)` function returning what it built.
 
 mod cores;
 mod linux;
+mod macos;
 mod pkcs7;
 mod sign;
 mod windows;
@@ -56,6 +57,7 @@ pub struct Args {
     dry_run: bool,
     /// Signing: `signtool` signs the payload's unsigned files, then the
     /// package (Windows; ETD_SIGN_THUMBPRINT names the certificate).
+    /// On macOS, developer-id signs and notarizes during PKG creation.
     #[arg(long, value_enum, default_value = "none")]
     sign_hook: sign::SignHook,
     /// Package a test build: an etd-host built with ci-test-fixtures and a
@@ -312,7 +314,12 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
     if is_windows(&triple) {
         windows::stage_preflight(&dir)?;
     }
-    if args.sign_hook != sign::SignHook::None {
+    if args.sign_hook == sign::SignHook::DeveloperId {
+        ensure!(
+            triple.ends_with("-apple-darwin"),
+            "Developer ID needs a macOS target"
+        );
+    } else if args.sign_hook == sign::SignHook::Signtool {
         ensure!(
             is_windows(&triple),
             "--sign-hook signtool signs Windows packages only"
@@ -348,11 +355,12 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
             .collect()
     } else if payload.triple.contains("-linux-") {
         linux::package(root, &payload, args.dry_run)?
+    } else if payload.triple.ends_with("-apple-darwin") {
+        macos::package(root, &payload, args.dry_run, args.sign_hook)?
+            .into_iter()
+            .collect()
     } else {
-        bail!(
-            "no packager for {} (macOS is not packaged this release)",
-            payload.triple
-        );
+        bail!("no packager for {}", payload.triple);
     };
     if args.dry_run {
         println!("dry run: package definition rendered; packaging tool skipped");

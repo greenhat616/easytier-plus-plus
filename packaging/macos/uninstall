@@ -1,0 +1,75 @@
+@COMMON@
+lock_package
+! present "$installing" || fail "installation in progress or interrupted, retry the installer"
+directory "$root"
+regular "$root/package-version"
+[[ $(cat "$root/package-version") == '@VERSION@' ]] || fail "use the installed uninstaller"
+marker="$root/package-managed-service"
+if present "$marker"; then
+    regular "$marker"
+else
+    # Retry after file removal reached the marker but policy restoration failed.
+    regular "$removing"
+    ! present "$plist" && ! present "$root/state" && ! present "$maintenance/packaged-runtime.json" ||
+        fail "package marker missing, repair required"
+fi
+regular "$host"
+verify_job edpp-host "$host"
+core="$root/cores/@SHA@"
+for path in "$root/cores" "$core"; do
+    if present "$path"; then directory "$path"; fi
+done
+# Intersect the receipt with the embedded manifest. Never use a receipt
+# path as a command argument or walk the shared Application Support tree.
+files=$(pkgutil --files "$receipt")
+owned() { grep -Fxq "${1#/}" <<< "$files" || fail "missing package receipt entry: $1"; }
+for file in "$plist" "$root"/{edpp-host,edpp-ctl,package-managed-service,package-version,uninstall} "$core/easytier-core"; do
+    owned "$file"
+    if present "$file"; then regular "$file"; fi
+done
+begin_transaction "$removing"
+stop_job edpp-host
+if present "$marker"; then
+    "$host" cleanup-runtime || fail "cleanup incomplete, keep the service files and retry uninstall"
+fi
+
+# Once cleanup succeeds keep the veto even on failure until the plist is gone.
+trap - EXIT
+rm -f "$plist"
+# Keep the runtime veto on later errors, but restore the launchd policy.
+trap 'restore_launchd' EXIT
+
+gui=org.easytier.easytierpp.gui
+app=/Applications/Easytier++.app
+if pkgutil --pkg-info "$gui" >/dev/null 2>&1; then
+    if present "$app"; then
+        # Pin the app directory before accessing its contents. /Applications
+        # itself can be writable by administrators.
+        (
+            [[ ! -L $app ]] && cd -P "$app" || fail "unexpected application link"
+            [[ $PWD == "$app" ]] || fail "unexpected application location"
+            directory .
+            for dir in Contents Contents/{MacOS,Resources,_CodeSignature}; do
+                if present "$dir"; then directory "$dir"; fi
+            done
+            files=$(pkgutil --files "$gui")
+            for file in Contents/{MacOS/edpp-ui,Resources/app.icns,Info.plist,_CodeSignature/CodeResources}; do
+                if present "$file"; then
+                    owned "Easytier++.app/$file"
+                    regular "$file"
+                    rm "$file"
+                fi
+            done
+            rmdir Contents/{MacOS,Resources,_CodeSignature} Contents 2>/dev/null || true
+        )
+        rmdir "$app" 2>/dev/null || true
+    fi
+    pkgutil --forget "$gui"
+fi
+rm -f "$core/easytier-core" "$root/edpp-ctl"
+rmdir "$core" "$root/cores" 2>/dev/null || true
+rm -f "$root/package-managed-service"
+restore_policy
+rm -f "$host" "$root"/{package-version,uninstall}
+rmdir "$root" 2>/dev/null || true
+pkgutil --forget "$receipt"

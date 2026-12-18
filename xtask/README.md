@@ -125,9 +125,9 @@ cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out o
    (`dist/linux.rs`) it renders the maintainer scripts and
    `packaging/linux/nfpm.yaml.tmpl` into `<out>/<triple>/nfpm-<format>.yaml`, one per
    format with that format's version syntax, and, unless `--dry-run`, runs nfpm 2.49.0
-   once per format into a `.deb`, an `.rpm` and a `.pkg.tar.zst`. Other
-   targets fail.
-4. Runs the sign hook; `none`, the only one, leaves the package unsigned.
+   once per format into a `.deb`, an `.rpm` and a `.pkg.tar.zst`. On macOS it stages
+   the GUI and service as separate components and calls pkgbuild and productbuild.
+4. The default sign hook leaves the package unsigned.
 
 | Option | Effect |
 | --- | --- |
@@ -137,7 +137,7 @@ cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out o
 | `--out <dir>` | Default `<target dir>/dist` |
 | `--package-version <x.y.z[-beta.N\|-rc.N]>` | Default the workspace version; N 1-99. Each format writes it in its own syntax ([Versions](../docs/packaging/README.md#versions)) |
 | `--dry-run` | Skip the packaging tool |
-| `--sign-hook none` | Default; v1 packages are unsigned (issue #2) |
+| `--sign-hook` | `none` (default), `signtool` (Windows), [`developer-id` (macOS)](../docs/packaging/README.md#macos-pkg) |
 | `--allow-test-fixtures` | CI test packages only: accept an `etd-host` built with `ci-test-fixtures` and a debug `etd-ui` |
 
 The MSI's design, custom actions and failure behaviour are in

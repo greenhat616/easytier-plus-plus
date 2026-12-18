@@ -235,6 +235,11 @@ fn create_group(layout: &HostLayout, gid: u32) -> io::Result<()> {
             "service group already exists",
         ));
     }
+    // CLI installs already have a journaled reservation. A PKG needs the
+    // same durable evidence before DirectoryService can create the group.
+    if layout.is_packaged() {
+        super::journal::save_json(&layout.state.join(GROUP_RECORD), &gid)?;
+    }
     #[cfg(target_os = "linux")]
     invoke(
         "/usr/sbin/groupadd",
@@ -260,6 +265,13 @@ fn create_group(layout: &HostLayout, gid: u32) -> io::Result<()> {
     if observed != gid {
         return Err(denied());
     }
+    if !layout.is_packaged() {
+        record_group(layout, gid)?;
+    }
+    Ok(())
+}
+
+fn record_group(layout: &HostLayout, gid: u32) -> io::Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let mut record = OpenOptions::new()
         .write(true)
@@ -271,11 +283,14 @@ fn create_group(layout: &HostLayout, gid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn verify_group(layout: &HostLayout) -> io::Result<()> {
+fn recorded_gid(layout: &HostLayout) -> io::Result<u32> {
     let path = layout.state.join(GROUP_RECORD);
     check(&path, false)?;
-    let recorded = fs::read_to_string(path)?.parse::<u32>().map_err(other)?;
-    if recorded != group_id()? {
+    fs::read_to_string(path)?.parse::<u32>().map_err(other)
+}
+
+fn verify_group(layout: &HostLayout) -> io::Result<()> {
+    if recorded_gid(layout)? != group_id()? {
         return Err(denied());
     }
     Ok(())
@@ -340,6 +355,18 @@ pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
     Ok(())
 }
 
+fn available_gid() -> io::Result<u32> {
+    for candidate in 60000..65000 {
+        if Group::from_gid(nix::unistd::Gid::from_raw(candidate))
+            .map_err(other)?
+            .is_none()
+        {
+            return Ok(candidate);
+        }
+    }
+    Err(other("no available service group ID"))
+}
+
 pub(super) fn prepare_install(
     layout: &HostLayout,
     journal: &mut LifecycleJournal,
@@ -375,17 +402,7 @@ pub(super) fn prepare_install(
     })?;
     // Reserve a concrete unused gid before group creation. A crash in the
     // create/record window can be rolled back only if both name and gid match.
-    let mut gid = None;
-    for candidate in 60000..65000 {
-        if Group::from_gid(nix::unistd::Gid::from_raw(candidate))
-            .map_err(other)?
-            .is_none()
-        {
-            gid = Some(candidate);
-            break;
-        }
-    }
-    let gid = gid.ok_or_else(|| other("no available service group ID"))?;
+    let gid = available_gid()?;
     journal.set_group_gid(gid)?;
     journal.create(Resource::Group, || create_group(layout, gid))?;
     validate_service(layout)
@@ -456,6 +473,31 @@ pub(super) fn prepare_packaged_state(layout: &HostLayout, initializing: bool) ->
         }
         verify_parent(socket)?;
         check(socket, true)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The package owns launchd registration. The group and PF receipt
+        // belong to this runtime and survive package repairs.
+        if initializing && !group_exists()? {
+            let record = layout.state.join(GROUP_RECORD);
+            // An interrupted pre-atomic publication can leave an empty
+            // file. Only start over while initializing with no live group.
+            let gid = if record.try_exists()? && record.metadata()?.len() != 0 {
+                let reserved = recorded_gid(layout)?;
+                if Group::from_gid(nix::unistd::Gid::from_raw(reserved))
+                    .map_err(other)?
+                    .is_some()
+                {
+                    return Err(denied());
+                }
+                reserved
+            } else {
+                available_gid()?
+            };
+            create_group(layout, gid)?;
+        }
+        verify_group(layout)?;
+        crate::macos::install_anchor(&layout.state)?;
     }
     if initializing {
         File::open(&layout.state)?.sync_all()?;
@@ -650,6 +692,14 @@ fn remove_owned_tree(path: &Path) -> io::Result<()> {
     fs::remove_dir_all(path)
 }
 pub(super) fn remove_state(layout: &HostLayout) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if layout.is_packaged() && layout.state.try_exists()? {
+        crate::macos::uninstall_anchor(&layout.state, true)?;
+        let record = layout.state.join(GROUP_RECORD);
+        if record.try_exists()? && (record.metadata()?.len() != 0 || group_exists()?) {
+            remove_group(layout, Some(recorded_gid(layout)?))?;
+        }
+    }
     remove_owned_tree(&layout.state)?;
     if layout.is_packaged() {
         File::open(layout.state.parent().ok_or_else(denied)?)?.sync_all()?;

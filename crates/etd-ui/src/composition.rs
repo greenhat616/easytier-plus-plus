@@ -124,9 +124,15 @@ pub fn host_binary_name() -> &'static str {
 
 /// Sibling `etd-host` binary located alongside the current `etd-ui` executable.
 pub fn sibling_host_binary() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(host_binary_name())))
+    let exe = std::env::current_exe().ok()?;
+    // The PKG keeps a single host and core bundle outside the GUI receipt.
+    #[cfg(target_os = "macos")]
+    if exe.ends_with("Easytier++.app/Contents/MacOS/edpp-ui") {
+        return service::packaged_host_dir()
+            .ok()
+            .map(|dir| dir.join(host_binary_name()));
+    }
+    Some(exe.parent()?.join(host_binary_name()))
 }
 
 /// Expected protected path of an installed service `etd-host` executable.

@@ -147,6 +147,13 @@ fn msi_wizard_keeps_the_folder_and_speaks_both_languages() {
     run_script("wizard.py", "msi_wizard");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "installs and removes the PKG on a disposable hosted macOS runner"]
+fn pkg_package_lifecycle() {
+    run_script("pkg.py", "pkg_lifecycle");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "installs, upgrades and purges the Debian package on a disposable hosted runner"]

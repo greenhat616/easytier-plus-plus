@@ -1,10 +1,8 @@
 # Packaging
 
 Release packages are built by `cargo xtask dist` (see [`xtask/README.md`](../../xtask/README.md)).
-This release builds the Windows MSI (PK3) and Linux `.deb`/`.rpm`/Arch packages (PK4),
-and `.github/workflows/release-package.yml` builds, checks and smoke tests them for a
-release (PK5); macOS is not packaged this release. The plan is
-doc#16 v2 in topic#53.
+`.github/workflows/release-package.yml` builds, checks and smoke tests the Windows
+MSI, Linux `.deb`/`.rpm`/Arch packages and macOS arm64 PKG.
 The release workflow sets `ETD_BUILD_VERSION` to the package version before compiling
 all three binaries; the UI About section, host handshake and CLI version use that
 value. Unstamped source builds fall back to the Cargo package version. The test-only
@@ -60,7 +58,7 @@ desktop entry declares `MimeType=x-scheme-handler/easytierpp;` with `Exec=... %u
 `easytierpp://join?cfg=<payload>` carries the payload of the official
 `https://easytier.cn/comp_cfg?cfg=<payload>` link: it starts Easytier++ (or hands the link to
 the running window) and opens the simple-mode join form prefilled; it never joins by
-itself. Uninstalling removes the registration. macOS does not register the scheme yet.
+itself. Uninstalling removes the registration. The macOS app declares the scheme in Info.plist.
 
 The Windows binaries link the C runtime statically (`.cargo/config.toml` sets
 `target-feature=+crt-static` for `x86_64-pc-windows-msvc`), so neither the MSI nor the
@@ -475,13 +473,49 @@ Certum SimplySign, runs `dist --sign-hook signtool` (the payload's unsigned prog
 including our signed copy of the kernel, which must still pass `check_sign`, then the
 MSI), and signs out before anything else runs. The Linux packages are not signed.
 
+## macOS PKG
+
+Back up the original network configuration and credentials before replacing a
+CLI or legacy installation. The installer runs its default uninstall, which
+clears service-only profiles and grants. Reconnect through the GUI or the
+installed `edpp-ctl`. A PKG repair or subsequent upgrade keeps runtime state.
+The host grants administration to root and control to the local `easytierpp`
+group. An administrator must explicitly add any users who need group access.
+
+The two receipts cover `/Applications/Easytier++.app` and the LaunchDaemon
+plus `/Library/Application Support/easytierpp/`. Moving the app to Trash leaves
+the service running. To remove both, run
+`sudo "/Library/Application Support/easytierpp/uninstall"`. If runtime
+cleanup fails, keep the installed files, address the reported problem and
+retry the same command. The installer and uninstaller never remove shared
+directories recursively. The host owns its private state and IPC directory.
+
+Build on the target Mac with Xcode command line tools. Set `ETD_BUILD_VERSION`
+when compiling if overriding the package version. Unsigned manual runs exercise the PKG on a fresh smoke runner. Signed
+runs (including tags) omit macOS unless the repository variable
+`ETD_MACOS_SIGNING` is `true`. Enable it only after provisioning the
+`apple-signing` environment with the two Developer ID identities in
+`APPLE_IDENTITIES_P12_BASE64`, its `APPLE_IDENTITIES_PASSWORD`, the
+`APPLE_ACCOUNT` and `APPLE_APP_PASSWORD` secrets, and the `APPLE_TEAM_ID`,
+`APPLE_APPLICATION_IDENTITY` and `APPLE_INSTALLER_IDENTITY` variables. A failed
+signature, ticket or smoke check then blocks publication. The checksum job
+verifies the same archive digest as the smoke runner.
+
+For a local signed build use `--sign-hook developer-id` with
+`ETD_MACOS_APPLICATION` and `ETD_MACOS_INSTALLER` naming Developer ID identities
+in the Keychain and `ETD_NOTARY_PROFILE` naming a stored notarytool profile.
+The build signs the app, host, CLI, uninstaller and installer, submits the
+archive, staples and verifies the ticket before computing its digest. The
+pinned upstream core must already satisfy Apple's signing requirements.
+Re-signing it would invalidate the upstream hash.
+
 ## Application icons
 
 The Triad application and tray icon assets live under `packaging/assets/icons/` (documented in [`packaging/assets/README.md`](../../packaging/assets/README.md)):
 
 - **Windows:** `packaging/assets/icons/app.ico` (multi-size 16–256 px) is embedded into `etd-ui.exe` as resource ID `1` (giving Start Menu shortcuts and taskbar pins the Triad icon automatically) and serves as the MSI Add/Remove Programs (`ARPPRODUCTICON`) icon.
 - **Linux:** `packaging/assets/icons/hicolor/` provides the freedesktop hicolor PNG sizes (`16x16`–`256x256`) and scalable SVG under `easytier-desktop.{png,svg}`, matching the window `app_id` (`easytier-desktop`).
-- **macOS:** `packaging/assets/icons/app.icns` provides the squircle `.icns` bundle icon for future `.app` packaging.
+- **macOS:** `packaging/assets/icons/app.icns` provides the squircle `.icns` bundle icon for the installed app.
 
 ## Tests
 
