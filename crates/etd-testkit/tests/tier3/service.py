@@ -124,7 +124,7 @@ class Service:
             base = Path("/Library/Application Support/easytierpp")
             self.state = base / "state"
         else:
-            base = Path("/usr/local/lib/easytierpp")
+            base = package_payload or Path("/usr/local/lib/easytierpp")
             self.state = Path("/var/lib/easytierpp")
         self.host = base / self.installer.name
         self.cores = base / "cores"

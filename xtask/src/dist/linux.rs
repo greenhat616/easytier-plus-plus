@@ -33,12 +33,31 @@ const LIB: &str = "/usr/lib/easytierpp";
 
 /// The hooks each format runs; `maintainer.sh` handles every pair.
 const HOOKS: [(&str, &[&str]); 3] = [
-    ("deb", &["preinstall", "postinstall", "preremove"]),
+    (
+        "deb",
+        &["preinstall", "postinstall", "preremove", "postremove"],
+    ),
     (
         "rpm",
-        &["preinstall", "postinstall", "posttrans", "preremove"],
+        &[
+            "preinstall",
+            "postinstall",
+            "posttrans",
+            "preremove",
+            "postremove",
+        ],
     ),
-    ("arch", &["postinstall", "postupgrade", "preremove"]),
+    (
+        "arch",
+        &[
+            "postinstall",
+            "preupgrade",
+            "postupgrade",
+            "remove-notice",
+            "preremove",
+            "postremove",
+        ],
+    ),
 ];
 
 /// What the binaries need on the target, per format. From the privileged
@@ -49,6 +68,7 @@ const HOOKS: [(&str, &[&str]); 3] = [
 /// whose folders the icons go into (it owns them; rpm would otherwise leave
 /// them behind empty).
 const DEB_DEPENDS: &[&str] = &[
+    "passwd",
     "libc6",
     "libgcc-s1",
     "libxcb1",
@@ -64,6 +84,7 @@ const DEB_DEPENDS: &[&str] = &[
     "hicolor-icon-theme",
 ];
 const RPM_DEPENDS: &[&str] = &[
+    "shadow-utils",
     "glibc",
     "libgcc",
     "libxcb",
@@ -78,6 +99,7 @@ const RPM_DEPENDS: &[&str] = &[
     "hicolor-icon-theme",
 ];
 const ARCH_DEPENDS: &[&str] = &[
+    "shadow",
     "glibc",
     "gcc-libs",
     "libxcb",
@@ -180,16 +202,19 @@ fn plain(path: &Path) -> Result<String> {
 }
 
 /// `maintainer.sh` for one format and hook.
-fn script(source: &str, format: &str, hook: &str) -> Result<String> {
+fn script(source: &str, format: &str, hook: &str, version: &str) -> Result<String> {
     ensure!(
-        source.matches("@FORMAT@").count() == 1 && source.matches("@HOOK@").count() == 1,
-        "{SCRIPT} must hold @FORMAT@ and @HOOK@ once each"
+        source.matches("@FORMAT@").count() == 1
+            && source.matches("@HOOK@").count() == 1
+            && source.matches("@BUILD@").count() == 1,
+        "{SCRIPT} must hold @FORMAT@, @HOOK@ and @BUILD@ once each"
     );
     // A package script must have LF line endings whatever the checkout has.
     let text = source
         .replace("\r\n", "\n")
         .replace("@FORMAT@", format)
-        .replace("@HOOK@", hook);
+        .replace("@HOOK@", hook)
+        .replace("@BUILD@", version);
     ensure!(!text.contains("@FORMAT@") && !text.contains("@HOOK@"));
     Ok(text)
 }
@@ -352,11 +377,12 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<V
     let source = fs::read_to_string(root.join(SCRIPT)).context(SCRIPT)?;
     let scripts = payload.out.join("scripts");
     fs::create_dir_all(&scripts)?;
+    fs::write(scripts.join("package-managed-service"), [])?;
     for (format, hooks) in HOOKS {
         for hook in hooks {
             fs::write(
                 scripts.join(format!("{format}-{hook}.sh")),
-                script(&source, format, hook)?,
+                script(&source, format, hook, &payload.version)?,
             )?;
         }
     }
@@ -509,8 +535,8 @@ mod tests {
             )));
         }
         assert!(text.contains("/usr/share/icons/hicolor/scalable/apps/easytierpp.svg"));
-        // No unit file: etd-host writes it.
-        assert!(!text.contains(".service"));
+        assert!(text.contains("dst: /usr/lib/systemd/system/edpp-host.service"));
+        assert!(text.contains("dst: /usr/lib/easytierpp/package-managed-service"));
         for (format, hooks) in HOOKS {
             for hook in hooks {
                 assert!(
@@ -637,349 +663,81 @@ mod tests {
         let source = maintainer();
         for (format, hooks) in HOOKS {
             for hook in hooks {
-                let text = script(&source, format, hook).unwrap();
+                let text = script(&source, format, hook, "1.2.3").unwrap();
                 assert!(text.contains(&format!("FORMAT={format}\nHOOK={hook}\n")));
                 assert!(text.starts_with("#!/bin/sh\n"));
+                assert!(text.contains("BUILD=1.2.3\n"));
+                assert!(!text.contains("--only-owner") && !text.contains("--owner"));
             }
         }
-        assert!(script("FORMAT=@FORMAT@", "deb", "preinstall").is_err());
+        assert!(script("FORMAT=@FORMAT@", "deb", "preinstall", "1.2.3").is_err());
     }
-}
-
-/// Every hook branch of the rendered scripts, run by `sh` against a stub
-/// etd-host that logs its arguments (Linux and macOS CI; not on Windows).
-#[cfg(all(test, unix))]
-mod hook_tests {
-    use super::*;
-    use std::{os::unix::fs::PermissionsExt, process::Output};
-
-    fn maintainer() -> String {
-        fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../",
-            "packaging/linux/scripts/maintainer.sh"
-        ))
-        .unwrap()
-        .replace("\r\n", "\n")
-    }
-
-    struct Machine {
-        dir: tempfile::TempDir,
-    }
-
-    impl Machine {
-        /// A machine with systemd running, no service, and a stub host
-        /// that exits with `status`.
-        fn new(status: i32) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            fs::create_dir(dir.path().join("systemd")).unwrap();
-            let host = dir.path().join("edpp-host");
-            fs::write(
-                &host,
-                format!(
-                    "#!/bin/sh\necho \"$*\" >> \"{}\"\necho \"$PATH\" > \"{}\"\nexit {status}\n",
-                    dir.path().join("log").display(),
-                    dir.path().join("path").display()
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
-            Self { dir }
-        }
-        fn with_service(self) -> Self {
-            fs::write(self.dir.path().join("unit"), "").unwrap();
-            self
-        }
-        fn with_legacy_service(self, owner: Option<&str>) -> Self {
-            fs::write(self.dir.path().join("legacy-unit"), "").unwrap();
-            if let Some(owner) = owner {
-                fs::write(
-                    self.dir.path().join("legacy-journal"),
-                    format!(r#"{{"owner": "{owner}"}}"#),
-                )
-                .unwrap();
-            }
-            self
-        }
-        fn without_systemd(self) -> Self {
-            fs::remove_dir(self.dir.path().join("systemd")).unwrap();
-            self
-        }
-        fn script(&self, format: &str, hook: &str) -> String {
-            let path = |name: &str| self.dir.path().join(name).display().to_string();
-            let text = script(&maintainer(), format, hook).unwrap();
-            let mut out = text.clone();
-            for (line, value) in [
-                ("HOST=/usr/lib/easytierpp/edpp-host", path("edpp-host")),
-                ("UNIT=/etc/systemd/system/edpp-host.service", path("unit")),
-                (
-                    "LEGACY_UNIT=/etc/systemd/system/easytier-desk-host.service",
-                    path("legacy-unit"),
-                ),
-                (
-                    "LEGACY_JOURNAL=/var/lib/easytier-desk-maintenance/lifecycle.json",
-                    path("legacy-journal"),
-                ),
-                ("SYSTEMD=/run/systemd/system", path("systemd")),
-            ] {
-                assert_eq!(text.matches(line).count(), 1, "{line}");
-                let name = line.split('=').next().unwrap();
-                out = out.replace(line, &format!("{name}='{value}'"));
-            }
-            out
-        }
-        /// Run a hook as dpkg or rpm does: the script with arguments.
-        fn run(&self, format: &str, hook: &str, args: &[&str]) -> Output {
-            let file = self.dir.path().join("hook.sh");
-            fs::write(&file, self.script(format, hook)).unwrap();
-            Command::new("sh").arg(&file).args(args).output().unwrap()
-        }
-        /// Run an Arch hook as pacman does: the script is the body of a
-        /// function in .INSTALL, called with versions.
-        fn run_arch(&self, hook: &str, function: &str, args: &[&str]) -> Output {
-            let file = self.dir.path().join("install");
-            let body = self.script("arch", hook);
-            fs::write(
-                &file,
-                format!("{function}() {{\n{body}\n}}\n{function} \"$@\"\n"),
-            )
-            .unwrap();
-            Command::new("sh").arg(&file).args(args).output().unwrap()
-        }
-        /// The PATH etd-host last ran with.
-        fn path(&self) -> String {
-            fs::read_to_string(self.dir.path().join("path"))
-                .unwrap()
-                .trim()
-                .to_owned()
-        }
-        fn calls(&self) -> Vec<String> {
-            fs::read_to_string(self.dir.path().join("log"))
-                .map(|log| log.lines().map(str::to_owned).collect())
-                .unwrap_or_default()
-        }
-    }
-
-    const INSTALL: &str = "install --owner easytierpp-package";
-    const UPGRADE: &str = "upgrade --only-owner easytierpp-package";
-    const UNINSTALL: &str = "uninstall --only-owner easytierpp-package";
-
-    fn ok(output: &Output) -> String {
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
-
     #[test]
-    fn deb_hooks_install_upgrade_and_remove_only_their_service() {
-        let fresh = Machine::new(0);
-        ok(&fresh.run("deb", "preinstall", &["install"]));
-        ok(&fresh.run("deb", "postinstall", &["configure", ""]));
-        assert_eq!(fresh.calls(), [INSTALL]);
-
-        let refused = Machine::new(0).with_service();
-        let output = refused.run("deb", "preinstall", &["install"]);
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("uninstall"),
-            "{output:?}"
-        );
-        assert!(refused.calls().is_empty());
-
-        let upgrade = Machine::new(0).with_service();
-        ok(&upgrade.run("deb", "preinstall", &["upgrade", "0.1.0-1"]));
-        ok(&upgrade.run("deb", "preremove", &["upgrade", "0.2.0-1"]));
-        ok(&upgrade.run("deb", "postinstall", &["configure", "0.1.0-1"]));
-        for quiet in ["failed-upgrade", "deconfigure"] {
-            ok(&upgrade.run("deb", "preremove", &[quiet, "0.2.0-1"]));
-        }
-        ok(&upgrade.run("deb", "postinstall", &["abort-upgrade", "0.2.0-1"]));
-        assert_eq!(upgrade.calls(), [UPGRADE]);
-
-        let fallback = Machine::new(0);
-        let notice = ok(&fallback.run("deb", "postinstall", &["configure", "0.1.0-1"]));
-        assert!(
-            notice.contains("installing it instead of upgrading"),
-            "{notice}"
-        );
-        assert_eq!(fallback.calls(), [INSTALL]);
-
-        let removal = Machine::new(0).with_service();
-        ok(&removal.run("deb", "preremove", &["remove"]));
-        assert_eq!(removal.calls(), [UNINSTALL]);
-
-        // dpkg --configure retrying a first install whose service already
-        // registered: install --owner again, and etd-host resumes only an
-        // installation recorded with this owner (it refuses any other).
-        let retry = Machine::new(0).with_service();
-        ok(&retry.run("deb", "postinstall", &["configure", ""]));
-        assert_eq!(retry.calls(), [INSTALL]);
-        let foreign = Machine::new(1).with_service();
-        assert!(
-            !foreign
-                .run("deb", "postinstall", &["configure", ""])
-                .status
-                .success()
-        );
-    }
-
-    #[test]
-    fn etd_host_runs_with_the_system_paths_only() {
-        let machine = Machine::new(0);
-        let file = machine.dir.path().join("hook.sh");
-        fs::write(&file, machine.script("deb", "postinstall")).unwrap();
-        let output = Command::new("sh")
-            .arg(&file)
-            .args(["configure", ""])
-            .env(
-                "PATH",
-                format!("/tmp/evil:{}", std::env::var("PATH").unwrap()),
-            )
-            .output()
-            .unwrap();
-        ok(&output);
-        assert_eq!(machine.path(), "/usr/sbin:/usr/bin:/sbin:/bin");
-    }
-
-    #[test]
-    fn rpm_hooks_follow_the_instance_count() {
-        let fresh = Machine::new(0);
-        ok(&fresh.run("rpm", "preinstall", &["1"]));
-        ok(&fresh.run("rpm", "postinstall", &["1"]));
-        assert_eq!(fresh.calls(), [INSTALL]);
-
-        let refused = Machine::new(0).with_service();
-        assert!(!refused.run("rpm", "preinstall", &["1"]).status.success());
-
-        let upgrade = Machine::new(0).with_service();
-        ok(&upgrade.run("rpm", "preinstall", &["2"]));
-        ok(&upgrade.run("rpm", "postinstall", &["2"]));
-        // The old package's %preun runs after the new %post, with 1 left.
-        ok(&upgrade.run("rpm", "preremove", &["1"]));
-        assert_eq!(upgrade.calls(), [UPGRADE]);
-
-        let fallback = Machine::new(0);
-        ok(&fallback.run("rpm", "postinstall", &["2"]));
-        assert_eq!(fallback.calls(), [INSTALL]);
-
-        let removal = Machine::new(0).with_service();
-        ok(&removal.run("rpm", "preremove", &["0"]));
-        assert_eq!(removal.calls(), [UNINSTALL]);
-    }
-
-    #[test]
-    fn arch_hooks_take_versions_and_leave_a_foreign_service_alone() {
-        let fresh = Machine::new(0);
-        ok(&fresh.run_arch("postinstall", "post_install", &["0.1.0-1"]));
-        // The stub installs nothing: the service exists from here on.
-        let fresh = fresh.with_service();
-        ok(&fresh.run_arch("postupgrade", "post_upgrade", &["0.2.0-1", "0.1.0-1"]));
-        // pacman passes the old version to pre_remove: still a removal.
-        ok(&fresh.run_arch("preremove", "pre_remove", &["0.2.0-1"]));
-        assert_eq!(fresh.calls(), [INSTALL, UPGRADE, UNINSTALL]);
-
-        let foreign = Machine::new(0).with_service();
-        let warning = ok(&foreign.run_arch("postinstall", "post_install", &["0.1.0-1"]));
-        assert!(warning.contains("will not manage it"), "{warning}");
-        assert!(
-            warning.contains("/usr/local/lib/easytierpp/edpp-host uninstall"),
-            "{warning}"
-        );
-        assert!(warning.contains("pacman -S easytierpp"), "{warning}");
-        assert!(foreign.calls().is_empty());
-        // Its removal hook asks etd-host to remove only what the package
-        // owns; etd-host leaves the foreign service (uninstall --only-owner).
-        ok(&foreign.run_arch("preremove", "pre_remove", &["0.1.0-1"]));
-        assert_eq!(foreign.calls(), [UNINSTALL]);
-    }
-
-    #[test]
-    fn without_systemd_every_hook_only_prints_a_notice() {
-        let container = Machine::new(0).with_service().without_systemd();
-        assert!(ok(&container.run("deb", "preinstall", &["install"])).is_empty());
-        for (format, hook, args) in [
-            ("deb", "postinstall", &["configure", ""][..]),
-            ("deb", "preremove", &["remove"][..]),
-            ("rpm", "postinstall", &["1"][..]),
-            ("rpm", "preremove", &["0"][..]),
+    fn vendor_unit_and_arch_guards_ship_together() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/linux");
+        let unit = fs::read_to_string(root.join("edpp-host.service")).unwrap();
+        for setting in [
+            "ExecStart=/usr/lib/easytierpp/edpp-host run --mode service",
+            "KillMode=control-group",
+            "Delegate=yes",
+            "RuntimeDirectoryPreserve=yes",
+            "ReadOnlyPaths=/usr/lib/easytierpp",
         ] {
-            let notice = ok(&container.run(format, hook, args));
-            assert!(
-                notice.contains("systemd is not running")
-                    && notice.contains("install --owner easytierpp-package"),
-                "{format} {hook}: {notice}"
-            );
+            assert!(unit.lines().any(|line| line == setting), "{setting}");
         }
-        ok(&container.run_arch("postinstall", "post_install", &["0.1.0-1"]));
-        assert!(container.calls().is_empty());
-    }
-
-    #[test]
-    fn a_failing_etd_host_fails_the_hook() {
-        let broken = Machine::new(3);
-        assert!(
-            !broken
-                .run("deb", "postinstall", &["configure", ""])
-                .status
-                .success()
-        );
-        assert!(!broken.run("rpm", "postinstall", &["1"]).status.success());
-        let broken = broken.with_service();
-        assert!(!broken.run("deb", "preremove", &["remove"]).status.success());
-    }
-
-    #[test]
-    fn legacy_service_is_tolerated_only_when_owned_by_the_old_package() {
-        let pkg_owned = Machine::new(0).with_legacy_service(Some("easytier-desktop-package"));
-        ok(&pkg_owned.run("deb", "preinstall", &["install"]));
-        ok(&pkg_owned.run("rpm", "preinstall", &["1"]));
-        assert!(pkg_owned.calls().is_empty());
-
-        let cli_owned = Machine::new(0).with_legacy_service(None);
-        for (format, args) in [("deb", &["install"][..]), ("rpm", &["1"][..])] {
-            let output = cli_owned.run(format, "preinstall", args);
-            assert!(!output.status.success(), "{format}: {output:?}");
-            assert!(
-                String::from_utf8_lossy(&output.stderr)
-                    .contains("/usr/local/lib/easytier-desk/etd-host uninstall"),
-                "{output:?}"
-            );
+        for (operation, hook) in [("Remove", "preremove"), ("Upgrade", "preupgrade")] {
+            let guard = fs::read_to_string(root.join(format!("edpp-{hook}.hook"))).unwrap();
+            for setting in [
+                format!("Operation = {operation}"),
+                "When = PreTransaction".into(),
+                "AbortOnFail".into(),
+                format!("Exec = {LIB}/{hook}"),
+            ] {
+                assert!(guard.lines().any(|line| line == setting), "{setting}");
+            }
+            assert!(template().contains(&format!("dst: {LIB}/{hook}\n    packager: archlinux")));
         }
-
-        let other_owner = Machine::new(0).with_legacy_service(Some("someone-else"));
-        assert!(
-            !other_owner
-                .run("deb", "preinstall", &["install"])
-                .status
-                .success()
-        );
     }
 
+    // Exercise the actual dispatch on Unix CI without consulting the system
+    // manager or touching the machine. Every operation is a shell function.
+    #[cfg(unix)]
     #[test]
-    fn rpm_defers_service_install_to_posttrans_when_replacing_legacy_package() {
-        let machine = Machine::new(0).with_legacy_service(Some("easytier-desktop-package"));
-        ok(&machine.run("rpm", "preinstall", &["1"]));
-        let post = ok(&machine.run("rpm", "postinstall", &["1"]));
-        assert!(
-            post.contains("deferring service installation to posttrans"),
-            "{post}"
-        );
-        assert!(machine.calls().is_empty());
-
-        // If the legacy package's %preun failed to remove the legacy unit,
-        // %posttrans fails closed without running edpp-host install.
-        let failed = machine.run("rpm", "posttrans", &["0"]);
-        assert!(!failed.status.success());
-        assert!(machine.calls().is_empty());
-
-        // Once the legacy package's %preun removes the legacy unit, %posttrans
-        // installs the new service.
-        fs::remove_file(machine.dir.path().join("legacy-unit")).unwrap();
-        ok(&machine.run("rpm", "posttrans", &["0"]));
-        assert_eq!(machine.calls(), [INSTALL]);
-
-        // With the new unit already present, %posttrans is a no-op.
-        let already = Machine::new(0).with_service();
-        ok(&already.run("rpm", "posttrans", &["0"]));
-        assert!(already.calls().is_empty());
+    fn hook_dispatch_respects_transaction_boundaries() {
+        let source = maintainer();
+        let (functions, dispatch) = source
+            .split_once("if [ ! -d /run/systemd/system ]; then")
+            .unwrap();
+        for (format, hook, args, expected) in [
+            ("deb", "postinstall", "configure", "configure install"),
+            ("deb", "postinstall", "configure 1.0", "configure upgrade"),
+            ("deb", "preremove", "upgrade", ""),
+            ("deb", "preremove", "remove", "remove"),
+            ("deb", "postremove", "purge", "daemon-reload"),
+            ("rpm", "preremove", "1", ""),
+            ("rpm", "postremove", "1", ""),
+            ("rpm", "preremove", "0", "remove"),
+            ("rpm", "posttrans", "1", "configure install"),
+            ("arch", "preupgrade", "", "stop"),
+            ("arch", "preremove", "", "remove"),
+            ("arch", "remove-notice", "1.0", ""),
+        ] {
+            let source = format!(
+                r#"{functions}
+configure() {{ echo "configure $1"; }}
+remove_service() {{ echo remove; }}
+stop_service() {{ echo stop; }}
+systemctl() {{ echo "$1"; }}
+if false; then{dispatch}"#
+            );
+            let rendered = script(&source, format, hook, "1.2.3").unwrap();
+            let output = Command::new("sh")
+                .args(["-c", &rendered, "hook"])
+                .args(args.split_whitespace())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+        }
     }
 }

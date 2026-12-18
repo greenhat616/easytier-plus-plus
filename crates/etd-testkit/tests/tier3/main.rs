@@ -150,8 +150,22 @@ fn msi_wizard_keeps_the_folder_and_speaks_both_languages() {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "installs, upgrades and purges the Debian package on a disposable hosted runner"]
-fn deb_installs_upgrades_rolls_back_and_purges() {
+fn deb_package_lifecycle() {
     run_script("deb.py", "deb_lifecycle");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires root and systemd on a disposable hosted runner"]
+fn arch_package_lifecycle() {
+    run_script("arch.py", "arch_lifecycle");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires root and systemd on a disposable hosted runner"]
+fn rpm_package_lifecycle() {
+    run_script("rpm.py", "rpm_lifecycle");
 }
 
 #[test]

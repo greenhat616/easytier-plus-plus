@@ -1,0 +1,18 @@
+[Unit]
+Description=Easytier++ Host
+After=network.target
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/easytierpp/edpp-host run --mode service
+Restart=on-failure
+TimeoutStopSec=90
+RuntimeDirectory=easytierpp
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ReadOnlyPaths=/usr/lib/easytierpp
+KillMode=control-group
+Delegate=yes
+
+[Install]
+WantedBy=multi-user.target

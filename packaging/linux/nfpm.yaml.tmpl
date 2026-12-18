@@ -4,11 +4,6 @@
 # payload folder, kernel files, maintainer scripts) and runs nfpm once per
 # format (deb, rpm, archlinux).
 #
-# The package owns only /usr/lib/easytierpp, the two /usr/bin links,
-# the desktop entry and the icons. The systemd unit, the protected folder
-# /usr/local/lib/easytierpp, the easytierpp group and the state belong
-# to edpp-host, which the maintainer scripts run (scripts/maintainer.sh); no
-# unit file is packaged.
 name: easytierpp
 arch: @ARCH@
 platform: linux
@@ -28,10 +23,38 @@ conflicts:
 description: |-
   Desktop client for EasyTier mesh networks.
   A GUI (edpp-ui), a command line client (edpp-ctl) and a system service
-  (edpp-host) that runs the pinned EasyTier kernel. Installing the package
-  installs and starts the service; removing it uninstalls the service.
+  (edpp-host) that runs the pinned EasyTier kernel. On Arch, enable the service with
+  systemctl enable --now edpp-host.service.
 
 contents:
+  - src: "@ROOT@/packaging/linux/edpp-host.service"
+    dst: /usr/lib/systemd/system/edpp-host.service
+    file_info:
+      mode: 0644
+  - src: "@SCRIPTS@/package-managed-service"
+    dst: /usr/lib/easytierpp/package-managed-service
+    file_info:
+      mode: 0644
+  - src: "@ROOT@/packaging/linux/edpp-preremove.hook"
+    dst: /usr/share/libalpm/hooks/edpp-preremove.hook
+    packager: archlinux
+    file_info:
+      mode: 0644
+  - src: "@SCRIPTS@/arch-preremove.sh"
+    dst: /usr/lib/easytierpp/preremove
+    packager: archlinux
+    file_info:
+      mode: 0755
+  - src: "@ROOT@/packaging/linux/edpp-preupgrade.hook"
+    dst: /usr/share/libalpm/hooks/edpp-preupgrade.hook
+    packager: archlinux
+    file_info:
+      mode: 0644
+  - src: "@SCRIPTS@/arch-preupgrade.sh"
+    dst: /usr/lib/easytierpp/preupgrade
+    packager: archlinux
+    file_info:
+      mode: 0755
   # The package's own folders, listed so that every format owns them: rpm
   # removes only folders a package lists, and would leave these behind.
   - dst: /usr/lib/easytierpp
@@ -103,6 +126,7 @@ overrides:
       preinstall: "@SCRIPTS@/deb-preinstall.sh"
       postinstall: "@SCRIPTS@/deb-postinstall.sh"
       preremove: "@SCRIPTS@/deb-preremove.sh"
+      postremove: "@SCRIPTS@/deb-postremove.sh"
   rpm:
     depends:
 @RPM_DEPENDS@
@@ -112,6 +136,7 @@ overrides:
       preinstall: "@SCRIPTS@/rpm-preinstall.sh"
       postinstall: "@SCRIPTS@/rpm-postinstall.sh"
       preremove: "@SCRIPTS@/rpm-preremove.sh"
+      postremove: "@SCRIPTS@/rpm-postremove.sh"
   archlinux:
     depends:
 @ARCH_DEPENDS@
@@ -120,7 +145,8 @@ overrides:
       - "vulkan-driver: a Vulkan driver to draw the window"
     scripts:
       postinstall: "@SCRIPTS@/arch-postinstall.sh"
-      preremove: "@SCRIPTS@/arch-preremove.sh"
+      preremove: "@SCRIPTS@/arch-remove-notice.sh"
+      postremove: "@SCRIPTS@/arch-postremove.sh"
 
 archlinux:
   packager: Easytier++

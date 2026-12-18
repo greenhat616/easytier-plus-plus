@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = easytierpp
+
+[Action]
+Description = Preparing Easytier++ service for upgrade
+When = PreTransaction
+Exec = /usr/lib/easytierpp/preupgrade
+AbortOnFail
