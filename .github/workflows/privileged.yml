@@ -327,6 +327,15 @@ jobs:
           dpkg-deb --contents "$deb"
           out="$RUNNER_TEMP/deb-A/x86_64-unknown-linux-gnu"
           arch="$out/easytierpp-0.2.0-1-x86_64.pkg.tar.zst"
+          # Have pacman replace B's unit with an older fragment lacking
+          # all vendor conditions. Keep the verified payload unchanged.
+          if [[ "${{ matrix.suite }}" == arch ]]; then
+            sed '/^ConditionPathExists=/d' packaging/linux/edpp-host.service > "$out/old.service"
+            sed "s|^  - src: \".*/packaging/linux/edpp-host.service\"|  - src: \"$out/old.service\"|" \
+              "$out/nfpm-archlinux.yaml" > "$out/old.yaml"
+            nfpm package --config "$out/old.yaml" --packager archlinux --target "$out/old.pkg.tar.zst"
+            mv "$out/old.pkg.tar.zst" "$arch"
+          fi
           # Every packaged path is root's, and every folder is 0755 (the
           # installed modes are checked by the deb suite).
           check_listing() {

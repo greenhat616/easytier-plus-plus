@@ -36,9 +36,14 @@ def arch_lifecycle():
         deb.upgrade(service, lambda: pacman("-U", b))
         # pacman installs the older files despite a scriptlet error.
         # The pre-transaction hook must stop B and post_upgrade must not start A.
+        assert "ConditionPathExists=" in deb.UNIT.read_text()
         downgrade = pacman("-U", a)
         assert "refusing downgrade" in downgrade.stdout + downgrade.stderr
+        # The A fixture really replaces B's vendor unit with a fragment
+        # lacking its conditions. Reload and request activation explicitly.
+        assert "ConditionPathExists=" not in deb.UNIT.read_text()
         deb.assert_start_blocked()
+        assert deb.systemctl("is-enabled") == "enabled"
         deb.installed(pacman("-U", b))
         deb.assert_native(service)
         deb.policy_upgrade(lambda: pacman("-U", c), "disabled")

@@ -731,6 +731,7 @@ configure() {{ echo "configure $1"; }}
 remove_service() {{ echo remove; }}
 arch_preupgrade() {{ echo stop; }}
 rm() {{ :; }}
+unblock_if_safe() {{ :; }}
 systemctl() {{ echo "$1"; }}
 if false; then{dispatch}"#
             );

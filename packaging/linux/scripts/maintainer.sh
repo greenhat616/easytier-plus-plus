@@ -19,6 +19,10 @@ PENDING=$MAINT/package-gid.pending
 POLICY=$MAINT/package-policy
 REMOVING=$MAINT/package-removing
 MINIMUM=$MAINT/arch-minimum
+DROPINS=/etc/systemd/system/edpp-host.service.d
+GUARD=$DROPINS/zz-easytierpp-transaction.conf
+GUARD_ID=$MAINT/package-guard-id
+DIR_ID=$MAINT/package-dropin-dir-id
 
 fail() {
     echo "easytierpp: $*" >&2
@@ -115,6 +119,68 @@ save_record() {
     tmp=$(mktemp "$MAINT/.package-XXXXXX")
     printf '%s\n' "$2" > "$tmp"
     mv -T "$tmp" "$1"
+}
+
+# Keep an independent guard in /etc across vendor unit replacement and
+# reboots. An ExecCondition exit of 1 skips activation without restarting.
+# Never overwrite an admin file, or unlink a replacement on recovery.
+check_guard() {
+    protected "$GUARD_ID"
+    protected "$GUARD"
+    [ "$(stat -c %d:%i "$GUARD")" = "$(cat "$GUARD_ID")" ] ||
+        fail "transaction drop-in replaced"
+}
+
+block_activation() {
+    if [ ! -d "$DROPINS" ]; then
+        mkdir -m 0755 "$DROPINS"
+        save_record "$DIR_ID" "$(stat -c %d:%i "$DROPINS")"
+    fi
+    protected "$DROPINS"
+    if [ ! -e "$GUARD" ] && [ ! -L "$GUARD" ]; then
+        conf=$(mktemp "$DROPINS/.transaction-XXXXXX")
+        # Fail before systemd creates RuntimeDirectory. Even if an admin
+        # resets assertions, the verified ExecCondition still skips the host.
+        printf '[Unit]\nAssertPathExists=!%s\n[Service]\nExecCondition=/usr/bin/false\n' "$GUARD" > "$conf"
+        chmod 0644 "$conf"
+        save_record "$GUARD_ID" "$(stat -c %d:%i "$conf")"
+        ln -T "$conf" "$GUARD"
+        rm "$conf"
+    fi
+    check_guard
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        [ "$(property LoadState)" != masked ] || return 0
+        # A later drop-in may reset the list. Check the manager's effective
+        # command before stopping the process or letting ALPM replace files.
+        case "$(property ExecCondition)" in
+            *"{ path=/usr/bin/false ; argv[]=/usr/bin/false ; ignore_errors=no ; "*) ;;
+            *) fail "systemd did not load the transaction guard" ;;
+        esac
+    fi
+}
+
+unblock_if_safe() {
+    if [ -e "$MINIMUM" ] || [ -e "$REMOVING" ]; then
+        return
+    fi
+    if [ -e "$GUARD_ID" ]; then
+        if [ -e "$GUARD" ] || [ -L "$GUARD" ]; then
+            check_guard
+            rm "$GUARD"
+        fi
+        rm "$GUARD_ID"
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+    fi
+    if [ -e "$DIR_ID" ]; then
+        protected "$DIR_ID"
+        if [ -d "$DROPINS" ] && [ "$(stat -c %d:%i "$DROPINS")" = "$(cat "$DIR_ID")" ]; then
+            rmdir --ignore-fail-on-non-empty "$DROPINS"
+        fi
+        rm "$DIR_ID"
+    fi
 }
 
 check_previous() {
@@ -281,7 +347,7 @@ configure() {
         fail "legacy service still registered"
     current=$(policy "$UNIT")
     case "$current" in
-        masked*) ensure_group; rm -f "$POLICY" "$MINIMUM"; return ;;
+        masked*) ensure_group; rm -f "$POLICY" "$MINIMUM"; unblock_if_safe; return ;;
     esac
     verify_unit "$UNIT" "$VENDOR" "$HOST"
     [ ! -e "$REMOVING" ] || fail "retry the interrupted removal first"
@@ -302,6 +368,7 @@ configure() {
         esac
     fi
     rm -f "$MINIMUM"
+    unblock_if_safe
     case "$run" in
         active|enabled|enabled-runtime) start_service ;;
         *) echo "easytierpp: service left stopped; to start run systemctl start $UNIT" ;;
@@ -316,11 +383,11 @@ remove_service() {
         masked*) ;;
         *) verify_unit "$UNIT" "$VENDOR" "$HOST" ;;
     esac
-    # systemd evaluates ConditionPathExists on every start, including
-    # dependency activation. Retain the guard through postrm's daemon-reload.
+    # Retain the guard through postrm's daemon-reload.
     # On a rejected removal the admin's enable links have not been changed.
     save_record "$REMOVING" "$BUILD"
-    trap 'rm -f "$REMOVING"' EXIT
+    trap 'rm -f "$REMOVING"; unblock_if_safe' EXIT
+    block_activation
     stop_service
     [ "$(version "$HOST")" = "$BUILD" ] || fail "repair the package before removal"
     "$HOST" cleanup-runtime || fail "runtime cleanup incomplete; keep credentials and retry removal"
@@ -339,9 +406,10 @@ arch_preupgrade() {
     [ -n "${previous:-}" ] || fail "repair missing package image"
     if [ ! -e "$MINIMUM" ]; then
         save_record "$MINIMUM" "$previous"
-        trap 'rm -f "$MINIMUM"' EXIT
+        trap 'rm -f "$MINIMUM"; unblock_if_safe' EXIT
     fi
-    stop_service
+    block_activation
+    if [ -d /run/systemd/system ]; then stop_service; fi
     trap - EXIT
 }
 
@@ -355,6 +423,7 @@ case "$FORMAT:$HOOK:${1:-}" in
             prior=$(printf '%s\n' "${2%-*}" | sed -E 's/(beta|rc)/-\1/')
             if ! printf '%s\n' "$prior" "$BUILD" | tr '-' '~' | sort -VC; then
                 save_record "$MINIMUM" "$prior"
+                block_activation
                 fail "refusing downgrade from $prior to $BUILD"
             fi
         fi ;;
@@ -362,6 +431,10 @@ esac
 
 if [ ! -d /run/systemd/system ]; then
     case "$FORMAT:$HOOK:${1:-}" in
+        arch:preupgrade:*)
+            # Preserve boot protection when updating a previously active
+            # system offline. A file-only container has no runtime record.
+            if [ -e "$RECORD" ]; then arch_preupgrade; fi ;;
         arch:postupgrade:*)
             if [ -e "$MINIMUM" ]; then
                 protected "$MINIMUM"
@@ -369,6 +442,7 @@ if [ ! -d /run/systemd/system ]; then
                 no_downgrade "$minimum"
                 [ "$(version "$HOST")" = "$BUILD" ] || fail "package build mismatch"
                 rm "$MINIMUM"
+                unblock_if_safe
             fi ;;
         deb:preremove:remove|rpm:preremove:0|arch:preremove:*)
             if [ -e "$RECORD" ] || [ -e "$MAINT/packaged-runtime.json" ]; then
@@ -391,5 +465,6 @@ case "$FORMAT:$HOOK:${1:-}" in
     deb:preremove:remove|rpm:preremove:0|arch:preremove:*) remove_service ;;
     deb:postremove:remove|deb:postremove:purge|rpm:postremove:0|arch:postremove:*)
         systemctl daemon-reload
-        rm -f "$REMOVING" "$POLICY" "$MINIMUM" ;;
+        rm -f "$REMOVING" "$POLICY" "$MINIMUM"
+        unblock_if_safe ;;
 esac

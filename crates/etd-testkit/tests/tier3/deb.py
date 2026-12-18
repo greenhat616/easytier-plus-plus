@@ -29,6 +29,7 @@ ICONS.append(Path("/usr/share/icons/hicolor/scalable/apps/easytierpp.svg"))
 UNIT = Path("/usr/lib/systemd/system/edpp-host.service")
 LOCAL_UNIT = Path("/etc/systemd/system") / UNIT.name
 MARKER = PAYLOAD / "package-managed-service"
+GUARD = LOCAL_UNIT.with_name(UNIT.name + ".d") / "zz-easytierpp-transaction.conf"
 MAINTENANCE = Path("/var/lib/easytierpp-maintenance")
 APT = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
 
@@ -112,6 +113,7 @@ def package_files_absent():
                  Path("/var/lib/easytierpp"), MAINTENANCE / "package-gid",
                  MAINTENANCE / "package-gid.pending", MAINTENANCE / "package-removing",
                  MAINTENANCE / "package-policy", MAINTENANCE / "arch-minimum",
+                 GUARD, MAINTENANCE / "package-guard-id", MAINTENANCE / "package-dropin-dir-id",
                  MAINTENANCE / "packaged-runtime.json"] if p.exists() or p.is_symlink()]
     assert not leftovers, f"package files remain: {leftovers}"
     assert command("getent", "group", PACKAGE, check=False).returncode == 2
@@ -124,6 +126,7 @@ def systemctl(*args, check=True):
 def assert_native(service):
     package_files_present()
     assert not LOCAL_UNIT.exists() and not Path("/usr/local/lib/easytierpp").exists()
+    assert not GUARD.exists()
     assert not (MAINTENANCE / "lifecycle.json").exists()
     assert json.loads((MAINTENANCE / "packaged-runtime.json").read_text()) == "Ready"
     assert systemctl("show", "--value", "-p", "FragmentPath") == str(UNIT)
@@ -187,9 +190,10 @@ def policy_upgrade(install, policy):
 
 def assert_start_blocked():
     command("systemctl", "daemon-reload")
+    assert GUARD.is_file()
+    assert "argv[]=/usr/bin/false ; ignore_errors=no" in systemctl("show", "--value", "-p", "ExecCondition")
     systemctl("start", check=False)
     assert systemctl("is-active", check=False) == "inactive"
-    assert systemctl("show", "--value", "-p", "ConditionResult") == "no"
     assert systemctl("show", "--value", "-p", "MainPID") == "0"
 
 
@@ -214,7 +218,7 @@ def cleanup_retry(service, remove):
     try:
         assert remove().returncode != 0, "package manager ignored failed cleanup"
         assert digest(ledger) == before and not index.exists()
-        assert not (MAINTENANCE / "package-removing").exists()
+        assert not (MAINTENANCE / "package-removing").exists() and not GUARD.exists()
         assert systemctl("is-enabled") == "enabled"
         package_files_present()
     finally:
@@ -222,14 +226,14 @@ def cleanup_retry(service, remove):
 
 
 @contextmanager
-def override(text):
+def override(text, name="test.conf"):
     directory = Path("/run/systemd/system/edpp-host.service.d")
     directory.mkdir()
-    dropin = directory / "test.conf"
+    dropin = directory / name
     dropin.write_text(text)
     command("systemctl", "daemon-reload")
     try:
-        yield
+        yield dropin
     finally:
         dropin.unlink()
         directory.rmdir()
@@ -284,11 +288,25 @@ def published_migration(service, deb):
     systemctl("enable")
     assert_native(service)
 
+    # An effective reset of the independent guard must abort before stop.
+    pid = systemctl("show", "--value", "-p", "MainPID")
+    prerm = "/var/lib/dpkg/info/easytierpp.prerm"
+    with override("[Service]\nExecCondition=\n", "zzzz-admin.conf") as admin:
+        refused = command("sh", prerm, "remove", check=False)
+        assert refused.returncode != 0 and "did not load the transaction guard" in refused.stderr
+        assert admin.read_text() == "[Service]\nExecCondition=\n" and not GUARD.exists()
+        assert systemctl("show", "--value", "-p", "MainPID") == pid
+        assert systemctl("is-enabled") == "enabled"
+
     interrupt_hook("prerm", "remove", "groupdel easytierpp")
     assert (MAINTENANCE / "package-gid").read_text().strip() == gid
-    command("sh", "/var/lib/dpkg/info/easytierpp.prerm", "remove", timeout=300)
-    assert_start_blocked()
-    assert not service.state.exists()
+    # A normal admin override can clear every vendor condition. Exercise
+    # an explicit activation after cleanup while the unit is still present.
+    with override("[Unit]\nConditionPathExists=\n") as admin:
+        command("sh", prerm, "remove", timeout=300)
+        assert_start_blocked()
+        assert admin.read_text() == "[Unit]\nConditionPathExists=\n"
+        assert not service.state.exists() and not Path("/run/easytierpp").exists()
     installed(run("dpkg", "--purge", PACKAGE, name="finish-removal"))
     package_files_absent()
 
