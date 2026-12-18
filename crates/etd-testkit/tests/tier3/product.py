@@ -140,7 +140,7 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
         # independent foreign anchor alive across the complete product
         # install/uninstall comparison; never exempt its native state.
         native_keys = (lifetime.enter_context(foreign.macos())
-                       if with_fixtures and configuration is not None and sys.platform == "darwin"
+                       if with_fixtures and sys.platform == "darwin"
                        else None)
         lifetime.enter_context(service.installed(fixture_tunnel=with_fixtures and os.name == "nt"))
         stack = lifetime.enter_context(ExitStack())
