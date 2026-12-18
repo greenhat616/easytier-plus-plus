@@ -22,8 +22,11 @@
     <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
     <!-- MSI ignores ProductVersion's fourth field. Compare fixed-width
          ranks from the machine registration before RemoveExistingProducts. -->
+    <!-- Keep package metadata beside the host's private boot marker root.
+         Creating that root through MSI would inherit SOFTWARE permissions
+         and prevent the service from authenticating its boot marker. -->
     <Property Id="ETD_INSTALLED_SERVICE_RANK">
-      <RegistrySearch Root="HKLM" Key="SOFTWARE\EasytierPP\Package"
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\EasytierPP.Package"
                       Name="Rank" Type="raw" Bitness="always64" />
     </Property>
     <Property Id="ETD_SERVICE_START">
@@ -92,7 +95,7 @@
                         Arguments="run --mode service" Vital="yes" />
         <ServiceControl Id="HostControl" Name="edpp-host" Stop="both"
                         Remove="uninstall" Wait="yes" />
-        <RegistryKey Root="HKLM" Key="SOFTWARE\EasytierPP\Package">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\EasytierPP.Package">
           <RegistryValue Name="Rank" Type="string" Value="@RANK@" />
           <RegistryValue Name="InitialUser" Type="string" Value="[ETD_ALLOW_USER]" />
         </RegistryKey>
@@ -102,7 +105,7 @@
            the transaction when preserving a manual or disabled service. -->
       <Component Id="AutoStartHost" Transitive="yes"
                  Condition="NOT ETD_INSTALLED_SERVICE_RANK OR NOT (ETD_SERVICE_START = &quot;#3&quot; OR ETD_SERVICE_START = &quot;#4&quot;)">
-        <RegistryValue Root="HKLM" Key="SOFTWARE\EasytierPP\Package" Name="AutoStart"
+        <RegistryValue Root="HKLM" Key="SOFTWARE\EasytierPP.Package" Name="AutoStart"
                        Type="integer" Value="1" KeyPath="yes" />
         <ServiceControl Id="HostStart" Name="edpp-host" Start="install" Wait="yes" />
       </Component>

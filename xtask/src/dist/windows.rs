@@ -469,6 +469,16 @@ mod tests {
     }
 
     #[test]
+    fn msi_does_not_create_the_hosts_private_boot_marker_parent() {
+        let actions = include_str!("../../../packaging/windows/service.ps1");
+        for source in [template().as_str(), actions] {
+            let source = source.to_ascii_lowercase();
+            assert!(!source.contains(r"software\easytierpp\"));
+            assert!(source.contains(r"software\easytierpp.package"));
+        }
+    }
+
+    #[test]
     fn native_service_control_brackets_runtime_cleanup() {
         let text = template();
         for required in [

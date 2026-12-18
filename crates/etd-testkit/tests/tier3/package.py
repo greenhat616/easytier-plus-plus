@@ -104,6 +104,24 @@ def url_handler():
         return None
 
 
+def startup_diagnostics():
+    """Report startup milestones and SCM errors after Windows Installer rolls back."""
+    state = MAINTENANCE.with_name("EasytierPP")
+    for path in (MAINTENANCE / "packaged-runtime.json", MAINTENANCE / "lifecycle.json",
+                 state / "repair-index.json", state / "ledger.sqlite3"):
+        print(f"  {path.name} present: {path.is_file()}", flush=True)
+    events = command(POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", r"""
+        $filter = @{LogName='System'; ProviderName='Service Control Manager'
+                    StartTime=(Get-Date).AddMinutes(-15); Level=2}
+        Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue |
+            Where-Object { $_.Properties[0].Value -in 'edpp-host','Easytier++' } |
+            Select-Object -First 5 | ForEach-Object {
+                "SCM $($_.Id): " + ($_.Message -replace '[\r\n]+',' ')
+            }
+    """, check=False)
+    print(events.stdout, flush=True)
+
+
 def msiexec(action, target, name, *properties):
     LOGS.mkdir(parents=True, exist_ok=True)
     log = LOGS / f"{name}.log"
@@ -120,6 +138,8 @@ def msiexec(action, target, name, *properties):
             continue
         if "WixQuietExec" in line or "Return value 3" in line or "Product: Easytier++" in line:
             print(f"  {line.strip()[:400]}", flush=True)
+    if result.returncode and "Error 1920" in text:
+        startup_diagnostics()
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\EasytierPP.MsiPreflight") as key:
             winreg.QueryValueEx(key, "Evidence")
