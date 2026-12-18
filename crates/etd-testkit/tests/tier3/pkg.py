@@ -28,10 +28,37 @@ TOOL = ROOT / "uninstall"
 RECEIPTS = ["org.easytier.easytierpp." + part for part in ("service", "gui")]
 
 
-def install(pkg, success=True):
+def diagnostic_tail(text):
+    lines = [line[:500] for line in text.splitlines()
+             if not re.search(r"secret|password|token|credential|keychain|authorization", line, re.IGNORECASE)]
+    return "\n".join(lines[-40:])
+
+
+def install(pkg, success=True, *, rejection=None):
+    log = Path("/var/log/install.log")
+    before = log.stat() if log.exists() else None
+
+    def transaction_log():
+        if not log.exists():
+            return ""
+        with log.open("rb") as stream:
+            current = os.fstat(stream.fileno())
+            same = before and before.st_ino == current.st_ino and before.st_size <= current.st_size
+            start = before.st_size if same else 0
+            stream.seek(max(start, current.st_size - 128 * 1024))
+            lines = stream.read().decode(errors="replace").splitlines()
+        return diagnostic_tail("\n".join(line for line in lines if re.search(
+            r"easytier|edpp-host|preinstall|postinstall|package_script_service|installer\[", line, re.IGNORECASE)))
+
     result = command("/usr/sbin/installer", "-pkg", pkg, "-target", "/", check=False, timeout=360)
     print(f"{pkg.name}: installer exit {result.returncode}", flush=True)
-    assert (result.returncode == 0) == success, result.stdout[-500:]
+    if result.returncode:
+        print(diagnostic_tail(result.stdout + "\n" + result.stderr), flush=True)
+        print(f"{log} (this transaction):\n{transaction_log()}", flush=True)
+    assert (result.returncode == 0) == success
+    if rejection:
+        eventually("specific installer refusal: " + rejection, transaction_log,
+                   lambda tail: "Easytier++: " + rejection in tail, timeout=5)
 
 
 def pid():
@@ -101,7 +128,7 @@ def lifecycle():
         cli.host.rename(original_image)
         try:
             shutil.copy2(original_image, cli.host)
-            install(first, success=False)
+            install(first, success=False, rejection="running service differs from installed file")
             assert psutil.pid_exists(previous)
         finally:
             original_image.replace(cli.host)
@@ -110,13 +137,11 @@ def lifecycle():
         # A foreign file, even below a known directory, must stop the handoff.
         extra = cli.cores / ".administrator-file"
         extra.write_bytes(b"keep")
-        install(first, success=False)
+        install(first, success=False, rejection="unexpected old kernel directory")
         assert extra.read_bytes() == b"keep" and install_key(index) == old
-        extra.unlink()
-        stopped()
-        cli.start()
+        assert pid() == previous
         serving(cli)
-        previous = pid()
+        extra.unlink()
         install(first)
         assert verify(service, first) != previous
         assert install_key(index) != old and not serving(service)["instances"]

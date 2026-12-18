@@ -55,8 +55,9 @@ verify_version() {
     check_version "$build"
 }
 
-# The legacy command removes its whole install directory. Validate all
-# descendants (including hidden entries) after shutdown, before handing off.
+# Reject additions to the installation and kernel directories before
+# disrupting a working service. Repeat after shutdown, including runtime
+# files that can change while the service is live.
 check_tree() {
     local dir=$1 binary=$2 file relative sha
     shopt -s nullglob dotglob
@@ -66,9 +67,6 @@ check_tree() {
             state|run|cores) directory "$file" ;;
             *) fail "move additional files out of the old installation before retrying" ;;
         esac
-    done
-    for file in "$dir"/run/*; do
-        [[ ${file##*/} == host.sock && -S $file && ! -L $file ]] || fail "unexpected old IPC file"
     done
     for file in "$dir"/cores/*; do
         sha=${file##*/}
@@ -80,6 +78,13 @@ check_tree() {
             regular "$relative"
             [[ $(shasum -a 256 "$relative" | cut -d' ' -f1) == "$sha" ]] || fail "changed old kernel"
         done
+    done
+    if [[ $3 == preflight ]]; then
+        shopt -u nullglob dotglob
+        return
+    fi
+    for file in "$dir"/run/*; do
+        [[ ${file##*/} == host.sock && -S $file && ! -L $file ]] || fail "unexpected old IPC file"
     done
     for file in "$dir"/state/*; do
         relative=${file##*/}
@@ -129,6 +134,7 @@ inspect() {
     if present "$image" || present "$daemon/$label.plist" || present "$journal" || present "$dir/state"; then
         regular "$journal"
         verify_version "$pid" "$image" "$dir" "$label"
+        check_tree "$dir" "$3" preflight
     fi
 }
 
@@ -143,8 +149,8 @@ inspect "$root" edpp-host edpp-host "$current_pid"
 begin_transaction "$installing"
 stop_job easytier-desk-host "$legacy_pid"
 stop_job edpp-host "$current_pid"
-if present "$legacy-maintenance/lifecycle.json"; then check_tree "$legacy" etd-host; fi
-if present "$maintenance/lifecycle.json"; then check_tree "$root" edpp-host; fi
+if present "$legacy-maintenance/lifecycle.json"; then check_tree "$legacy" etd-host stopped; fi
+if present "$maintenance/lifecycle.json"; then check_tree "$root" edpp-host stopped; fi
 for dir in "$legacy" "$root"; do
     if present "$dir-maintenance/lifecycle.json"; then
         if [[ $dir == "$legacy" ]]; then
