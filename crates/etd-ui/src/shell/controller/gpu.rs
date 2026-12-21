@@ -1,25 +1,25 @@
-//! Lets the platform release its GPU device while no window is open.
-//!
-//! Closing the last window leaves only the tray, yet GPUI keeps its DirectX
-//! device, the graphics driver and the driver's threads, which wake the
-//! process dozens of times a second (topic#143). Once no window is left the
-//! controller asks GPUI to go headless, and it asks for windowing again just
-//! before a window opens. Upstream `gpui-fast-windows` 0.1.22 lets go
-//! of the device on that switch.
-//!
-//! Windows only. On macOS headless means the accessory activation policy, which
-//! would hide the Dock icon whenever the window is closed; on Linux the saving
-//! has not been measured. Both keep their windowing as before.
+//! Release the GPU in tray-only mode. Windows detaches D3D11 immediately,
+//! while Linux drops the wgpu context and display connection between event
+//! loop iterations. On macOS headless mode would also hide the Dock icon.
 
 use super::UiController;
 use crate::i18n::t;
-use gpui_kit::App;
+use gpui_kit::{App, AsyncApp, GraphicalEnvironment, Task, WindowingRequest};
+use std::cell::Cell;
+
+#[derive(Clone, Default)]
+pub(super) enum Gpu {
+    #[default]
+    Windowed,
+    Releasing(async_channel::Receiver<()>),
+    Headless,
+    Restoring(async_channel::Receiver<()>),
+}
 
 impl UiController {
-    /// Releases the GPU once no window is left. Called after a window closed;
-    /// does nothing while another window is open or the app is exiting.
     pub(super) fn release_gpu_when_idle(&self, cx: &mut App) {
-        if self.gpu_released.get()
+        if !cfg!(any(target_os = "windows", target_os = "linux"))
+            || !matches!(*self.gpu.borrow(), Gpu::Windowed)
             || !cx.windows().is_empty()
             || self.pending_window.get().is_some()
             || self.pending_members.get().is_some()
@@ -27,33 +27,80 @@ impl UiController {
         {
             return;
         }
-        if let Some(result) = imp::go_headless(cx) {
-            match result {
-                Ok(()) => self.gpu_released.set(true),
-                Err(error) => tracing::info!(%error, "kept the GPU device"),
-            }
-        }
+        self.release_gpu(cx.request_windowing(WindowingRequest::Headless), cx);
     }
 
-    /// Brings the GPU back if [`Self::release_gpu_when_idle`] released it.
-    /// Every window opens through this first: a headless platform cannot draw.
-    pub(super) fn ensure_windowed(&self, cx: &mut App) -> anyhow::Result<()> {
-        if !self.gpu_released.get() {
-            return Ok(());
-        }
-        match imp::go_windowed(cx) {
-            Some(Ok(())) => {
-                self.gpu_released.set(false);
-                Ok(())
+    fn release_gpu(&self, task: Task<anyhow::Result<()>>, cx: &mut App) {
+        let (done, wait) = async_channel::bounded(1);
+        *self.gpu.borrow_mut() = Gpu::Releasing(wait);
+        let gpu = self.gpu.clone();
+        cx.spawn(async move |_| {
+            *gpu.borrow_mut() = match task.await {
+                Ok(()) => Gpu::Headless,
+                Err(error) => {
+                    tracing::info!(%error, "kept the GPU device");
+                    Gpu::Windowed
+                }
+            };
+            done.close();
+        })
+        .detach();
+    }
+
+    /// Both windows wait on the same switch. Closing the channel wakes all
+    /// waiters, including an open requested while release was still pending.
+    pub(super) async fn ensure_windowed(
+        &self,
+        pending: &Cell<Option<u64>>,
+        generation: u64,
+        cx: &AsyncApp,
+    ) -> bool {
+        while pending.get() == Some(generation) {
+            let gpu = self.gpu.borrow().clone();
+            match gpu {
+                Gpu::Windowed => return true,
+                Gpu::Releasing(wait) => {
+                    let _ = wait.recv().await;
+                }
+                Gpu::Restoring(wait) => {
+                    let _ = wait.recv().await;
+                    return matches!(*self.gpu.borrow(), Gpu::Windowed);
+                }
+                Gpu::Headless => cx.update(|cx| {
+                    let request = WindowingRequest::Windowed(GraphicalEnvironment::detect());
+                    self.restore_gpu(cx.request_windowing(request), cx);
+                }),
             }
-            Some(Err(error)) => {
-                self.report_window_unavailable(&error, cx);
-                Err(error.context("could not bring the GPU back"))
-            }
-            None => Err(anyhow::anyhow!(
-                "the platform did not finish switching back to windowed"
-            )),
         }
+        false
+    }
+
+    fn restore_gpu(&self, task: Task<anyhow::Result<()>>, cx: &mut App) {
+        let (done, wait) = async_channel::bounded(1);
+        *self.gpu.borrow_mut() = Gpu::Restoring(wait);
+        let ctrl = self.clone();
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            cx.update(|cx| {
+                match result {
+                    Ok(()) => {
+                        *ctrl.gpu.borrow_mut() = Gpu::Windowed;
+                        // Every opener could have been cancelled during the switch.
+                        ctrl.release_gpu_when_idle(cx);
+                    }
+                    Err(error) => {
+                        *ctrl.gpu.borrow_mut() = Gpu::Headless;
+                        if ctrl.pending_window.get().is_some()
+                            || ctrl.pending_members.get().is_some()
+                        {
+                            ctrl.report_window_unavailable(&error, cx);
+                        }
+                    }
+                }
+                done.close();
+            });
+        })
+        .detach();
     }
 
     /// Only the tray is left, so a failed reopen is reported as a desktop
@@ -71,50 +118,7 @@ impl UiController {
     }
 }
 
-#[cfg(target_os = "windows")]
-mod imp {
-    use std::{
-        future::Future as _,
-        pin::pin,
-        task::{Context, Poll, Waker},
-    };
-
-    use gpui_kit::{App, GraphicalEnvironment, Task, WindowingRequest};
-
-    pub(super) fn go_headless(cx: &mut App) -> Option<anyhow::Result<()>> {
-        now(cx.request_windowing(WindowingRequest::Headless))
-    }
-
-    pub(super) fn go_windowed(cx: &mut App) -> Option<anyhow::Result<()>> {
-        now(cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect())))
-    }
-
-    /// The Windows platform switches before `request_windowing` returns and
-    /// hands back a ready task; read it without waiting. `None` if it was not
-    /// ready, which this platform never does.
-    fn now<T: 'static>(task: Task<T>) -> Option<T> {
-        let mut task = pin!(task);
-        match task.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(value) => Some(value),
-            Poll::Pending => None,
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-mod imp {
-    use gpui_kit::App;
-
-    pub(super) fn go_headless(_: &mut App) -> Option<anyhow::Result<()>> {
-        None
-    }
-
-    pub(super) fn go_windowed(_: &mut App) -> Option<anyhow::Result<()>> {
-        Some(Ok(()))
-    }
-}
-
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod tests {
     use super::UiController;
     use crate::{
@@ -183,26 +187,114 @@ mod tests {
         }
     }
 
+    fn hidden_controller(cx: &mut gpui_kit::App) -> UiController {
+        gpui_kit::init(cx);
+        crate::theme::install_palette(cx);
+        let (commands, _) = async_channel::unbounded();
+        let (_, states) = async_channel::bounded(1);
+        let ctrl = UiController::new_for_window(
+            etd_app::AppBridge { commands, states },
+            None,
+            Box::new(NoTray),
+            Arc::new(NoService),
+            false,
+            std::rc::Rc::new(|_| {}),
+            cx,
+        );
+        ctrl.model
+            .update(cx, |m, _| m.mode = Some(etd_app::ui_prefs::UiMode::Simple));
+        let generation = ctrl.window_tray_snapshot().generation();
+        ctrl.handle_window_input(WindowInput::WindowGone { generation }, cx);
+        ctrl
+    }
+
     #[gpui_kit::test]
-    fn pending_main_and_members_opens_cancel_and_do_not_duplicate(cx: &mut TestAppContext) {
+    fn open_during_release_waits_and_cancelled_generations_stay_closed(cx: &mut TestAppContext) {
+        let (finish, wait) = async_channel::bounded(1);
         let ctrl = cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::theme::install_palette(cx);
-            let (commands, _) = async_channel::unbounded();
-            let (_, states) = async_channel::bounded(1);
-            let ctrl = UiController::new_for_window(
-                etd_app::AppBridge { commands, states },
-                None,
-                Box::new(NoTray),
-                Arc::new(NoService),
-                false,
-                std::rc::Rc::new(|_| {}),
+            let ctrl = hidden_controller(cx);
+            let task = cx.spawn(async move |_| wait.recv().await.unwrap());
+            ctrl.release_gpu(task, cx);
+            ctrl.handle_window_input(WindowInput::ShowRequested, cx);
+            ctrl.open_members(cx);
+            ctrl
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.windows().is_empty());
+            ctrl.handle_window_input(WindowInput::CloseRequested, cx);
+            ctrl.close_members(cx);
+            assert!(matches!(*ctrl.gpu.borrow(), super::Gpu::Releasing(_)));
+            ctrl.handle_window_input(WindowInput::ShowRequested, cx);
+        });
+        finish
+            .try_send(Err(anyhow::anyhow!("release refused")))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert!(ctrl.members_window().is_none());
+            assert_eq!(
+                ctrl.active_window.borrow().unwrap().0,
+                ctrl.window_tray_snapshot().generation()
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn both_windows_wait_for_restore_and_exit_cancels_both(cx: &mut TestAppContext) {
+        let (finish, wait) = async_channel::bounded(1);
+        let ctrl = cx.update(|cx| {
+            let ctrl = hidden_controller(cx);
+            let task = cx.spawn(async move |_| wait.recv().await.unwrap());
+            ctrl.restore_gpu(task, cx);
+            ctrl.handle_window_input(WindowInput::ShowRequested, cx);
+            ctrl.open_members(cx);
+            ctrl
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.windows().is_empty());
+            assert!(ctrl.pending_window.get().is_some());
+            assert!(ctrl.pending_members.get().is_some());
+            ctrl.next_window_action(
+                WindowInput::ExitRequested(etd_app::window_tray::ExitReason::AppMenu),
                 cx,
             );
-            ctrl.model
-                .update(cx, |m, _| m.mode = Some(etd_app::ui_prefs::UiMode::Simple));
-            let generation = ctrl.window_tray_snapshot().generation();
-            ctrl.handle_window_input(WindowInput::WindowGone { generation }, cx);
+            ctrl.release_gpu_when_idle(cx);
+            assert!(matches!(*ctrl.gpu.borrow(), super::Gpu::Restoring(_)));
+        });
+        finish.try_send(Ok(())).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.windows().is_empty());
+            assert!(ctrl.pending_window.get().is_none());
+            assert!(ctrl.pending_members.get().is_none());
+            assert!(matches!(*ctrl.gpu.borrow(), super::Gpu::Windowed));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn losing_the_tray_during_a_failed_restore_does_not_loop(cx: &mut TestAppContext) {
+        let ctrl = cx.update(|cx| {
+            let ctrl = hidden_controller(cx);
+            ctrl.set_desktop_platform(Arc::new(Toasts::default()), cx);
+            *ctrl.gpu.borrow_mut() = super::Gpu::Headless;
+            ctrl.handle_window_input(WindowInput::TrayAvailability(false), cx);
+            ctrl
+        });
+        cx.run_until_parked();
+        assert!(ctrl.window_tray_snapshot().is_exiting());
+        assert!(ctrl.pending_window.get().is_none());
+    }
+
+    #[gpui_kit::test]
+    fn pending_main_and_members_opens_cancel_and_do_not_duplicate(cx: &mut TestAppContext) {
+        let (finish, wait) = async_channel::bounded(1);
+        let ctrl = cx.update(|cx| {
+            let ctrl = hidden_controller(cx);
+            let task = cx.spawn(async move |_| wait.recv().await.unwrap());
+            ctrl.restore_gpu(task, cx);
             ctrl.handle_window_input(WindowInput::ShowRequested, cx);
             assert!(ctrl.pending_window.get().is_some());
             assert!(cx.windows().is_empty());
@@ -221,6 +313,9 @@ mod tests {
             assert!(ctrl.pending_invitation.borrow().is_some());
             ctrl
         });
+        cx.run_until_parked();
+        cx.update(|cx| assert!(cx.windows().is_empty()));
+        finish.try_send(Ok(())).unwrap();
         cx.run_until_parked();
         cx.update(|cx| {
             assert_eq!(cx.windows().len(), 1);
@@ -270,23 +365,9 @@ mod tests {
     fn a_failed_reopen_is_reported_and_left_to_the_next_click(cx: &mut TestAppContext) {
         let toasts = Arc::new(Toasts::default());
         let ctrl = cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::theme::install_palette(cx);
-            let (commands, _) = async_channel::unbounded();
-            let (_, states) = async_channel::bounded(1);
-            let ctrl = UiController::new_for_window(
-                etd_app::AppBridge { commands, states },
-                None,
-                Box::new(NoTray),
-                Arc::new(NoService),
-                false,
-                std::rc::Rc::new(|_| {}),
-                cx,
-            );
+            let ctrl = hidden_controller(cx);
             ctrl.set_desktop_platform(toasts.clone(), cx);
-            let generation = ctrl.window_tray_snapshot().generation();
-            ctrl.handle_window_input(WindowInput::WindowGone { generation }, cx);
-            ctrl.gpu_released.set(true);
+            *ctrl.gpu.borrow_mut() = super::Gpu::Headless;
             ctrl
         });
 
@@ -294,7 +375,7 @@ mod tests {
         assert!(matches!(action, Some(WindowAction::OpenWindow { .. })));
         cx.run_until_parked();
         cx.update(|cx| assert!(cx.windows().is_empty()));
-        assert!(ctrl.gpu_released.get());
+        assert!(matches!(*ctrl.gpu.borrow(), super::Gpu::Headless));
         assert_eq!(
             ctrl.window_tray_snapshot().visibility(),
             Visibility::HiddenToTray
