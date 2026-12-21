@@ -34,6 +34,7 @@ tracing-subscriber = { workspace = true, features = ["ansi", "env-filter", "fmt"
 tray-icon = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+gpui-fast-platform = { workspace = true, features = ["windows-manifest-provided-by-host"] }
 raw-window-handle = "0.6.2"
 
 [target.'cfg(windows)'.build-dependencies]

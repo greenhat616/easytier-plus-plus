@@ -314,17 +314,22 @@ impl UiController {
         {
             return;
         }
-        if let Err(error) = self.ensure_windowed(cx) {
-            tracing::warn!(%error, "cannot open the members window");
-            return;
-        }
         let generation = self.members_generation.get().wrapping_add(1);
         self.members_generation.set(generation);
         self.pending_members.set(Some(generation));
         let ctrl = self.clone();
         cx.spawn(async move |cx| {
+            let ready = ctrl
+                .ensure_windowed(&ctrl.pending_members, generation, cx)
+                .await;
             let open = cx.update(|cx| {
                 if ctrl.pending_members.get() != Some(generation) {
+                    return None;
+                }
+                if !ready {
+                    ctrl.pending_members.set(None);
+                    ctrl.sync_pro_watches(cx);
+                    ctrl.sync_members(cx);
                     return None;
                 }
                 let opened_ctrl = ctrl.clone();

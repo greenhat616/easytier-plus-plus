@@ -108,8 +108,7 @@ pub struct UiController {
     watched_members: Rc<RefCell<Option<InstanceId>>>,
     pro_watches: Rc<RefCell<pro::ProWatches>>,
     shown_menu: Rc<RefCell<Option<etd_app::TrayMenu>>>,
-    /// The GPU was released while no window is open (`gpu.rs`).
-    gpu_released: Rc<Cell<bool>>,
+    gpu: Rc<RefCell<gpu::Gpu>>,
     exit_gate: ExitGate,
     exit_hook: ExitHook,
 }
@@ -225,7 +224,7 @@ impl UiController {
             watched_members: Default::default(),
             pro_watches: Default::default(),
             shown_menu: Default::default(),
-            gpu_released: Default::default(),
+            gpu: Default::default(),
             exit_gate: ExitGate::new(ExitDeadlines::default()),
             exit_hook,
         };
@@ -344,7 +343,7 @@ impl UiController {
             watched_members: Default::default(),
             pro_watches: Default::default(),
             shown_menu: Default::default(),
-            gpu_released: Default::default(),
+            gpu: Default::default(),
             exit_gate: ExitGate::new(ExitDeadlines::default()),
             exit_hook,
         }
@@ -755,48 +754,47 @@ impl UiController {
             *self.active_window.borrow_mut() = None;
         }
 
-        if let Err(error) = self.ensure_windowed(cx) {
-            // No window opened: back to the tray, so the next click tries again.
-            let _ = self
-                .window_tray
-                .borrow_mut()
-                .handle(WindowInput::WindowGone { generation });
-            return Err(error);
-        }
         let ctrl = self.clone();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                if self.model.read(cx).mode == Some(UiMode::Pro) {
-                    size(px(1080.), px(720.))
-                } else {
-                    size(px(360.), px(620.))
-                },
-                cx,
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(t!("shell.title").into()),
-                ..Default::default()
-            }),
-            focus: true,
-            show: true,
-            app_id: Some("easytierpp".into()),
-            #[cfg(target_os = "linux")]
-            icon: Some(crate::assets::app_icons::window_icon_rgba()),
-            window_background: crate::theme::window_background(cx),
-            ..Default::default()
-        };
-
         // Kit's open wraps a separately scheduled platform task. Dropping
         // the wrapper is not a synchronous cancellation of native creation.
         // Check the generation before scheduling, inside the builder, and
         // after completion; a stale open must never replace the current one.
         self.pending_window.set(Some(generation));
         cx.spawn(async move |cx| {
+            let ready = ctrl
+                .ensure_windowed(&ctrl.pending_window, generation, cx)
+                .await;
             let open = cx.update(|cx| {
                 if ctrl.pending_window.get() != Some(generation) {
                     return None;
                 }
+                if !ready {
+                    ctrl.window_open_failed(generation, cx);
+                    return None;
+                }
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        if ctrl.model.read(cx).mode == Some(UiMode::Pro) {
+                            size(px(1080.), px(720.))
+                        } else {
+                            size(px(360.), px(620.))
+                        },
+                        cx,
+                    ))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(t!("shell.title").into()),
+                        ..Default::default()
+                    }),
+                    focus: true,
+                    show: true,
+                    app_id: Some("easytierpp".into()),
+                    #[cfg(target_os = "linux")]
+                    icon: Some(crate::assets::app_icons::window_icon_rgba()),
+                    window_background: crate::theme::window_background(cx),
+                    ..Default::default()
+                };
+
                 let ctrl = ctrl.clone();
                 Some(gpui_kit::open_window(options, cx, move |window, cx| {
                     if ctrl.pending_window.get() != Some(generation) {
@@ -896,21 +894,22 @@ impl UiController {
                         ctrl.pending_invitation.borrow_mut().take();
                         tracing::warn!(%error, "could not open the main window");
                         ctrl.report_window_unavailable(&error, cx);
-                        if ctrl.window_tray.borrow().tray_available() {
-                            ctrl.handle_window_input(WindowInput::WindowGone { generation }, cx);
-                            ctrl.release_gpu_when_idle(cx);
-                        } else {
-                            ctrl.handle_window_input(
-                                WindowInput::ExitRequested(ExitReason::AppMenu),
-                                cx,
-                            );
-                        }
+                        ctrl.window_open_failed(generation, cx);
                     }
                 }
             });
         })
         .detach();
         Ok(())
+    }
+
+    fn window_open_failed(&self, generation: u64, cx: &mut App) {
+        if self.window_tray.borrow().tray_available() {
+            self.handle_window_input(WindowInput::WindowGone { generation }, cx);
+            self.release_gpu_when_idle(cx);
+        } else {
+            self.handle_window_input(WindowInput::ExitRequested(ExitReason::AppMenu), cx);
+        }
     }
 
     fn cancel_window_open(&self, generation: u64) {
