@@ -491,19 +491,30 @@ retry the same command. The installer and uninstaller never remove shared
 directories recursively. The host owns its private state and IPC directory.
 
 Build on the target Mac with Xcode command line tools. Set `ETD_BUILD_VERSION`
-when compiling if overriding the package version. Unsigned manual runs exercise the PKG on a fresh smoke runner. Signed
-runs (including tags) omit macOS unless the repository variable
-`ETD_MACOS_SIGNING` is `true`. Enable it only after provisioning the
-`apple-signing` environment with the two Developer ID identities in
-`APPLE_IDENTITIES_P12_BASE64`, its `APPLE_IDENTITIES_PASSWORD`, the
-`APPLE_ACCOUNT` and `APPLE_APP_PASSWORD` secrets, and the `APPLE_TEAM_ID`,
-`APPLE_APPLICATION_IDENTITY` and `APPLE_INSTALLER_IDENTITY` variables. A failed
-signature, ticket or smoke check then blocks publication. The checksum job
+when compiling if overriding the package version.
+
+Unsigned manual runs build and smoke-test the PKG without environment approval.
+For a v* tag or a dispatch with signing enabled, configure the following in
+the same `release-signing` environment as Windows.
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `APPLE_CERTIFICATE_BASE64` | Base64 of one .p12 with exactly one Developer ID Application and one Developer ID Installer identity, including their private keys |
+| Secret | `APPLE_CERTIFICATE_PASSWORD` | Password for the .p12 |
+| Secret | `APPLE_API_KEY_BASE64` | Base64 of the App Store Connect team API key (.p8) |
+| Variable | `APPLE_TEAM_ID` | Apple developer team of both signing certificates |
+| Variable | `APPLE_API_KEY_ID` | App Store Connect key ID |
+| Variable | `APPLE_API_ISSUER_ID` | App Store Connect issuer ID |
+
+With all six empty, signing runs warn and omit macOS from the release.
+Partial configuration fails the run. With all six present, a failed signature,
+notarization, ticket or smoke check blocks publication. The checksum job
 verifies the same archive digest as the smoke runner.
 
-For a local signed build use `--sign-hook developer-id` with
-`ETD_MACOS_APPLICATION` and `ETD_MACOS_INSTALLER` naming Developer ID identities
-in the Keychain and `ETD_NOTARY_PROFILE` naming a stored notarytool profile.
+For a local signed build, prepare the release binaries and core bundle as
+above, build xtask with `cargo build --locked -p xtask` and provide the six
+environment values securely to `bash packaging/macos/sign.sh`. It resolves
+both identities in a temporary keychain and runs `dist --sign-hook developer-id`.
 The build signs the app, host, CLI, uninstaller and installer, submits the
 archive, staples and verifies the ticket before computing its digest. The
 pinned upstream core must already satisfy Apple's signing requirements.
