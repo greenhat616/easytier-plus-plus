@@ -13,9 +13,10 @@ done <<< "$paths"
 tmp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/signing.XXXXXX")
 keychain="$tmp/signing.keychain-db"
 cleanup() {
-  if (( ${#original[@]} )); then
-    security list-keychains -d user -s "${original[@]}" || echo "::warning::Could not restore keychain search list"
-  fi
+  # With no original entries, -s alone restores an empty list. Bash 3.2
+  # needs the + expansion for an empty array under nounset.
+  security list-keychains -d user -s ${original[@]+"${original[@]}"} ||
+    echo "::warning::Could not restore keychain search list"
   security delete-keychain "$keychain" || true
   rm -rf "$tmp"
 }
@@ -41,14 +42,21 @@ rm "$tmp/identity.p12"
 
 # Installer certificates do not satisfy the codesigning policy.
 application=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / {print $2}')
-installer=$(security find-identity -v -p basic "$keychain" | awk '/"Developer ID Installer: / {print $2}')
-for fingerprint in "$application" "$installer"; do
+installer=$(security find-identity -v -p basic "$keychain" | awk '/"Developer ID Installer: /')
+installer_sha=$(awk '{print $2}' <<< "$installer")
+for fingerprint in "$application" "$installer_sha"; do
     [[ $fingerprint =~ ^[A-Fa-f0-9]{40}$ ]] || {
         echo "::error::Expected exactly one valid Developer ID Application and one Developer ID Installer"
         exit 1
     }
 done
+# productbuild --sign takes the certificate common name from that same row.
+installer_name=$(awk -F '"' '{print $2}' <<< "$installer")
+[[ $installer_name == "Developer ID Installer: "*"($APPLE_TEAM_ID)" ]] || {
+    echo "::error::Expected a Developer ID Installer for the configured team"
+    exit 1
+}
 
 umask 022
-ETD_MACOS_APPLICATION="$application" ETD_MACOS_INSTALLER="$installer" ETD_KEYCHAIN="$keychain" \
+ETD_MACOS_APPLICATION="$application" ETD_MACOS_INSTALLER="$installer_name" ETD_KEYCHAIN="$keychain" \
     ETD_NOTARY_KEY="$tmp/AuthKey.p8" "${CARGO_TARGET_DIR:-target}/debug/xtask" dist --sign-hook developer-id "$@"
