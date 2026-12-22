@@ -3,17 +3,15 @@ name: Release packages
 # PK5 (doc#16 v2): build the release packages, check them, smoke test them
 # on fresh runners, and on a v* tag attach them with SHA256SUMS.txt to a
 # draft GitHub release, which a maintainer publishes. On a v* tag, or a
-# dispatch with `sign`, the Windows payload and MSI are signed with the
-# Certum certificate (topic#159) after the human approves the
-# release-signing environment; other builds and the Linux packages stay
-# unsigned.
+# dispatch with sign enabled, release-signing gates Windows and macOS.
+# Linux packages remain unsigned.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       sign:
-        description: Sign the Windows packages (waits for release-signing approval)
+        description: Sign Windows and configured macOS packages (waits for release-signing approval)
         type: boolean
         default: false
 
@@ -27,7 +25,7 @@ concurrency:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_BUILD_JOBS: '4'
-  # A v* tag signs; a dispatch only when asked (package-windows).
+  # A v* tag signs; a dispatch only when asked.
   ETD_SIGNING_ENABLED: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.sign == true }}
   SIMPLYSIGN_VERSION: '9.4.4.92'
   NFPM_VERSION: '2.49.0'
@@ -41,22 +39,11 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       next: ${{ steps.version.outputs.next }}
-      macos: ${{ steps.macos.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - id: macos
-        env:
-          APPLE_CONFIGURED: ${{ vars.ETD_MACOS_SIGNING }}
-        run: |
-          mode=unsigned
-          if [[ $ETD_SIGNING_ENABLED == true ]]; then
-            mode=omit
-            if [[ $APPLE_CONFIGURED == true ]]; then mode=signed; fi
-          fi
-          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       # A tag builds the workspace version, and must name it: v<version>,
       # or a beta or release candidate of it, v<version>-beta.N / -rc.N
       # (N 1-99; topic#159). Any other run
@@ -322,88 +309,98 @@ jobs:
 
   package-macos:
     needs: version
-    if: needs.version.outputs.macos != 'omit'
     runs-on: macos-latest
-    timeout-minutes: 90
-    environment: ${{ needs.version.outputs.macos == 'signed' && 'apple-signing' || '' }}
+    timeout-minutes: 210
+    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.sign == true) && 'release-signing' || '' }}
     outputs:
+      mode: ${{ steps.policy.outputs.mode }}
       core: ${{ steps.build.outputs.core }}
-      digest: ${{ steps.build.outputs.digest }}
+      digest: ${{ steps.digest.outputs.digest }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
       NEXT: ${{ needs.version.outputs.next }}
-      MODE: ${{ needs.version.outputs.macos }}
     steps:
+      - name: Require all or none of the Apple credentials for signing
+        id: policy
+        env:
+          CERT_SET: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' }}
+          PASSWORD_SET: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          KEY_SET: ${{ secrets.APPLE_API_KEY_BASE64 != '' }}
+          TEAM_SET: ${{ vars.APPLE_TEAM_ID != '' }}
+          ID_SET: ${{ vars.APPLE_API_KEY_ID != '' }}
+          ISSUER_SET: ${{ vars.APPLE_API_ISSUER_ID != '' }}
+        run: |
+          mode=unsigned
+          if [[ $ETD_SIGNING_ENABLED == true ]]; then
+            case "$CERT_SET/$PASSWORD_SET/$KEY_SET/$TEAM_SET/$ID_SET/$ISSUER_SET" in
+              true/true/true/true/true/true) mode=signed ;;
+              false/false/false/false/false/false)
+                echo "::warning::No Apple credentials. Omitting the macOS PKG."
+                mode=omit ;;
+              *) echo "::error::Incomplete Apple signing configuration"; exit 1 ;;
+            esac
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.policy.outputs.mode != 'omit'
         with:
           submodules: true
           persist-credentials: false
       - uses: ./.github/actions/setup-tools
+        if: steps.policy.outputs.mode != 'omit'
         with:
           tools: protoc
-      - name: Prepare Developer ID identities and notary profile
-        if: env.MODE == 'signed'
-        env:
-          IDENTITIES: ${{ secrets.APPLE_IDENTITIES_P12_BASE64 }}
-          IMPORT_PASSWORD: ${{ secrets.APPLE_IDENTITIES_PASSWORD }}
-          APPLE_ACCOUNT: ${{ secrets.APPLE_ACCOUNT }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          TEAM: ${{ vars.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          keychain="$RUNNER_TEMP/developer-id.keychain-db"
-          pass=$(openssl rand -hex 32)
-          security create-keychain -p "$pass" "$keychain"
-          security unlock-keychain -p "$pass" "$keychain"
-          security set-keychain-settings -lut 7200 "$keychain"
-          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
-          printf '%s' "$IDENTITIES" | base64 -D | security import /dev/stdin -f pkcs12 \
-            -k "$keychain" -P "$IMPORT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
-          xcrun notarytool store-credentials etd-notary --apple-id "$APPLE_ACCOUNT" \
-            --team-id "$TEAM" --password "$APPLE_PASSWORD"
-      - name: Build the release PKG and smoke upgrade
+      - name: Build the unsigned smoke upgrade and the release binaries
+        if: steps.policy.outputs.mode != 'omit'
         id: build
-        env:
-          ETD_MACOS_APPLICATION: ${{ vars.APPLE_APPLICATION_IDENTITY }}
-          ETD_MACOS_INSTALLER: ${{ vars.APPLE_INSTALLER_IDENTITY }}
-          ETD_NOTARY_PROFILE: etd-notary
         run: |
           set -euo pipefail
           cargo run --locked -p xtask -- fetch-cores --target host --github-env ETD_RELEASE_CORE
           core=$(sed -n 's/^ETD_RELEASE_CORE=//p' "$GITHUB_ENV" | tail -n1)
           echo "core=$(shasum -a 256 "$core" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          for pair in "A:$VERSION" "B:$NEXT"; do
-            version=${pair#*:}
-            out="$RUNNER_TEMP/pkg-${pair%:*}"
-            hook=none
-            if [[ $MODE == signed && $version == "$VERSION" ]]; then hook=developer-id; fi
-            ETD_BUILD_VERSION="$version" cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
-            cargo run --locked -p xtask -- dist --out "$out" --package-version "$version" --sign-hook "$hook"
-          done
+          ETD_BUILD_VERSION="$NEXT" cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
+          cargo run --locked -p xtask -- dist --out "$RUNNER_TEMP/pkg-B" --package-version "$NEXT"
+          ETD_BUILD_VERSION="$VERSION" cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
+      - name: Package the unsigned smoke baseline
+        if: steps.policy.outputs.mode == 'unsigned'
+        run: cargo run --locked -p xtask -- dist --out "$RUNNER_TEMP/pkg-A" --package-version "$VERSION"
+      - name: Sign and notarize the release PKG
+        if: steps.policy.outputs.mode == 'signed'
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
+        run: bash packaging/macos/sign.sh --out "$RUNNER_TEMP/pkg-A" --package-version "$VERSION"
+      - id: digest
+        if: steps.policy.outputs.mode != 'omit'
+        run: |
+          set -euo pipefail
           echo "digest=$(shasum -a 256 "$RUNNER_TEMP"/pkg-A/*/*.pkg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Remove the temporary signing keychain
-        if: always() && env.MODE == 'signed'
-        run: security delete-keychain "$RUNNER_TEMP/developer-id.keychain-db"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.policy.outputs.mode != 'omit'
         with:
           name: release-macos
           path: ${{ runner.temp }}/pkg-A/aarch64-apple-darwin/*.pkg
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.policy.outputs.mode != 'omit'
         with:
           name: smoke-macos
           path: ${{ runner.temp }}/pkg-B/aarch64-apple-darwin/*.pkg
           if-no-files-found: error
 
   smoke-macos:
-    needs: [version, package-macos]
+    needs: package-macos
+    if: needs.package-macos.outputs.mode != 'omit'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
       ETD_G2_SHA: ${{ needs.package-macos.outputs.core }}
       DIGEST: ${{ needs.package-macos.outputs.digest }}
-      MODE: ${{ needs.version.outputs.macos }}
+      MODE: ${{ needs.package-macos.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -737,12 +734,14 @@ jobs:
     needs: [version, package-windows, package-linux, package-macos, smoke-macos, smoke-windows, smoke-windows-clean, smoke-linux, smoke-rpm, smoke-arch]
     if: >-
       !cancelled() && !failure() &&
-      (needs.version.outputs.macos == 'omit' || needs.smoke-macos.result == 'success')
+      needs.package-macos.result == 'success' &&
+      ((needs.package-macos.outputs.mode == 'omit' && needs.smoke-macos.result == 'skipped') ||
+       needs.smoke-macos.result == 'success')
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      MODE: ${{ needs.version.outputs.macos }}
+      MODE: ${{ needs.package-macos.outputs.mode }}
       MAC_DIGEST: ${{ needs.package-macos.outputs.digest }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -791,7 +790,9 @@ jobs:
   # publishes. This is the one job with write permission.
   release:
     needs: [version, checksums]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() && needs.checksums.result == 'success' &&
+      startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:

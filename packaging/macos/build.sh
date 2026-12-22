@@ -25,14 +25,19 @@ identity=()
 if [[ $3 == sign ]]; then
     : "${ETD_MACOS_APPLICATION:?Developer ID Application identity required}"
     : "${ETD_MACOS_INSTALLER:?Developer ID Installer identity required}"
-    : "${ETD_NOTARY_PROFILE:?notarytool Keychain profile required}"
+    : "${ETD_KEYCHAIN:?Signing keychain required}" "${APPLE_TEAM_ID:?Apple team required}"
     for file in "$app" "$base"/{edpp-host,edpp-ctl,uninstall}; do
-        codesign --force --timestamp --options runtime --sign "$ETD_MACOS_APPLICATION" "$file"
+        codesign --force --timestamp --options runtime --keychain "$ETD_KEYCHAIN" --sign "$ETD_MACOS_APPLICATION" "$file"
         codesign --verify --strict "$file"
+        details=$(codesign --display --verbose=4 "$file" 2>&1)
+        grep -q '^Authority=Developer ID Application: ' <<< "$details"
+        grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details"
+        grep -q '^Timestamp=' <<< "$details"
+        grep -q 'flags=.*runtime' <<< "$details"
     done
     # Re-signing the upstream executable would invalidate cores.lock.
     codesign --verify --strict "$base"/cores/*/easytier-core
-    identity=(--sign "$ETD_MACOS_INSTALLER" --timestamp)
+    identity=(--keychain "$ETD_KEYCHAIN" --sign "$ETD_MACOS_INSTALLER" --timestamp)
 fi
 
 # The installed CLI need not exist for a standalone/legacy installation.
@@ -51,8 +56,9 @@ sed -i '' '/<installer-gui-script/a\
 ' Distribution
 productbuild --distribution Distribution --package-path . ${identity[@]+"${identity[@]}"} "$output"
 if [[ $3 == sign ]]; then
-    pkgutil --check-signature "$output"
-    xcrun notarytool submit "$output" --keychain-profile "$ETD_NOTARY_PROFILE" --wait
+    signature=$(pkgutil --check-signature "$output")
+    [[ $signature == *"Developer ID Installer:"*"($APPLE_TEAM_ID)"* ]]
+    python3 -I -u "$src/notarize.py" "$output"
     xcrun stapler staple "$output"
     xcrun stapler validate "$output"
     spctl --assess --type install "$output"
