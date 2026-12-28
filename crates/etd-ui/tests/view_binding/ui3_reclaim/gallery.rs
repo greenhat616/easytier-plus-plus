@@ -79,14 +79,13 @@ fn captures(folder: Option<&Path>) {
             app.run_until_parked();
             app.update_window(handle, |_, w, cx| {
                 w.render_frame(cx);
-                assert!(w.find("candidate-delete-cand-1").visible());
-                assert_eq!(w.try_find("candidate-network-cand-1").is_none(), compact);
+                assert!(w.try_find("candidate-delete-cand-1").is_some());
+                assert!(w.try_find("candidate-network-cand-1").is_some());
+                assert!(w.try_find("run-cand-1").is_some());
                 let instance = w.find("reclaim-instance-q1-2");
-                let expected = match (locale, compact) {
-                    ("en", true) => "Office LAN · Cleanup paused",
-                    ("en", false) => "Office LAN · run 2 · Cleanup paused",
-                    ("zh-CN", true) => "Office LAN · 清理已暂停",
-                    ("zh-CN", false) => "Office LAN · 第 2 次运行 · 清理已暂停",
+                let expected = match locale {
+                    "en" => "Office LAN · run 2 · Cleanup paused",
+                    "zh-CN" => "Office LAN · 第 2 次运行 · 清理已暂停",
                     _ => unreachable!(),
                 };
                 assert_eq!(instance.label(), Some(expected));

@@ -22,8 +22,8 @@ use gpui_kit::{
         RadioGroup, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack,
     },
     component::{
-        ActiveTheme as _, Icon, Sizable as _, Size, button::ButtonVariant, input::InputState,
-        slider::SliderState,
+        ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, button::ButtonVariant,
+        input::InputState, slider::SliderState,
     },
     deferred, div, point, px, relative,
 };
@@ -40,6 +40,102 @@ fn icon(path: &'static str, size: f32, color: Hsla) -> Icon {
         .path(path)
         .with_size(Size::Size(px(size)))
         .text_color(color)
+}
+
+/// A settings card with separate header metadata and contextual actions.
+/// The second row starts under the title and stacks on narrow pages.
+pub(crate) struct DecisionCard {
+    pub icon: &'static str,
+    pub title: SharedString,
+    pub badges: Vec<AnyElement>,
+    pub context: Option<AnyElement>,
+    pub description: SharedString,
+    pub actions: Vec<AnyElement>,
+    pub details: Vec<AnyElement>,
+}
+
+impl DecisionCard {
+    #[inline(never)]
+    pub fn render(self, narrow: bool, cx: &App) -> AnyElement {
+        let header = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .gap_2()
+                    .child(icon(self.icon, 20., cx.theme().foreground))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .font_semibold()
+                            .child(self.title),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .max_w_full()
+                    .justify_end()
+                    .gap_1()
+                    .children(self.badges),
+            );
+        let mut body = div().ps(px(28.), cx).flex().gap_2().min_w_0();
+        body = if narrow {
+            body.flex_col()
+        } else {
+            body.flex_wrap().items_center()
+        };
+        let mut description = div()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_color(theme::text_secondary(cx))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .children(self.context)
+            .child(div().min_w_0().flex_1().child(self.description));
+        if !narrow {
+            description = description.flex_1();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap_2()
+            .border_1()
+            .border_color(theme::card_stroke(cx))
+            .rounded(px(4.))
+            .bg(theme::card_fill(cx))
+            .p(px(12.))
+            .child(header)
+            .child(
+                body.child(description).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap_1()
+                        .children(self.actions),
+                ),
+            )
+            .children(self.details)
+            .into_any_element()
+    }
 }
 
 /// BodyTextBlockStyle 14/20.
@@ -766,12 +862,13 @@ pub fn segmented_header(
 /// two button styles the gallery already has.
 #[inline(never)]
 pub fn toggle_button(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: &'static str,
     checked: bool,
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let id = id.into();
     let variant = if checked {
         ButtonVariant::Primary
     } else {

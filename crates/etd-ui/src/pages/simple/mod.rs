@@ -184,6 +184,8 @@ fn render_page(
     window: &mut Window,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
+    let id = SharedString::from(format!("simple-scroll-{page}"));
+    let handle = scroll_handle(id.clone(), window, cx);
     let content = match page {
         MODE => onboarding::mode(view, cx),
         PRIVILEGE => onboarding::privilege(view, cx),
@@ -194,6 +196,7 @@ fn render_page(
         SETTINGS_SERVICE => settings_service::render(view, cx),
         SETTINGS_CLEANUP | DIAGNOSE_CLEANUP => crate::pages::reclaim::render_compact(
             view,
+            handle.clone(),
             (page == DIAGNOSE_CLEANUP).then(|| cx.weak_entity()),
         ),
         DIAGNOSE => diagnose::render(view, cx),
@@ -318,8 +321,6 @@ fn render_page(
             ),
         );
     }
-    let id = SharedString::from(format!("simple-scroll-{page}"));
-    let handle = scroll_handle(id.clone(), window, cx);
     outer
         .child(
             scroll_viewer_area(id, ScrollSize::Fill, &handle, div().child(content), cx)

@@ -128,7 +128,7 @@ pub fn status_badge(
 /// checkmark and shows a tooltip-styled "Copied" note under the button for
 /// two seconds (WinUI Gallery's copy buttons confirm the same way).
 pub fn copy_button(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     copied: impl Into<SharedString>,
     value: impl Into<SharedString>,
@@ -140,13 +140,13 @@ pub fn copy_button(
 /// Resolves the current value at activation. A stale action leaves the
 /// clipboard unchanged and does not show a success message.
 pub(crate) fn copy_button_with(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     copied: impl Into<SharedString>,
     value: impl Fn(&App) -> Option<SharedString> + 'static,
 ) -> AnyElement {
     CopyButton {
-        id,
+        id: id.into(),
         label: label.into(),
         copied: copied.into(),
         value: Box::new(value),
@@ -158,7 +158,7 @@ type CopyValue = Box<dyn Fn(&App) -> Option<SharedString>>;
 
 #[derive(IntoElement)]
 struct CopyButton {
-    id: &'static str,
+    id: SharedString,
     label: SharedString,
     copied: SharedString,
     value: CopyValue,
@@ -188,7 +188,7 @@ impl RenderOnce for CopyButton {
         let value = self.value;
         let on_copy = state.clone();
         let button = div()
-            .id(id)
+            .id(id.clone())
             .test_support()
             .role(Role::Button)
             .aria_label(if showing {

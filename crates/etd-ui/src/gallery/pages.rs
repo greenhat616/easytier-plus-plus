@@ -296,6 +296,46 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         dismiss(cx),
         cx,
     );
+    let decision = crate::kit::controls::DecisionCard {
+        icon: "fluent/broom.svg",
+        title: "etd-office".into(),
+        badges: vec![
+            status_badge(
+                "demo-kind",
+                Status::Neutral,
+                t!("UI3-reclaim.kind.adapter"),
+                cx,
+            ),
+            status_badge(
+                "demo-source",
+                Status::Neutral,
+                t!("UI3-reclaim.reclaim.from", name = "Office LAN"),
+                cx,
+            ),
+        ],
+        context: None,
+        description: t!("UI3-reclaim.reclaim.no_creation_credential").into(),
+        actions: vec![
+            toggle_button(
+                "demo-delete",
+                t!("UI3-reclaim.reclaim.delete_ours"),
+                false,
+                true,
+                |_, _, _| {},
+            )
+            .into_any_element(),
+            toggle_button(
+                "demo-keep",
+                t!("UI3-reclaim.reclaim.keep_not_ours"),
+                true,
+                true,
+                |_, _, _| {},
+            )
+            .into_any_element(),
+        ],
+        details: vec![],
+    }
+    .render(false, cx);
     let sound_switch = settings_switch(
         "settings-sound-switch",
         if demo.sound {
@@ -460,6 +500,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
                         cx,
                     ),
                     sound,
+                    decision,
                     settings_card(
                         "settings-manage",
                         Some("fluent/grid.svg"),
