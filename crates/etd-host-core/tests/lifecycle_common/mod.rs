@@ -946,7 +946,6 @@ impl World {
         let (handle, port) = orchestrator_channel(1024, Default::default());
         let events = handle.subscribe();
         let deps = self.deps();
-        let reclaim = deps.reclaim.clone();
         let orchestrator = Orchestrator::with_config(deps, port, self.config.clone());
         // The host gets its own runtime, so a crash can drop every task of
         // it (orchestrator and supervisors) without any cleanup.
@@ -955,10 +954,11 @@ impl World {
             .enable_all()
             .build()
             .unwrap();
+        let refresh = orchestrator.reclaim_refresh();
         let task = rt.spawn(orchestrator.run());
         Host {
             world: self,
-            reclaim,
+            refresh,
             handle,
             events,
             log: Vec::new(),
@@ -1132,7 +1132,7 @@ pub fn spec(name: &str) -> NetworkSpec {
 // ----- the host and the H2 stand-in ----------------------------------------
 
 pub struct Host<'w> {
-    pub reclaim: Arc<dyn ReclaimEngine>,
+    pub refresh: etd_host_core::lifecycle::ReclaimRefresh,
     pub world: &'w World,
     pub handle: OrchestratorHandle,
     pub events: broadcast::Receiver<HostEvent>,

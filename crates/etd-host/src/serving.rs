@@ -577,6 +577,13 @@ pub(crate) async fn serve_configured(
             }
         });
     }
+    let orchestrator = Orchestrator::with_prerequisites(
+        deps.clone(),
+        port,
+        Default::default(),
+        Some(etd_sysfx_os::service::epoch_directory_identity),
+        prerequisites.dns_policy,
+    );
     let svc = ContractService::with_allow_list_sink(
         mode,
         deps.ledger.clone(),
@@ -588,7 +595,7 @@ pub(crate) async fn serve_configured(
         CAPACITY,
         sink,
     )
-    .with_reclaim_engine(deps.reclaim.clone())
+    .with_reclaim_refresh(orchestrator.reclaim_refresh())
     .with_start_blocker(prerequisites.start_blocker);
     let svc = configure(svc).with_verified_operations().await;
     let tracked = TrackedListener::new(listener, svc.clone(), lease);
@@ -597,13 +604,6 @@ pub(crate) async fn serve_configured(
         connections: tracked.presence.clone(),
     };
     let incoming = tonic_io::incoming_with_info(tracked, DiagnosticConnection::new);
-    let orchestrator = Orchestrator::with_prerequisites(
-        deps,
-        port,
-        Default::default(),
-        Some(etd_sysfx_os::service::epoch_directory_identity),
-        prerequisites.dns_policy,
-    );
     let budget = orchestrator.shutdown_budget();
     let supervisors = orchestrator.supervisor_tasks();
     let mut orchestration = tokio::spawn(orchestrator.run());

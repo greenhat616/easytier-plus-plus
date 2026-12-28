@@ -239,10 +239,18 @@ impl SupervisorTasks {
     }
 }
 
+type RefreshReply = oneshot::Sender<Result<(), LedgerError>>;
+
+/// A bounded request to refresh the report on the sole event publisher.
+#[derive(Clone)]
+pub struct ReclaimRefresh(pub(crate) mpsc::Sender<RefreshReply>);
+
 /// The lifecycle orchestrator (H1's side of the frozen handle).
 pub struct Orchestrator {
     ctx: Arc<Ctx>,
     port: OrchestratorPort,
+    refresh: ReclaimRefresh,
+    refresh_rx: mpsc::Receiver<RefreshReply>,
 }
 
 impl Orchestrator {
@@ -274,7 +282,10 @@ impl Orchestrator {
         epoch_directory_identity: Option<EpochDirectoryIdentity>,
         dns_policy: Option<Arc<dyn prereq::DnsPolicyProbe>>,
     ) -> Self {
+        let (tx, refresh_rx) = mpsc::channel(1);
         Self {
+            refresh: ReclaimRefresh(tx),
+            refresh_rx,
             ctx: Arc::new(Ctx {
                 timeline: port.timeline.clone(),
                 deps,
@@ -288,6 +299,11 @@ impl Orchestrator {
             }),
             port,
         }
+    }
+
+    /// Share this orchestrator's report publisher with the contract service.
+    pub fn reclaim_refresh(&self) -> ReclaimRefresh {
+        self.refresh.clone()
     }
 
     /// How long the wind-down waits for the supervisors.
@@ -314,6 +330,7 @@ impl Orchestrator {
         let mut actor = Actor {
             ctx: self.ctx.clone(),
             commands,
+            refresh_rx: self.refresh_rx,
             commands_closed: false,
             publisher: Publisher::new(events, view),
             supervisors: BTreeMap::new(),
@@ -356,6 +373,7 @@ enum Ending {
 
 struct Actor {
     ctx: Arc<Ctx>,
+    refresh_rx: mpsc::Receiver<RefreshReply>,
     commands: mpsc::Receiver<Command>,
     commands_closed: bool,
     publisher: Publisher,
@@ -531,6 +549,11 @@ impl Actor {
                     let end = self.ending.unwrap_or(Ending::Closed);
                     self.abandon_supervisors();
                     return self.finish(end).await;
+                }
+                Some(reply) = self.refresh_rx.recv() => {
+                    if !reply.is_closed() && self.phase == HostPhase::Serving {
+                        let _ = reply.send(self.refresh_reclaim().await);
+                    }
                 }
             }
         }
@@ -744,6 +767,27 @@ impl Actor {
 
     // ----- supervisor reports --------------------------------------------
 
+    // The watch view and event sequence must advance together, before any
+    // RPC reads the result. A timestamp-only change must not invalidate
+    // decisions or trigger another refresh on every connected client.
+    async fn refresh_reclaim(&mut self) -> Result<(), LedgerError> {
+        let result = self.ctx.deps.reclaim.report().await;
+        let snapshot = self.publisher.snapshot();
+        let report = match &result {
+            Ok(report) => view::current_reclaim(report, snapshot),
+            Err(_) => view::unavailable_reclaim(),
+        };
+        if !snapshot.reclaim.as_ref().is_some_and(|old| {
+            old.instances == report.instances
+                && old.candidates == report.candidates
+                && old.conflicts == report.conflicts
+                && old.notes == report.notes
+        }) {
+            self.publisher.reclaim(self.now_ms(), report);
+        }
+        result.map(|_| ())
+    }
+
     async fn on_report(&mut self, report: Report) {
         let at = self.now_ms();
         if self.ending.is_some() {
@@ -768,14 +812,9 @@ impl Actor {
             Report::Reclaimed(g) => {
                 // The generation outcome omits held records. Publish all
                 // sections from one ledger read, including after a retry.
-                let report = match self.ctx.deps.reclaim.report().await {
-                    Ok(report) => view::current_reclaim(&report, self.publisher.snapshot()),
-                    Err(e) => {
-                        self.host_log(format!("cannot refresh reclaim report: {e}"));
-                        view::unavailable_reclaim()
-                    }
-                };
-                self.publisher.reclaim(at, report);
+                if let Err(e) = self.refresh_reclaim().await {
+                    self.host_log(format!("cannot refresh reclaim report: {e}"));
+                }
                 if g.outcome == etd_sysfx::GenerationOutcome::Closed {
                     // A closed generation may release a single-writer claim.
                     for (id, s) in &self.supervisors {
