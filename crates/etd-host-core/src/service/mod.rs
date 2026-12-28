@@ -83,6 +83,7 @@ struct Inner {
     start_blocker: Option<String>,
     store: Arc<dyn CoreStore>,
     handle: OrchestratorHandle,
+    reclaim: Option<crate::lifecycle::ReclaimRefresh>,
     journal: EventJournal,
     mutations: Mutex<()>,
     portable_codec: Option<Arc<dyn etd_core_api::PortableToml>>,
@@ -214,6 +215,7 @@ impl ContractService {
                 start_blocker: None,
                 store,
                 handle,
+                reclaim: None,
                 journal,
                 mutations: Mutex::new(()),
                 portable_codec: None,
@@ -226,6 +228,28 @@ impl ContractService {
             }),
         }
     }
+    /// Refresh through the same actor that publishes the snapshot and events.
+    pub fn with_reclaim_refresh(mut self, refresh: crate::lifecycle::ReclaimRefresh) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("configure before cloning the contract service")
+            .reclaim = Some(refresh);
+        self
+    }
+
+    async fn refresh_reclaim(&self) -> Result<(), Status> {
+        if let Some(refresh) = &self.inner.reclaim
+            && self.inner.handle.view().snapshot.phase() == HostPhase::Serving
+        {
+            let (reply, result) = oneshot::channel();
+            refresh.0.send(reply).await.map_err(|_| host_closed())?;
+            result
+                .await
+                .map_err(|_| host_closed())?
+                .map_err(ledger_error)?;
+        }
+        Ok(())
+    }
+
     /// Install the in-memory codec used for portable configuration.
     pub fn with_portable_codec(
         mut self,
@@ -1352,6 +1376,11 @@ impl HostService for ContractService {
         request: Request<SnapshotRequest>,
     ) -> Result<Response<HostSnapshot>, Status> {
         self.guard(&request, "Snapshot")?;
+        // A failed ledger read publishes an unavailable report. Retain
+        // control and read the complete view only after the actor replies.
+        if let Err(error) = self.refresh_reclaim().await {
+            tracing::warn!(%error, "cannot refresh snapshot reclaim report");
+        }
         Ok(Response::new(self.snapshot_value()))
     }
     type SubscribeStream = BoxStream<'static, Result<Event, Status>>;
@@ -1610,6 +1639,7 @@ impl HostService for ContractService {
         request: Request<GetReclaimReportRequest>,
     ) -> Result<Response<ReclaimReport>, Status> {
         self.guard(&request, "GetReclaimReport")?;
+        self.refresh_reclaim().await?;
         Ok(Response::new(
             self.snapshot_value().reclaim.unwrap_or_default(),
         ))

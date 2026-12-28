@@ -703,6 +703,54 @@ fn render_card_status_detail(
     cx: &Context<MainView>,
 ) -> Option<AnyElement> {
     let id = &entry.id;
+    let epoch = entry.status.as_ref().map_or(0, |s| s.epoch);
+    if entry.condition() == InstanceCondition::Quarantined
+        || store.reclaim.instances.iter().any(|r| {
+            r.instance_id == id.0
+                && r.epoch == epoch
+                && r.status() == etd_contract::v1::ReclaimStatus::AwaitingConfirmation
+        })
+    {
+        let count = store
+            .reclaim
+            .candidates
+            .iter()
+            .filter(|c| c.instance_id == id.0 && c.epoch == epoch)
+            .count();
+        let message = if count > 0 {
+            t!("UI3-reclaim.reclaim.pending", count = count)
+        } else {
+            t!("UI3-reclaim.reclaim.paused").to_string()
+        };
+        let action = store.has_capability(capability::RECLAIM).then(|| {
+            action_button(
+                "btn-network-cleanup",
+                t!("UI3-detail.network.view_report"),
+                BtnStyle::new(ButtonVariant::Default, Size::Small).icon("fluent/broom.svg"),
+                cx.listener(|this, _, _, cx| {
+                    if this
+                        .controller
+                        .model
+                        .read(cx)
+                        .store
+                        .has_capability(capability::RECLAIM)
+                    {
+                        this.controller.select_section(Section::Reclaim, cx);
+                    }
+                }),
+            )
+        });
+        return Some(
+            FluentInfoBar::new(
+                SharedString::from(format!("cleanup-detail-{}", id.0)),
+                InfoSeverity::Warning,
+                message,
+            )
+            .title(t!("UI3-reclaim.reclaim.quarantined"))
+            .actions(action)
+            .render(cx),
+        );
+    }
     match entry.condition() {
         InstanceCondition::Waiting => {
             let waiting = entry

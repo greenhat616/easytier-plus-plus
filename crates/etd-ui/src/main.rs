@@ -32,6 +32,10 @@ use gpui_kit::QuitMode;
 const INSTANCE: &str = "edpp-ui";
 
 fn main() {
+    #[cfg(windows)]
+    if etd_ui::pages::reclaim::admin::run_if_requested() {
+        return;
+    }
     etd_app::profiles_toml::TomlProfileStore::migrate_legacy_user_config();
     etd_ui::i18n::init_desktop();
     logging::init();

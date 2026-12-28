@@ -16,8 +16,8 @@ This page is the map. Details live in:
 
 ## Goals
 
-1. The UI is never privileged and never depends on EasyTier. A UI bug cannot reach
-   system privileges, and an upstream protocol change touches one crate.
+1. The main UI never requests elevation for itself and never depends on EasyTier.
+   Windows users can still manually start the main program as administrator.
 2. Nothing the kernel does to the system is forgotten. Effects are recorded before the
    kernel can make them, and reclaimed after every exit, whatever the cause.
 3. Nothing that is not ours is deleted. A name is only a way to find an object;
@@ -52,6 +52,17 @@ flowchart TB
     k1 -- "6 TUN, routes, DNS, firewall" --> os
     k2 -- "6" --> os
 ```
+
+On Windows the only UAC request to launch another copy of the UI is for the
+isolated cleanup confirmation window (`--confirm-cleanup`). This leaves manual
+administrator launches and elevation of separate host processes unchanged.
+The main UI stays open. Before single-instance forwarding, the administrator process
+accepts only a fixed host form (service or existing elevated session) and event stream
+ID. It independently verifies the standard endpoint, stream, administrator role and
+current report. It has no tray, invitation handling, profile storage, host launch or
+navigation. It accepts no decisions from the original process. The administrator
+reviews and confirms choices in that window, which exits on the host's receipt.
+Closing the window does not stop the original host or release its session lease.
 
 The UI is always just a client. If it crashes, networking is unaffected and a new UI
 restores everything from the host's snapshot. If the host dies, its kernels die with

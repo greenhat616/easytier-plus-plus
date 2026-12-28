@@ -126,7 +126,7 @@ fn reclaim_report_per_item_candidate_confirmation(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             window.find("candidate-network-cand-1").label(),
-            Some("Office LAN · run 2")
+            Some("From Office LAN")
         );
         assert!(window.try_find("conflict-delete-conf-1").is_none());
         assert!(window.try_find("candidate-row-cand-1").is_some());
@@ -315,7 +315,7 @@ fn changing_the_report_cancels_an_open_delete_confirmation(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn simple_cleanup_hides_network_and_confirms_the_selected_object(cx: &mut TestAppContext) {
+fn simple_cleanup_shows_network_and_confirms_the_selected_object(cx: &mut TestAppContext) {
     use etd_app::ui_prefs::UiMode;
     use etd_ui::model::SettingsPage;
     let (tray, _, _) = FakeTray::available();
@@ -337,7 +337,11 @@ fn simple_cleanup_hides_network_and_confirms_the_selected_object(cx: &mut TestAp
     });
     cx.update_window(h.window, |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.try_find("candidate-network-cand-1").is_none());
+        assert_eq!(
+            w.find("candidate-network-cand-1").label(),
+            Some("From Office LAN")
+        );
+        assert_eq!(w.find("run-cand-1").label(), Some("Run 2"));
         w.click("candidate-keep-cand-1", cx);
         w.click("btn-submit-candidate-decisions", cx);
         assert_eq!(
@@ -352,7 +356,7 @@ fn simple_cleanup_hides_network_and_confirms_the_selected_object(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn removed_candidate_fades_without_accepting_input_then_leaves_the_table(cx: &mut TestAppContext) {
+fn removed_candidate_fades_without_accepting_input_then_leaves_the_list(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
     let h = TestHarness::new(cx, Box::new(tray), installer, false);
@@ -441,9 +445,11 @@ fn reduced_motion_removes_rows_immediately_and_conflicts_still_explain_permissio
     h.push_store(store.clone(), cx);
     cx.update_window(h.window, |_, w, _| {
         assert!(w.try_find("candidate-row-cand-1").is_none());
-        assert_eq!(
-            w.find("cleanup-permission-hint").label(),
-            Some("An administrator must confirm these choices.")
+        assert!(
+            w.find("cleanup-permission-hint")
+                .label()
+                .unwrap()
+                .contains("An administrator must confirm these choices.")
         );
     })
     .unwrap();
@@ -482,6 +488,85 @@ fn closed_command_queue_explains_unsent_cleanup_and_keeps_the_choices(cx: &mut T
         w.click("cleanup-confirm-primary", cx);
         assert!(w.find("background-stopped").visible());
         assert_ne!(
+            w.find("btn-submit-candidate-decisions").disabled(),
+            Some(true)
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn read_only_cleanup_keeps_drivers_separate_and_details_accessible(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = report_store();
+    store.negotiated.as_mut().unwrap().role = etd_contract::Role::Control;
+    store.reclaim.conflicts.push(Conflict {
+        kind: "driver".into(),
+        identity: "service wintun".into(),
+        conflict_id: "shared".into(),
+        ..Default::default()
+    });
+    store.reclaim.notes.push(Notice {
+        code: "reclaim.note".into(),
+        message: "upnp_mapping expires 300s".into(),
+        ..Default::default()
+    });
+    cx.update(|cx| cx.set_reduce_motion(true));
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("nav-reclaim", cx);
+        #[cfg(windows)]
+        assert!(w.try_find("cleanup-elevate").is_some());
+        assert!(w.try_find("conflict-keep-shared").is_none());
+        assert!(w.try_find("cleanup-shared-drivers").is_some());
+        assert_eq!(w.find("conflict-keep-conf-1").disabled(), Some(true));
+        click_scrolled(w, "reclaim-report-view", "expand-conf-1", cx);
+        assert!(w.try_find("copy-conf-1").is_some());
+        assert!(w.try_find("expand-cleanup-note-0").is_none());
+        click_scrolled(w, "reclaim-report-view", "cleanup-notes-header", cx);
+        click_scrolled(w, "reclaim-report-view", "expand-cleanup-note-0", cx);
+        assert!(w.try_find("copy-cleanup-note-0").is_some());
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::ResolveCandidates { .. }))
+    );
+}
+
+#[gpui_kit::test]
+fn paused_network_links_to_the_matching_run(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = report_store();
+    let status = store
+        .instances
+        .values_mut()
+        .next()
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap();
+    status.epoch = 2;
+    status.state = etd_contract::InstanceState::Quarantined as i32;
+    status.message = "1 candidate(s) await confirmation".into();
+    store.reclaim.instances[0].status = ReclaimStatus::AwaitingConfirmation as i32;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        let label = w.find("cleanup-detail-q1").label().unwrap().to_owned();
+        assert!(label.contains("Items to review: 1") && !label.contains("candidate(s)"));
+        w.click("btn-network-cleanup", cx);
+        click_scrolled(w, "reclaim-report-view", "locate-reclaim-instance-q1-2", cx);
+        w.render_frame(cx);
+        assert!(w.find("candidate-row-cand-1").visible());
+        click_scrolled(w, "reclaim-report-view", "candidate-delete-cand-1", cx);
+        click_scrolled(w, "reclaim-report-view", "cleanup-clear", cx);
+        assert_eq!(
             w.find("btn-submit-candidate-decisions").disabled(),
             Some(true)
         );
