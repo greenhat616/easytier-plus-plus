@@ -16,8 +16,8 @@ This page is the map. Details live in:
 
 ## Goals
 
-1. The main UI stays unprivileged and never depends on EasyTier. The only elevation
-   exception is the isolated Windows cleanup confirmation window described below.
+1. The main UI never requests elevation for itself and never depends on EasyTier.
+   Windows users can still manually start the main program as administrator.
 2. Nothing the kernel does to the system is forgotten. Effects are recorded before the
    kernel can make them, and reclaimed after every exit, whatever the cause.
 3. Nothing that is not ours is deleted. A name is only a way to find an object;
@@ -53,7 +53,9 @@ flowchart TB
     k2 -- "6" --> os
 ```
 
-On Windows the user can request a separate cleanup confirmation window through UAC.
+On Windows the only UAC request to launch another copy of the UI is for the
+isolated cleanup confirmation window (`--confirm-cleanup`). This leaves manual
+administrator launches and elevation of separate host processes unchanged.
 The main UI stays open. Before single-instance forwarding, the administrator process
 accepts only a fixed host form (service or existing elevated session) and event stream
 ID. It independently verifies the standard endpoint, stream, administrator role and
