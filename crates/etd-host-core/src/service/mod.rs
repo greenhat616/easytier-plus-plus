@@ -83,6 +83,7 @@ struct Inner {
     start_blocker: Option<String>,
     store: Arc<dyn CoreStore>,
     handle: OrchestratorHandle,
+    reclaim: Option<Arc<dyn etd_sysfx::ReclaimEngine>>,
     journal: EventJournal,
     mutations: Mutex<()>,
     portable_codec: Option<Arc<dyn etd_core_api::PortableToml>>,
@@ -214,6 +215,7 @@ impl ContractService {
                 start_blocker: None,
                 store,
                 handle,
+                reclaim: None,
                 journal,
                 mutations: Mutex::new(()),
                 portable_codec: None,
@@ -226,6 +228,25 @@ impl ContractService {
             }),
         }
     }
+    /// Share the orchestrator's ledger and swept objects for explicit report
+    /// reads and for clients that refresh by resynchronizing their snapshot.
+    pub fn with_reclaim_engine(mut self, engine: Arc<dyn etd_sysfx::ReclaimEngine>) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("configure before cloning the contract service")
+            .reclaim = Some(engine);
+        self
+    }
+
+    async fn refresh_reclaim(&self, snapshot: &mut HostSnapshot) -> Result<(), LedgerError> {
+        if snapshot.phase() == HostPhase::Serving
+            && let Some(engine) = &self.inner.reclaim
+        {
+            let report = engine.report().await?;
+            snapshot.reclaim = Some(crate::lifecycle::view::current_reclaim(&report, snapshot));
+        }
+        Ok(())
+    }
+
     /// Install the in-memory codec used for portable configuration.
     pub fn with_portable_codec(
         mut self,
@@ -1352,7 +1373,13 @@ impl HostService for ContractService {
         request: Request<SnapshotRequest>,
     ) -> Result<Response<HostSnapshot>, Status> {
         self.guard(&request, "Snapshot")?;
-        Ok(Response::new(self.snapshot_value()))
+        let mut snapshot = self.snapshot_value();
+        if let Err(error) = self.refresh_reclaim(&mut snapshot).await {
+            // Keep control available even when the ledger is unreadable.
+            tracing::warn!(%error, "cannot refresh snapshot reclaim report");
+            snapshot.reclaim = Some(crate::lifecycle::view::unavailable_reclaim());
+        }
+        Ok(Response::new(snapshot))
     }
     type SubscribeStream = BoxStream<'static, Result<Event, Status>>;
     async fn subscribe(
@@ -1610,9 +1637,11 @@ impl HostService for ContractService {
         request: Request<GetReclaimReportRequest>,
     ) -> Result<Response<ReclaimReport>, Status> {
         self.guard(&request, "GetReclaimReport")?;
-        Ok(Response::new(
-            self.snapshot_value().reclaim.unwrap_or_default(),
-        ))
+        let mut snapshot = self.snapshot_value();
+        self.refresh_reclaim(&mut snapshot)
+            .await
+            .map_err(ledger_error)?;
+        Ok(Response::new(snapshot.reclaim.unwrap_or_default()))
     }
     async fn release_lease(
         &self,

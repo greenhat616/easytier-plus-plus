@@ -766,13 +766,15 @@ impl Actor {
                 self.publisher.notice(at, notice);
             }
             Report::Reclaimed(g) => {
-                let mut report = self
-                    .publisher
-                    .snapshot()
-                    .reclaim
-                    .clone()
-                    .unwrap_or_default();
-                view::merge_generation(&mut report, &g, at);
+                // The generation outcome omits held records. Publish all
+                // sections from one ledger read, including after a retry.
+                let report = match self.ctx.deps.reclaim.report().await {
+                    Ok(report) => view::current_reclaim(&report, self.publisher.snapshot()),
+                    Err(e) => {
+                        self.host_log(format!("cannot refresh reclaim report: {e}"));
+                        view::unavailable_reclaim()
+                    }
+                };
                 self.publisher.reclaim(at, report);
                 if g.outcome == etd_sysfx::GenerationOutcome::Closed {
                     // A closed generation may release a single-writer claim.
@@ -1471,7 +1473,10 @@ impl Actor {
                     match self.ctx.deps.reclaim.resolve(decisions).await {
                         Ok(report) => {
                             let at = self.now_ms();
-                            self.publisher.reclaim(at, view::reclaim_report(&report));
+                            self.publisher.reclaim(
+                                at,
+                                view::current_reclaim(&report, self.publisher.snapshot()),
+                            );
                         }
                         Err(e) => return Err(e),
                     }

@@ -945,7 +945,9 @@ impl World {
     pub fn start(&self) -> Host<'_> {
         let (handle, port) = orchestrator_channel(1024, Default::default());
         let events = handle.subscribe();
-        let orchestrator = Orchestrator::with_config(self.deps(), port, self.config.clone());
+        let deps = self.deps();
+        let reclaim = deps.reclaim.clone();
+        let orchestrator = Orchestrator::with_config(deps, port, self.config.clone());
         // The host gets its own runtime, so a crash can drop every task of
         // it (orchestrator and supervisors) without any cleanup.
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -956,6 +958,7 @@ impl World {
         let task = rt.spawn(orchestrator.run());
         Host {
             world: self,
+            reclaim,
             handle,
             events,
             log: Vec::new(),
@@ -1129,6 +1132,7 @@ pub fn spec(name: &str) -> NetworkSpec {
 // ----- the host and the H2 stand-in ----------------------------------------
 
 pub struct Host<'w> {
+    pub reclaim: Arc<dyn ReclaimEngine>,
     pub world: &'w World,
     pub handle: OrchestratorHandle,
     pub events: broadcast::Receiver<HostEvent>,

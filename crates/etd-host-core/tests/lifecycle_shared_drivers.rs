@@ -117,6 +117,10 @@ async fn a_driver_registered_before_the_start_is_a_conflict_never_claimed() {
         name: "wintun".into(),
     };
     let foreign = world.sys.create_foreign(DRIVER, wintun.clone());
+    let mut service = world.sys.get(foreign).unwrap();
+    world.sys.vanish(DRIVER, &wintun);
+    service.credential = None;
+    let foreign = world.sys.insert(service);
     let mut h = world.start();
     h.wait_serving().await;
     h.apply("a", spec("net"), Desired::Running).await;
@@ -133,6 +137,18 @@ async fn a_driver_registered_before_the_start_is_a_conflict_never_claimed() {
     // Stopping, and starting again, never claims or removes it.
     h.set_desired("a", Desired::Stopped).await.unwrap();
     h.wait_state("a", S::Stopped).await;
+    let report = h.snapshot().reclaim.unwrap();
+    assert!(report.instances.is_empty());
+    assert!(report.candidates.is_empty());
+    let [conflict] = report.conflicts.as_slice() else {
+        panic!("only the pre-existing driver should be reported as a conflict");
+    };
+    assert_eq!(conflict.effect_id, wintun_record.id.0);
+    assert_eq!(conflict.expected, "service absent before kernel start");
+    assert_eq!(
+        conflict.found,
+        "shared driver service already present before kernel start"
+    );
     h.set_desired("a", Desired::Running).await.unwrap();
     h.until("second generation ready", |h| {
         h.status("a")

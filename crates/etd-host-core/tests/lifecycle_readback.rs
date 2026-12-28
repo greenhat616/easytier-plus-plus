@@ -4,6 +4,7 @@
 //! a stop right after readiness used to find them without a recorded
 //! credential, so they stayed as candidates and the generation was
 //! quarantined. A rule that never appears never fails the start.
+mod common;
 mod lifecycle_common;
 
 use etd_contract::{Desired, InstanceState as S};
@@ -71,6 +72,90 @@ async fn stopped_clean(world: &World, h: &mut Host<'_>, instance: &str) {
     for key in rule_keys(world, instance) {
         assert!(world.sys.find(RULE, &key).is_none(), "{key:?} reclaimed");
     }
+}
+
+#[tokio::test]
+async fn stopping_one_network_publishes_its_candidates_until_retry_closes_them() {
+    use etd_contract::{
+        Role,
+        v1::{GetReclaimReportRequest, SnapshotRequest},
+    };
+    use etd_host_core::stub::host_service_server::HostService;
+
+    let world = late_rules();
+    world.extras(PlanExtras {
+        shared_drivers: true,
+        interface_rules: true,
+        ..PlanExtras::default()
+    });
+    // One pre-existing driver conflict and one product record in the notes.
+    world
+        .sys
+        .create_foreign(EffectKind::Driver, shared_driver_keys()[0].clone());
+    let mut h = world.start();
+    h.wait_serving().await;
+    for id in ["a", "b"] {
+        h.apply(id, spec(id), Desired::Running).await;
+        h.wait_state(id, S::ReadyFull).await;
+    }
+    // Only B's two rules appeared without creation credentials.
+    let before_stop = h.handle.view();
+    let keys = rule_keys(&world, "b");
+    for key in &keys {
+        let id = world.sys.create_ours(RULE, key.clone());
+        let mut rule = world.sys.get(id).unwrap();
+        rule.credential = None;
+        world.sys.vanish(RULE, key);
+        world.sys.insert(rule);
+    }
+    h.set_desired("b", Desired::Stopped).await.unwrap();
+    h.wait_state("b", S::Quarantined).await;
+    let report = h.snapshot().reclaim.unwrap();
+    assert_eq!(report.conflicts.len(), 1);
+    assert!(!report.notes.is_empty());
+    assert_eq!(report.candidates.len(), 2);
+    assert!(
+        report
+            .candidates
+            .iter()
+            .all(|c| c.instance_id == "b" && c.epoch == 1)
+    );
+    assert_eq!(report.instances.len(), 1);
+    assert_eq!(report.instances[0].instance_id, "b");
+    assert_eq!(
+        report.instances[0].status(),
+        etd_contract::v1::ReclaimStatus::AwaitingConfirmation
+    );
+    // Both RPCs must consult the ledger even with a stale published view.
+    let fixture = common::Fixture::new().await;
+    fixture.port.view.send_replace(before_stop);
+    let service = fixture.service.with_reclaim_engine(h.reclaim.clone());
+    let refreshed = service
+        .get_reclaim_report(common::request(GetReclaimReportRequest {}, Role::Viewer))
+        .await
+        .unwrap()
+        .into_inner();
+    let snapshot = service
+        .snapshot(common::request(SnapshotRequest {}, Role::Viewer))
+        .await
+        .unwrap()
+        .into_inner();
+    for fresh in [refreshed, snapshot.reclaim.unwrap()] {
+        assert_eq!(fresh.candidates, report.candidates);
+        assert_eq!(fresh.instances, report.instances);
+        assert_eq!(fresh.conflicts, report.conflicts);
+        assert_eq!(fresh.notes, report.notes);
+    }
+    for key in &keys {
+        assert!(world.sys.vanish(RULE, key));
+    }
+    h.retry_reclaim("b").await;
+    h.wait_state("b", S::Stopped).await;
+    let report = h.snapshot().reclaim.unwrap();
+    assert!(report.candidates.is_empty());
+    assert!(report.instances.is_empty());
+    assert_eq!(report.conflicts.len(), 1);
+    assert_eq!(h.state("a"), S::ReadyFull);
 }
 
 #[tokio::test]

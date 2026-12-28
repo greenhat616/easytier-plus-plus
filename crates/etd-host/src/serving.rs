@@ -588,6 +588,7 @@ pub(crate) async fn serve_configured(
         CAPACITY,
         sink,
     )
+    .with_reclaim_engine(deps.reclaim.clone())
     .with_start_blocker(prerequisites.start_blocker);
     let svc = configure(svc).with_verified_operations().await;
     let tracked = TrackedListener::new(listener, svc.clone(), lease);

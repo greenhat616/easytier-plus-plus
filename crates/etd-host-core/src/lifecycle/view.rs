@@ -339,22 +339,15 @@ fn generation_view(g: &GenerationReport, awaiting: bool) -> InstanceReclaim {
 
 /// Contract form of a reclaim report.
 pub fn reclaim_report(report: &ReclaimReport) -> v1::ReclaimReport {
-    let candidate_instance = |c: &etd_sysfx::Candidate| -> Option<String> {
-        c.scope
-            .as_ref()
-            .and_then(|s| s.generation())
-            .map(|(i, _)| i.to_string())
-    };
     v1::ReclaimReport {
         generated_unix_ms: report.generated_at.as_millisecond(),
         instances: report
             .generations
             .iter()
             .map(|g| {
-                let awaiting = report
-                    .candidates
-                    .iter()
-                    .any(|c| candidate_instance(c).as_deref() == Some(g.instance.as_str()));
+                let awaiting = report.candidates.iter().any(|c| {
+                    c.scope.as_ref().and_then(|s| s.generation()) == Some((&g.instance, g.epoch))
+                });
                 generation_view(g, awaiting)
             })
             .collect(),
@@ -393,21 +386,35 @@ pub fn reclaim_report(report: &ReclaimReport) -> v1::ReclaimReport {
         conflicts: report
             .conflicts
             .iter()
-            .map(|c| v1::Conflict {
-                kind: c.kind.as_str().into(),
-                identity: key_text(&c.key),
-                expected: c
-                    .expected
-                    .as_ref()
-                    .map(|x| format!("{x:?}"))
-                    .unwrap_or_default(),
-                found: c
-                    .found
-                    .as_ref()
-                    .map(|x| format!("{x:?}"))
-                    .unwrap_or_default(),
-                effect_id: c.effect.0.clone(),
-                conflict_id: c.id.clone(),
+            .map(|c| {
+                // Shared driver services have no creation credential. The
+                // pre-spawn check found a service before we could claim it.
+                let (expected, found) = match (&c.expected, &c.found) {
+                    (None, None)
+                        if c.kind == etd_sysfx::EffectKind::Driver
+                            && matches!(&c.key, ObjectKey::Service { .. }) =>
+                    {
+                        (
+                            "service absent before kernel start".into(),
+                            "shared driver service already present before kernel start".into(),
+                        )
+                    }
+                    (expected, found) => (
+                        expected
+                            .as_ref()
+                            .map(|x| format!("{x:?}"))
+                            .unwrap_or_default(),
+                        found.as_ref().map(|x| format!("{x:?}")).unwrap_or_default(),
+                    ),
+                };
+                v1::Conflict {
+                    kind: c.kind.as_str().into(),
+                    identity: key_text(&c.key),
+                    expected,
+                    found,
+                    effect_id: c.effect.0.clone(),
+                    conflict_id: c.id.clone(),
+                }
             })
             .collect(),
         notes: report
@@ -418,14 +425,34 @@ pub fn reclaim_report(report: &ReclaimReport) -> v1::ReclaimReport {
     }
 }
 
-/// Merge one generation's outcome into the published report.
-pub(crate) fn merge_generation(report: &mut v1::ReclaimReport, g: &GenerationReport, at: i64) {
-    report.generated_unix_ms = at;
-    let view = generation_view(g, false);
-    report
-        .instances
-        .retain(|r| r.instance_id != view.instance_id);
-    if view.status() != ReclaimStatus::Clean {
-        report.instances.push(view);
+/// A failed read must not offer stale decisions or look like a clean report.
+pub(crate) fn unavailable_reclaim() -> v1::ReclaimReport {
+    v1::ReclaimReport {
+        notes: vec![notice(
+            NoticeLevel::Warning,
+            "reclaim.unavailable",
+            "The host could not read the cleanup ledger. Refresh to try again.",
+            "",
+        )],
+        ..Default::default()
     }
+}
+
+/// A live kernel's normal open records are not a cleanup in progress.
+pub(crate) fn current_reclaim(
+    report: &ReclaimReport,
+    snapshot: &etd_contract::HostSnapshot,
+) -> v1::ReclaimReport {
+    let mut view = reclaim_report(report);
+    view.instances.retain(|g| {
+        g.status() != ReclaimStatus::InProgress
+            || !snapshot.instances.iter().any(|i| {
+                i.status.as_ref().is_some_and(|s| {
+                    s.instance_id == g.instance_id
+                        && s.epoch == g.epoch
+                        && super::machine::is_live(s.state())
+                })
+            })
+    });
+    view
 }
