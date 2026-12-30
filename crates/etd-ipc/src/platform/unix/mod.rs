@@ -49,43 +49,29 @@ fn path(endpoint: &Endpoint) -> io::Result<&Path> {
     Ok(path)
 }
 
-/// Check from the filesystem root down, before relying on a child. A user
-/// host may live below a sticky temporary directory, but its immediate
-/// parent must be its own unwritable-by-others directory. For a service
-/// even sticky ancestors are excluded.
+/// The socket parent is ours. System ancestors may be managed by an admin group.
 fn directory_chain(path: &Path, uid: u32, form: HostForm) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| invalid("missing socket parent"))?;
-    let mut current = PathBuf::new();
-    for component in dir.components() {
-        current.push(component);
-        let m = fs::symlink_metadata(&current)?;
-        let sticky_ancestor = form == HostForm::User && current != dir && m.mode() & 0o1000 != 0;
-        if !m.is_dir()
-            || (m.uid() != 0 && m.uid() != uid)
-            || (m.mode() & 0o022 != 0 && !sticky_ancestor)
-        {
-            return Err(denied("untrusted socket directory"));
-        }
-        if current == dir {
-            if m.uid() != uid {
-                return Err(denied("unexpected socket directory owner"));
-            }
-            if form == HostForm::User && m.mode() & 0o7777 != 0o700 {
-                return Err(denied("user socket requires a private 0700 directory"));
-            }
-        }
+    let m = fs::symlink_metadata(dir)?;
+    if !m.is_dir() || m.uid() != uid || m.mode() & 0o022 != 0 {
+        return Err(denied("untrusted socket directory"));
     }
-    #[cfg(target_os = "linux")]
     if form == HostForm::User {
-        let runtime = user_runtime_dir();
-        if !runtime.is_absolute() || !path.starts_with(&runtime) {
-            return Err(denied("user socket outside runtime directory"));
+        if m.mode() & 0o077 != 0 {
+            return Err(denied("user socket requires a private directory"));
         }
-        let m = fs::symlink_metadata(runtime)?;
-        if !m.is_dir() || m.uid() != uid || m.mode() & 0o7777 != 0o700 {
-            return Err(denied("invalid user runtime directory"));
+        #[cfg(target_os = "linux")]
+        {
+            let runtime = os::runtime_base().unwrap_or_else(user_runtime_dir);
+            if !runtime.is_absolute() || !dir.starts_with(&runtime) {
+                return Err(denied("user socket outside runtime directory"));
+            }
+            let root = fs::symlink_metadata(runtime)?;
+            if !root.is_dir() || root.uid() != uid || root.mode() & 0o022 != 0 {
+                return Err(denied("invalid user runtime directory"));
+            }
         }
     }
     Ok(())

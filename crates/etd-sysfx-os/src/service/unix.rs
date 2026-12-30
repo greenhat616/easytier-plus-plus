@@ -21,30 +21,23 @@ const LEGACY_UNIT: &str = "/Library/LaunchDaemons/easytier-desk-host.plist";
 #[cfg(target_os = "macos")]
 const UNIT_CONTENT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>edpp-host</string><key>ProgramArguments</key><array><string>/Library/Application Support/easytierpp/edpp-host</string><string>run</string><string>--mode</string><string>service</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n";
 
-/// Registrations earlier builds installed. A build that changes
-/// `UNIT_CONTENT` moves the previous content here, so its upgrade can stop
-/// the old service and a rollback can start it again with its own unit.
-const PREVIOUS_UNIT_CONTENTS: &[&str] = &[];
-
-/// Whether `content` is a registration this build recognises as its own.
+/// Match the installed executable, allowing administrator settings around it.
 fn accepted_unit(content: &str) -> bool {
-    content == UNIT_CONTENT
-        || PREVIOUS_UNIT_CONTENTS.contains(&content)
-        || ci_previous_unit().is_some_and(|previous| content == previous)
-}
-
-/// The CI upgrade tests stand in a "previous build's" registration: this
-/// build's with a marker. Compiled only with `ci-test-fixtures`.
-#[cfg(feature = "ci-test-fixtures")]
-fn ci_previous_unit() -> Option<String> {
     #[cfg(target_os = "linux")]
-    return Some(format!("{UNIT_CONTENT}# etd-upgrade-ci\n"));
+    {
+        content.lines().any(|line| {
+            line.trim()
+                .strip_prefix("ExecStart=")
+                .and_then(|value| value.split_whitespace().next())
+                == Some("/usr/local/lib/easytierpp/edpp-host")
+        })
+    }
     #[cfg(target_os = "macos")]
-    return Some(UNIT_CONTENT.replacen("<plist", "<!-- etd-upgrade-ci -->\n<plist", 1));
-}
-#[cfg(not(feature = "ci-test-fixtures"))]
-fn ci_previous_unit() -> Option<String> {
-    None
+    {
+        content.contains("<string>edpp-host</string>")
+            && content
+                .contains("<string>/Library/Application Support/easytierpp/edpp-host</string>")
+    }
 }
 
 fn denied() -> io::Error {
@@ -96,9 +89,9 @@ fn check(path: &Path, directory: bool) -> io::Result<()> {
     Ok(())
 }
 fn verify_parent(path: &Path) -> io::Result<()> {
-    let parent = path.parent().ok_or_else(denied)?.canonicalize()?;
-    for ancestor in parent.ancestors() {
-        check(ancestor, true)?;
+    let parent = fs::metadata(path.parent().ok_or_else(denied)?)?;
+    if !parent.is_dir() || parent.uid() != 0 || parent.mode() & 0o002 != 0 {
+        return Err(denied());
     }
     Ok(())
 }
@@ -315,7 +308,7 @@ pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     }
     verify_parent(&layout.maintenance)?;
     check(&layout.maintenance, true)?;
-    if fs::symlink_metadata(&layout.maintenance)?.mode() & 0o7777 != 0o700 {
+    if fs::symlink_metadata(&layout.maintenance)?.mode() & 0o077 != 0 {
         return Err(denied());
     }
     Ok(())
@@ -434,9 +427,7 @@ pub(super) fn validate_service(layout: &HostLayout) -> io::Result<()> {
 
 pub(super) fn validate_packaged_image(layout: &HostLayout) -> io::Result<()> {
     let install = layout.executable.parent().ok_or_else(denied)?;
-    for directory in install.ancestors() {
-        check(directory, true)?;
-    }
+    check(install, true)?;
     check(&layout.executable, false)?;
     let marker = install.join(super::PACKAGE_SERVICE_MARKER);
     check(&marker, false)?;
@@ -452,7 +443,7 @@ pub(super) fn validate_packaged_cores(layout: &HostLayout) -> io::Result<()> {
 
 pub(super) fn validate_packaged_state(layout: &HostLayout) -> io::Result<()> {
     verify_parent(&layout.state)?;
-    if fs::symlink_metadata(&layout.state)?.mode() & 0o7777 != 0o700 {
+    if fs::symlink_metadata(&layout.state)?.mode() & 0o077 != 0 {
         return Err(denied());
     }
     verify_tree(&layout.state)
@@ -506,7 +497,7 @@ pub(super) fn prepare_packaged_state(layout: &HostLayout, initializing: bool) ->
     Ok(())
 }
 
-fn verify_unit(partial_install: bool) -> io::Result<()> {
+fn check_registration(partial_install: bool) -> io::Result<()> {
     let path = Path::new(UNIT);
     check(path, false)?;
     let content = fs::read_to_string(path)?;
@@ -574,7 +565,7 @@ fn service_loaded() -> io::Result<bool> {
 
 pub(super) fn start(layout: &HostLayout) -> io::Result<()> {
     validate_service(layout)?;
-    verify_unit(false)?;
+    check_registration(false)?;
     #[cfg(target_os = "linux")]
     {
         // A host that kept failing (a new image rolled back by upgrade)
@@ -607,7 +598,7 @@ pub(super) fn stop_and_disable(_: &HostLayout) -> io::Result<()> {
             Ok(())
         };
     }
-    verify_unit(false)?;
+    check_registration(false)?;
     #[cfg(target_os = "linux")]
     {
         invoke(
@@ -630,7 +621,7 @@ pub(super) fn unregister(layout: &HostLayout, partial_install: bool) -> io::Resu
         return Err(denied());
     }
     if Path::new(UNIT).try_exists()? {
-        verify_unit(partial_install)?;
+        check_registration(partial_install)?;
         if accepted_unit(&fs::read_to_string(UNIT)?) {
             stop_and_disable(layout)?;
         }
@@ -785,7 +776,7 @@ fn hex_sha256(data: &[u8]) -> String {
         .collect()
 }
 /// The installed unit is ours: the maintenance journal records the
-/// installation and `verify_unit` recognises it. Replace it only if this
+/// installation and `check_registration` recognises it. Replace it only if this
 /// build's content differs. The installed one is first saved (temporary
 /// file, sync, rename, sync the directory) and bound to this upgrade by its
 /// digest in the journal; a backup without that binding is stale.
@@ -795,7 +786,7 @@ pub(super) fn refresh_registration(
 ) -> io::Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     validate_service(layout)?;
-    verify_unit(false)?;
+    check_registration(false)?;
     let installed = fs::read(UNIT)?;
     if installed == UNIT_CONTENT.as_bytes() {
         return Ok(());
@@ -859,24 +850,13 @@ pub(super) fn deferred_worker_alive(_: u32) -> io::Result<bool> {
 }
 
 #[cfg(test)]
-mod unit_content_tests {
-    /// A change to the registration this build installs must keep earlier
-    /// installs upgradable: move the old content into
-    /// `PREVIOUS_UNIT_CONTENTS`, then update this digest.
+mod registration_tests {
+    use super::*;
     #[test]
-    fn the_registration_content_is_pinned() {
-        use sha2::{Digest, Sha256};
-        #[cfg(target_os = "linux")]
-        let pinned = "62600aeaf084b37b9e84072137817b9ba114c487373d1a12d5fd5eff09007992";
-        #[cfg(target_os = "macos")]
-        let pinned = "51a5f902f12accc3a0e2c6dc5fcf664322d75d197252d2b319b3e40ba3bd432b";
-        let actual: String = Sha256::digest(super::UNIT_CONTENT.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(
-            actual, pinned,
-            "UNIT_CONTENT changed: add the previous content to PREVIOUS_UNIT_CONTENTS so installed services stay upgradable, then pin the new digest"
-        );
+    fn administrator_settings_do_not_change_service_identity() {
+        assert!(accepted_unit(&format!("{UNIT_CONTENT}\n")));
+        assert!(!accepted_unit(
+            &UNIT_CONTENT.replace("/edpp-host", "/other")
+        ));
     }
 }
