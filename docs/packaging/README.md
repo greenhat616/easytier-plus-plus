@@ -41,11 +41,13 @@ A package owns only its **payload folder**; the service owns its **protected fol
 
 The service runs the packaged image and uses the protected kernel bundle verified
 against its embedded `cores.lock`. MSI, PKG and Linux packages allow replacement
-in either direction. If the ledger schema is newer than the running host understands,
-startup saves the checkpointed database in a new `ledger-v<version>-<index>.bak/`
-inside the private state directory. The fresh ledger starts with local defaults.
-Old networks, grants and ownership records remain only in the backup. Preserve
-it separately before uninstalling if you need to restore that state.
+in either direction. When the schema number is higher, startup rebuilds only if
+the entire schema and all rows are understood and all effects are closed.
+The host first saves the checkpointed database in a new
+`ledger-v<version>-<index>.bak/` inside the private state directory. It carries
+the existing grants, epoch counters and state into the rebuilt database.
+Unknown layouts or pending effects require the newer host to recover first.
+Preserve backups separately before uninstalling.
 
 ## Windows MSI
 
@@ -146,6 +148,10 @@ verified legacy CLI installation is removed with its own uninstaller, which
 clears its networks and grants. Save these before migration. No running
 service handshake or rollback policy is required for replacement.
 
+Choose a new dedicated directory. Before file changes the installer checks
+the costed target and its parents, creates a protected leaf for first install,
+and uses the registered machine path for repair and removal.
+
 The MSI adds the install directory to machine PATH and registers the CLI
 under App Paths. It checks the service registration, protects the payload
 and verifies the new build. A readiness timeout logs a warning. On final
@@ -191,7 +197,8 @@ Before replacing a packaged image the manager stops the service. Debian
 configures in postinst, RPM activates in posttrans, and Arch uses a
 pre-transaction hook and post_upgrade. A fresh Arch installation stays
 disabled. Upgrades respect disabled and masked units and local overrides.
-Legacy migration remembers the previous enable and activity policy.
+The hooks check the package marker and loaded vendor fragment before acting.
+A full replacement unit is left alone. Legacy migration remembers the previous enable and activity policy.
 
 Existing easytierpp groups are reused. Only successful creation records a
 GID for removal. The host gives the group control access, so administrators
@@ -322,7 +329,9 @@ The two receipts cover `/Applications/Easytier++.app` and the LaunchDaemon
 plus `/Library/Application Support/easytierpp/`. Moving the app to Trash leaves
 the service running. To remove both, run
 `sudo "/Library/Application Support/easytierpp/uninstall"`. Runtime cleanup failures are reported and
-receipt-based file removal continues. The installer and uninstaller never remove shared
+receipt-based file removal continues. The GUI package records the root-owned
+bundle and file identities and hashes. An application replaced, changed or
+taken over by another account is left in place. The installer and uninstaller never remove shared
 directories recursively. The host owns its private state and IPC directory.
 
 Build on the target Mac with Xcode command line tools. Set `ETD_BUILD_VERSION`
