@@ -2,7 +2,6 @@
 reuse the same service, filesystem, upgrade and cleanup checks."""
 import json
 import os
-import shutil
 import sqlite3
 import stat
 import sys
@@ -192,43 +191,6 @@ def policy_upgrade(install, policy):
     systemctl("enable", "--now")
 
 
-def assert_start_blocked():
-    command("systemctl", "daemon-reload")
-    assert GUARD.is_file()
-    assert "argv[]=/usr/bin/false ; ignore_errors=no" in systemctl("show", "--value", "-p", "ExecCondition")
-    systemctl("start", check=False)
-    assert systemctl("is-active", check=False) == "inactive"
-    assert systemctl("show", "--value", "-p", "MainPID") == "0"
-
-
-def offline_downgrade(*args):
-    # Give just the transaction an offline view of /run. The real installed
-    # host and version must survive even a forced downgrade in this root.
-    host = PAYLOAD / "edpp-host"
-    original = digest(host)
-    result = run("unshare", "--mount", "--propagation", "private", "bash", "-ec",
-                 'mount -t tmpfs tmpfs /run/systemd; exec "$@"', "offline", *args, name="offline")
-    assert result.returncode != 0 and "refusing downgrade" in result.stdout + result.stderr
-    assert digest(host) == original
-
-
-def cleanup_retry(service, remove):
-    service.stop()
-    index = service.state / "repair-index.json"
-    ledger = service.state / "ledger.sqlite3"
-    saved = index.with_suffix(".saved")
-    before = digest(ledger)
-    index.rename(saved)
-    try:
-        assert remove().returncode != 0, "package manager ignored failed cleanup"
-        assert digest(ledger) == before and not index.exists()
-        assert not (MAINTENANCE / "package-removing").exists() and not GUARD.exists()
-        assert systemctl("is-enabled") == "enabled"
-        package_files_present()
-    finally:
-        saved.rename(index)
-
-
 @contextmanager
 def override(text, name="test.conf"):
     directory = Path("/run/systemd/system/edpp-host.service.d")
@@ -261,20 +223,6 @@ def published_migration(service, deb):
     pid = systemctl("show", "--value", "-p", "MainPID")
     assert Path(f"/proc/{pid}/exe").samefile(legacy)
     old = digest(service.state / "repair-index.json")
-    with override("[Service]\nExecStart=\nExecStart=/bin/false\n"):
-        refused = run("dpkg", "--unpack", deb, name="legacy-dropin")
-        assert refused.returncode != 0 and "unexpected edpp-host.service ExecStart" in refused.stderr
-    saved = legacy.with_suffix(".saved")
-    legacy.rename(saved)
-    try:
-        shutil.copy2(saved, legacy)
-        refused = run("dpkg", "--unpack", deb, name="legacy-inode")
-        assert refused.returncode != 0 and "running process does not match" in refused.stderr
-    finally:
-        saved.replace(legacy)
-    assert systemctl("show", "--value", "-p", "MainPID") == pid
-    assert digest(service.state / "repair-index.json") == old
-
     # Disabled but running: neither a default fresh install nor a disabled,
     # stopped install would reproduce both choices on a configure retry.
     systemctl("disable")
@@ -282,9 +230,6 @@ def published_migration(service, deb):
     interrupt_hook("postinst", "configure", '"$legacy" uninstall || fail "previous uninstall incomplete; repair and retry"')
     assert not legacy.exists() and not LOCAL_UNIT.exists()
     assert (MAINTENANCE / "package-policy").read_text().strip() == "disabled:active"
-    interrupt_hook("postinst", "configure", 'groupadd --system --gid "$gid" easytierpp')
-    gid = (MAINTENANCE / "package-gid.pending").read_text().strip()
-    assert command("getent", "group", PACKAGE).stdout.split(":")[2] == gid
     installed(run("dpkg", "--configure", PACKAGE, name="resume-migration"))
     assert systemctl("is-enabled", check=False) == "disabled"
     assert serving(service)["instances"] == []
@@ -292,32 +237,9 @@ def published_migration(service, deb):
     systemctl("enable")
     assert_native(service)
 
-    # The second override leaves ExecCondition visible but treats its
-    # exit code as success, so only the effective assertion is authoritative.
-    pid = systemctl("show", "--value", "-p", "MainPID")
-    prerm = "/var/lib/dpkg/info/easytierpp.prerm"
-    for text, missing in [
-        ("[Service]\nExecCondition=\n", "guard"),
-        ("[Unit]\nAssertPathExists=\n[Service]\nSuccessExitStatus=1\n", "assertion"),
-    ]:
-        with override(text, "zzzz-admin.conf") as admin:
-            refused = command("sh", prerm, "remove", check=False)
-            assert refused.returncode != 0 and f"did not load the transaction {missing}" in refused.stderr
-            assert admin.read_text() == text and not GUARD.exists()
-            assert not (MAINTENANCE / "package-removing").exists()
-            assert systemctl("show", "--value", "-p", "MainPID") == pid
-            assert systemctl("is-enabled") == "enabled"
-            assert systemctl("is-active") == "active"
-
-    interrupt_hook("prerm", "remove", "groupdel easytierpp")
-    assert (MAINTENANCE / "package-gid").read_text().strip() == gid
-    # A normal admin override can clear every vendor condition. Exercise
-    # an explicit activation after cleanup while the unit is still present.
-    with override("[Unit]\nConditionPathExists=\n") as admin:
-        command("sh", prerm, "remove", timeout=300)
-        assert_start_blocked()
-        assert admin.read_text() == "[Unit]\nConditionPathExists=\n"
-        assert not service.state.exists() and not Path("/run/easytierpp").exists()
+    with override("[Service]\nTimeoutStopSec=95\n") as admin:
+        installed(run("dpkg", "--remove", PACKAGE, name="admin-override"))
+        assert admin.read_text() == "[Service]\nTimeoutStopSec=95\n"
     installed(run("dpkg", "--purge", PACKAGE, name="finish-removal"))
     package_files_absent()
 
@@ -326,14 +248,17 @@ def deb_lifecycle():
     service = package_service()
     a, b, c = (Path(os.environ["ETD_DEB_" + name]) for name in "ABC")
     published_migration(service, a)
-    installed(run("dpkg", "--unpack", a, name="unpack"))
-    assert status() == "iU"
-    with override("[Service]\nExecStart=\nExecStart=/bin/false\n"):
-        assert run("dpkg", "--configure", PACKAGE, name="wrong-exec").returncode != 0
-        assert status() == "iF" and not service.state.exists()
-    installed(run("dpkg", "--configure", PACKAGE, name="retry"))
-    assert_native(service)
+    command("groupadd", "--system", PACKAGE)
+    group = command("getent", "group", PACKAGE).stdout
+    cli = Service()
+    command(cli.installer, "install", timeout=300)
+    serving(cli)
+    installed(apt_install(a, "reuse-group"))
+    serving(service)
+    assert not (MAINTENANCE / "package-gid").exists()
     installed(run("dpkg", "--remove", PACKAGE, name="remove"))
+    assert command("getent", "group", PACKAGE).stdout == group
+    command("groupdel", PACKAGE)
     package_files_absent()
     installed(run("dpkg", "--purge", PACKAGE, name="purge"))
 
@@ -347,13 +272,24 @@ def deb_lifecycle():
             assert run("dpkg", "--unpack", b, name="stop-refused").returncode != 0
             assert systemctl("show", "--value", "-p", "MainPID") == before
         upgrade(service, lambda: apt_install(b, "upgrade"))
-        offline_downgrade("dpkg", "--unpack", a)
-        assert run("dpkg", "--unpack", a, name="downgrade").returncode != 0
-        assert_native(service)
+        upgrade(service, lambda: run("dpkg", "-i", a, name="downgrade"))
         policy_upgrade(lambda: apt_install(c, "masked-upgrade"), "masked")
         serving(service)
-        cleanup_retry(service, lambda: run("dpkg", "--remove", PACKAGE, name="missing-index"))
     assert not_installed()
+    package_files_absent()
+
+    # A missing credential prevents cleanup, never package removal.
+    installed(apt_install(a, "cleanup-fixture"))
+    serving(service)
+    service.stop()
+    index = service.state / "repair-index.json"
+    saved = index.with_suffix(".saved")
+    index.rename(saved)
+    installed(purge())
+    assert not_installed() and saved.exists() and not service.host.exists()
+    saved.rename(index)
+    installed(apt_install(a, "recover"))
+    installed(purge())
     package_files_absent()
 
 

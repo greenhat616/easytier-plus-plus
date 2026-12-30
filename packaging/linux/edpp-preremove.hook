@@ -7,4 +7,3 @@ Target = easytierpp
 Description = Preparing Easytier++ service for remove
 When = PreTransaction
 Exec = /usr/lib/easytierpp/preremove
-AbortOnFail

@@ -448,8 +448,8 @@ pub(super) fn preflight_new_install(layout: &HostLayout) -> io::Result<()> {
         || install.try_exists()?
         || socket.try_exists()?
         || Path::new(UNIT).try_exists()?
-        || group_exists()?
-        || Group::from_name(GROUP).map_err(other)?.is_some()
+        || (cfg!(target_os = "macos")
+            && (group_exists()? || Group::from_name(GROUP).map_err(other)?.is_some()))
         || service_loaded()?
     {
         return Err(io::Error::new(
@@ -516,6 +516,13 @@ pub(super) fn prepare_install(
         }
         Ok(())
     })?;
+    // Record membership for validation, but no creation intent or removal
+    // credential for a group supplied by the Linux administrator.
+    #[cfg(target_os = "linux")]
+    if group_exists()? {
+        record_group(layout, group_id()?)?;
+        return validate_service(layout);
+    }
     // Reserve a concrete unused gid before group creation. A crash in the
     // create/record window can be rolled back only if both name and gid match.
     let gid = available_gid()?;
@@ -784,6 +791,10 @@ pub(super) fn remove_ipc_dir(layout: &HostLayout) -> io::Result<()> {
     Ok(())
 }
 pub(super) fn remove_group(_: &HostLayout, gid: Option<u32>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if gid.is_none() {
+        return Ok(());
+    }
     let observed = match group_id() {
         Ok(value) => value,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
