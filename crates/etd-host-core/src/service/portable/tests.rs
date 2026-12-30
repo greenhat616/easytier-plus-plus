@@ -172,8 +172,6 @@ async fn toml_is_advertised_for_profiled_cores_on_all_host_forms() {
             (CoreSupport::Rejected, true),
         ] {
             let available = support == CoreSupport::Profiled && codec;
-            // A different descriptor/digest from the release proof: TOML is
-            // enabled, but diagnostics and event rows must remain closed.
             let catalog = Arc::new(Catalog(operations::for_entry(
                 mode,
                 CoreEntry {
@@ -240,7 +238,15 @@ async fn toml_is_advertised_for_profiled_cores_on_all_host_forms() {
             } else {
                 &[]
             };
-            assert_eq!(cores.cores[0].operation_capabilities.len(), expected.len());
+            assert_eq!(
+                cores.cores[0].operation_capabilities.len(),
+                expected.len()
+                    + if support == CoreSupport::Profiled {
+                        operations::ROWS.len()
+                    } else {
+                        0
+                    }
+            );
             for row in operations::TOML_ROWS {
                 assert_eq!(
                     cores.cores[0]
@@ -255,12 +261,13 @@ async fn toml_is_advertised_for_profiled_cores_on_all_host_forms() {
                 );
                 assert_eq!(svc.selected_operation_profile(row).await.is_ok(), available);
             }
-            assert!(
-                welcome
-                    .capabilities
-                    .iter()
-                    .all(|cap| !operations::ROWS.contains(&cap.as_str()))
-            );
+            for row in operations::ROWS {
+                assert_eq!(
+                    welcome.capabilities.iter().any(|cap| cap == *row),
+                    support == CoreSupport::Profiled,
+                    "{mode:?} {row}"
+                );
+            }
         }
     }
 }
@@ -369,25 +376,15 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
             .await
             .is_err()
     );
-    for value in [
-        "fixture-marker",
-        "sample",
-        "example",
-        "Zml4dHVyZS1tYXJrZXI",
-        "666978747572652d6d61726b6572",
-    ] {
-        let status = svc
-            .import_toml(request(preview(value), Role::Control))
-            .await
-            .unwrap_err();
-        assert!(
-            !status
-                .details()
-                .windows(value.len())
-                .any(|part| part == value.as_bytes())
-        );
-        assert_eq!(error(status), ErrorCode::InvalidSpec);
-    }
+    let preview_collision = svc
+        .import_toml(request(preview("fixture-marker-node"), Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        preview_collision.patch.unwrap().hostname.as_deref(),
+        Some("fixture-marker-node")
+    );
     let response = svc
         .import_toml(request(preview("desk"), Role::Control))
         .await
@@ -439,6 +436,35 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
             ErrorCode::InvalidSpec
         );
     }
+    let proved = Arc::new(AtomicBool::new(false));
+    let proof = proved.clone();
+    tokio::spawn(async move {
+        while let Some(command) = port.commands.recv().await {
+            if let Command::Plan {
+                instance,
+                start,
+                reply,
+                ..
+            } = command
+            {
+                assert!(start);
+                assert_eq!(instance.as_str(), LIVE);
+                let _ = reply.send(Err(ErrorDetail {
+                    code: ErrorCode::InstanceBusy as i32,
+                    ..Default::default()
+                }));
+            } else if let Command::RunningRuntimeProfile {
+                instance,
+                epoch,
+                reply,
+            } = command
+            {
+                assert_eq!(instance.as_str(), LIVE);
+                assert_eq!(epoch, Epoch(1));
+                let _ = reply.send(Ok(fixture_profile(proof.load(Ordering::Acquire))));
+            }
+        }
+    });
     rejected.instance_id = LIVE.into();
     assert_eq!(
         error(
@@ -537,22 +563,6 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
         ErrorCode::RequestIdReused
     );
 
-    let proved = Arc::new(AtomicBool::new(false));
-    let proof = proved.clone();
-    tokio::spawn(async move {
-        while let Some(command) = port.commands.recv().await {
-            if let Command::RunningRuntimeProfile {
-                instance,
-                epoch,
-                reply,
-            } = command
-            {
-                assert_eq!(instance.as_str(), LIVE);
-                assert_eq!(epoch, Epoch(1));
-                let _ = reply.send(Ok(fixture_profile(proof.load(Ordering::Acquire))));
-            }
-        }
-    });
     let input = StreamKernelEventsRequest {
         instance_id: LIVE.into(),
         expected_epoch: 1,
@@ -719,6 +729,22 @@ fn export_and_reapply_preserve_each_listener_and_proxy_state() {
 }
 
 #[test]
+fn short_password_inside_address_and_hostname_keeps_both() {
+    let spec = NetworkSpec {
+        network_secret: Some(10.to_string()),
+        hostname: "desk10".into(),
+        peers: vec!["udp://10.0.0.10:11010".into()],
+        ..Default::default()
+    };
+    let mut secrets = crate::lifecycle::logs::Secrets::default();
+    secrets.remember(&spec);
+    secrets.include_portable_encodings();
+    let (preview, _) = projection::project(&spec, &Codec, &secrets);
+    assert_eq!(preview.hostname.as_deref(), Some("desk10"));
+    assert_eq!(preview.peers.unwrap().values, spec.peers);
+}
+
+#[test]
 fn clamped_portal_scalar_is_omitted_and_rejected_with_fixed_details() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     let raw = [0x19u8; 32];
@@ -736,7 +762,7 @@ fn clamped_portal_scalar_is_omitted_and_rejected_with_fixed_details() {
     ] {
         let peers = vec![
             "udp://127.0.0.1:9".to_owned(),
-            format!("wss://example.test/{encoded}"),
+            format!("wss://example.test/relay/prefix-{encoded}-suffix"),
         ];
         let saved = NetworkSpec {
             peers: peers.clone(),
@@ -754,6 +780,7 @@ fn clamped_portal_scalar_is_omitted_and_rejected_with_fixed_details() {
                 .unwrap_err();
         let detail = ErrorDetail::decode(rejection.details()).unwrap();
         assert_eq!(detail.code(), ErrorCode::InvalidSpec);
-        assert!(detail.features.is_empty() && detail.message.is_empty());
+        assert!(detail.features.is_empty());
+        assert_eq!(detail.message, "Invalid TOML configuration");
     }
 }

@@ -1,11 +1,8 @@
 //! Redacted Batch E timeline. Cursors are independent of host events and logs.
-use crate::{Failure, HostLink, StateStore, SyncState, pro::telemetry::LoadState};
+use crate::{Failure, HostLink, StateStore, SyncState};
 use etd_contract::{
     HostPhase, InstanceId, InstanceState, Role, VERSION_MAJOR, capability,
-    v1::{
-        CoreSupport, GapReason, KernelCursor, KernelTimelineItem, TimelineKind,
-        kernel_timeline_item,
-    },
+    v1::{GapReason, KernelCursor, KernelTimelineItem, TimelineKind, kernel_timeline_item},
 };
 use std::collections::VecDeque;
 
@@ -18,10 +15,6 @@ pub enum TimelineUnavailable {
     Role,
     HostUnsupported,
     NotRunning,
-    CatalogPending,
-    CatalogFailed,
-    CatalogUnavailable,
-    CoreUnsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,28 +70,6 @@ impl TimelineGuard {
             )
         {
             return Err(Why::NotRunning);
-        }
-        if !n.has_capability(capability::ADMIN_CORES) {
-            return Err(Why::CatalogUnavailable);
-        }
-        let catalog = match &store.cores {
-            LoadState::Idle | LoadState::Loading => return Err(Why::CatalogPending),
-            LoadState::Failed(_) => return Err(Why::CatalogFailed),
-            LoadState::Loaded(catalog) => catalog,
-        };
-        let mut cores = catalog
-            .cores
-            .iter()
-            .filter(|core| core.version == status.core_version);
-        let core = cores.next().ok_or(Why::CoreUnsupported)?;
-        if cores.next().is_some()
-            || core.support() != CoreSupport::Profiled
-            || !core
-                .operation_capabilities
-                .iter()
-                .any(|cap| cap == capability::EVENTS_KERNEL)
-        {
-            return Err(Why::CoreUnsupported);
         }
         Ok(Self {
             instance: instance.clone(),

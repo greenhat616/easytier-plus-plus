@@ -3230,7 +3230,7 @@ fn device_claim_guard_uses_running_profile_and_rejects_stale_connection_and_clos
     assert!(!etd_app::pro::portal::page_available(&wrong, &instance));
     wrong = state.clone();
     wrong.negotiated.as_mut().unwrap().host_mode = HostMode::User;
-    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_some());
     wrong = state.clone();
     wrong.negotiated.as_mut().unwrap().minor = 1;
     assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
@@ -3415,13 +3415,12 @@ fn key_rotation_requires_stopped_clean_generation_and_recovers_only_metadata() {
 #[tokio::test]
 async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_sources() {
     use etd_app::pro::diagnostics::{
-        DiagnosticKind, DiagnosticPayload, DiagnosticState, DiagnosticUnavailable, DiagnosticWatch,
-        diagnostic_available,
+        DiagnosticKind, DiagnosticPayload, DiagnosticState, DiagnosticWatch,
     };
     use etd_contract::v1::{
-        AclHitList, ConnectionDetail, ConnectionList, CoreEntry, CoreSupport, EndpointQueryKind,
-        ListCoresResponse, LocalNode, ManagementAccess, PortalStatusList, ProxySessionList,
-        ProxySide, ProxySource, ProxyTransport,
+        AclHitList, ConnectionDetail, ConnectionList, EndpointQueryKind, LocalNode,
+        ManagementAccess, PortalStatusList, ProxySessionList, ProxySide, ProxySource,
+        ProxyTransport,
     };
     use query_response::Result as Wire;
 
@@ -3494,27 +3493,12 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
         .collect();
     let mut negotiated = app.host.negotiated().unwrap();
     negotiated.role = Role::Viewer;
-    negotiated.capabilities.extend(caps.clone());
-    negotiated.capabilities.push(capability::ADMIN_CORES.into());
+    negotiated.capabilities.extend(caps);
+    negotiated
+        .capabilities
+        .retain(|cap| cap != capability::ADMIN_CORES);
     app.host
         .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
-    let catalog = ListCoresResponse {
-        // An unrelated default core must never authorize the running room.
-        default_version: "not-running".into(),
-        cores: vec![
-            CoreEntry {
-                version: "not-running".into(),
-                support: CoreSupport::Profiled as i32,
-                ..Default::default()
-            },
-            CoreEntry {
-                version: status.core_version.clone(),
-                support: CoreSupport::Profiled as i32,
-                operation_capabilities: caps,
-                ..Default::default()
-            },
-        ],
-    };
     app.host
         .fail_cores(CallError::Transport("fixture inventory unavailable".into()));
     script(&app.host, 9);
@@ -3523,16 +3507,6 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
         s.link == HostLink::Connected && s.sync == SyncState::Synced
     })
     .await;
-    app.send(UserCommand::WatchDiagnostics(Some(watch.clone())));
-    wait_state(&mut app, |s| {
-        diagnostic_available(s, &instance, DiagnosticKind::AclHits)
-            == Err(DiagnosticUnavailable::CatalogFailed)
-    })
-    .await;
-    assert!(!app.host.calls().iter().any(|call| matches!(
-        call,
-        HostCall::QueryAtEpoch(_) | HostCall::QueryEndpoints(_)
-    )));
     app.host.set_query(
         QueryKind::AclHits,
         Err(CallError::Rejected(etd_contract::ErrorDetail {
@@ -3540,8 +3514,7 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
             ..Default::default()
         })),
     );
-    app.host.set_cores(catalog);
-    app.send(UserCommand::LoadCores);
+    app.send(UserCommand::WatchDiagnostics(Some(watch.clone())));
     let busy = wait_state(&mut app, |s| {
         s.diagnostics
             .as_ref()

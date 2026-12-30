@@ -11,20 +11,15 @@ use tonic::Status;
 pub(super) const PORTAL_DEVICE_UNKNOWN: &str = "portal_device=unknown";
 
 // Host form is a prerequisite. The active generation must separately prove its Fence.
-pub(super) fn require_privileged_host(
-    mode: HostMode,
-    capability: &'static str,
-) -> Result<(), Status> {
+pub(super) fn require_portal_host(mode: HostMode, capability: &'static str) -> Result<(), Status> {
     match mode {
-        HostMode::Service => Ok(()),
-        HostMode::ElevatedSession | HostMode::User | HostMode::Unspecified => Err(
-            config_rejection([capability], "WireGuard requires the system service host"),
-        ),
+        HostMode::Service | HostMode::ElevatedSession | HostMode::User => Ok(()),
+        HostMode::Unspecified => Err(config_rejection([capability], "Missing host mode")),
     }
 }
 
 pub(super) fn check_apply_input(mode: HostMode, portal: &PortalSpec) -> Result<(), Status> {
-    require_privileged_host(mode, capability::CONFIG_VPN_PORTAL)?;
+    require_portal_host(mode, capability::CONFIG_VPN_PORTAL)?;
     if portal.key_generation != 0 {
         return Err(invalid("vpn_portal.key_generation is output-only"));
     }
@@ -35,8 +30,8 @@ pub(super) fn hide_unproved_capabilities(rows: &mut Vec<String>, mode: HostMode)
     rows.retain(|row| match row.as_str() {
         capability::CONFIG_VPN_PORTAL
         | capability::PORTAL_CLAIM_CLIENT
-        | capability::PORTAL_REGENERATE_KEY => mode == HostMode::Service,
-        capability::QUERY_PORTAL_DEVICES | capability::RUNTIME_PORTAL_DEVICES => false,
+        | capability::PORTAL_REGENERATE_KEY => mode != HostMode::Unspecified,
+        capability::RUNTIME_PORTAL_DEVICES => false,
         _ => true,
     });
 }
@@ -82,7 +77,7 @@ impl ContractService {
         capability: &'static str,
     ) -> Result<(u64, RequestRecord), Status> {
         let (peer, _) = self.guard(request, method)?;
-        require_privileged_host(self.inner.mode, capability)?;
+        require_portal_host(self.inner.mode, capability)?;
         if !self.inner.capabilities.iter().any(|c| c == capability) {
             return Err(config_rejection([capability], "Capability unavailable"));
         }
@@ -239,7 +234,7 @@ impl ContractService {
             PortalCommit::Applied(r) => (r, Some(file)),
         };
         // Revocation after durable consumption has the same outcome as a lost
-        // reply. Only receipt metadata is recoverable; a current admin can rotate.
+        // reply. A fresh authorized request can export the device again.
         self.guard(&request, "ClaimPortalClient")?;
         Ok(ClaimPortalClientResponse {
             receipt: Some(receipt),

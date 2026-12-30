@@ -97,7 +97,12 @@ impl Actor {
             .push(spawn_cancellable(cancel, async move {
                 let result = limited(timeout, client.import_toml(connection, request))
                     .await
-                    .map_err(|error| safe_failure(error, capability::TOML_IMPORT));
+                    .map_err(|error| {
+                        TomlFailure::from_import(
+                            safe_failure(error, capability::TOML_IMPORT),
+                            text.as_str(),
+                        )
+                    });
                 let _ = inbox.send(Msg::TomlImported { id, result }).await;
             }));
         self.dirty = true;
@@ -106,7 +111,7 @@ impl Actor {
     pub(super) fn on_toml_imported(
         &mut self,
         id: u64,
-        result: Result<ImportTomlResponse, Failure>,
+        result: Result<ImportTomlResponse, TomlFailure>,
     ) {
         let Some(task) = &self.toml_import_task else {
             return;
@@ -122,7 +127,6 @@ impl Actor {
         }
         self.store.toml_import = Some(
             match result
-                .map_err(TomlFailure::from_request)
                 .and_then(|response| ImportPreview::from_response(id, &task.guard, response))
             {
                 Ok(preview) => ImportState::Ready(Box::new(preview)),

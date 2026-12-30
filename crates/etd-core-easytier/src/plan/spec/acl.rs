@@ -68,108 +68,6 @@ fn valid_name(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
-/// Rule shapes the Linux native proof did not exercise (topic#118 msg#4013).
-/// Each is refused by name until a later proof covers it.
-pub const UNPROVEN_DESTINATION_GROUPS: &str = "config.acl.destination_groups";
-pub const UNPROVEN_SOURCE_PORTS: &str = "config.acl.source_ports";
-pub const UNPROVEN_FORWARD_PROTOCOL: &str = "config.acl.forward_protocol";
-pub const UNPROVEN_OUTBOUND_PROTOCOL: &str = "config.acl.outbound_protocol";
-pub const UNPROVEN_CHAIN_DEFAULT: &str = "config.acl.chain_default";
-/// On macOS and Windows no runner cell can send ICMP into the product over the overlay
-/// (topic#120 Q0, run 47066280188), so an in-chain shape that changes ICMP's
-/// fate is refused there (msg#4243): a Drop default, or an ICMP, ICMPv6 or
-/// Any rule that drops or is rate limited. Disabled chains and rules count:
-/// a later edit could enable them.
-pub const UNPROVEN_INBOUND_ICMP: &str = "config.acl.inbound_icmp";
-
-/// Whether an in chain can drop ICMP (see [`UNPROVEN_INBOUND_ICMP`]).
-pub(crate) fn affects_inbound_icmp(spec: &NetworkSpec) -> bool {
-    let Some(policy) = &spec.acl else {
-        return false;
-    };
-    policy
-        .chains
-        .iter()
-        .filter(|chain| AclDirection::try_from(chain.direction) == Ok(AclDirection::In))
-        .any(|chain| {
-            AclVerdict::try_from(chain.default_action) != Ok(AclVerdict::Allow)
-                || chain.rules.iter().any(|rule| {
-                    matches!(
-                        AclProtocol::try_from(rule.protocol),
-                        Ok(AclProtocol::Icmp | AclProtocol::Icmpv6 | AclProtocol::Any)
-                    ) && (AclVerdict::try_from(rule.action) != Ok(AclVerdict::Allow)
-                        || rule.packets_per_second > 0
-                        || rule.burst > 0)
-                })
-        })
-}
-
-fn unproven(feature: &str, location: &str, reason: &str) -> CoreError {
-    CoreError::FeatureRejected {
-        feature: feature.into(),
-        reason: format!("{location} {reason}"),
-    }
-}
-
-/// Out and forward chains are proven with an Allow default and TCP rules
-/// only (forward through a subnet proxy). A Drop default there would also act
-/// on UDP and ICMP paths no proof observed (topic#118 msg#4101 M1).
-fn require_proven_chain(
-    chain: &etd_contract::v1::AclChain,
-    direction: kernel::ChainType,
-    location: &str,
-) -> Result<(), CoreError> {
-    if direction != kernel::ChainType::Inbound
-        && AclVerdict::try_from(chain.default_action) != Ok(AclVerdict::Allow)
-    {
-        return Err(unproven(
-            UNPROVEN_CHAIN_DEFAULT,
-            &format!("{location}.default_action"),
-            "must be Allow in an out or forward chain",
-        ));
-    }
-    Ok(())
-}
-
-/// Forward and out chains are proven for TCP only (forward through a subnet
-/// proxy); group matching for sources only; port matching for destinations
-/// only.
-fn require_proven_shape(
-    rule: &etd_contract::v1::AclRule,
-    direction: kernel::ChainType,
-    location: &str,
-) -> Result<(), CoreError> {
-    if !rule.destination_groups.is_empty() {
-        return Err(unproven(
-            UNPROVEN_DESTINATION_GROUPS,
-            &format!("{location}.destination_groups"),
-            "is not supported yet",
-        ));
-    }
-    if !rule.source_ports.is_empty() {
-        return Err(unproven(
-            UNPROVEN_SOURCE_PORTS,
-            &format!("{location}.source_ports"),
-            "is not supported yet",
-        ));
-    }
-    if direction != kernel::ChainType::Inbound
-        && AclProtocol::try_from(rule.protocol) != Ok(AclProtocol::Tcp)
-    {
-        let (feature, chain) = if direction == kernel::ChainType::Forward {
-            (UNPROVEN_FORWARD_PROTOCOL, "forward")
-        } else {
-            (UNPROVEN_OUTBOUND_PROTOCOL, "out")
-        };
-        return Err(unproven(
-            feature,
-            &format!("{location}.protocol"),
-            &format!("must be TCP in an {chain} chain"),
-        ));
-    }
-    Ok(())
-}
-
 fn groups(refs: &[String], declared: &BTreeSet<&str>, location: &str) -> Result<(), CoreError> {
     if let Some(i) = refs.iter().position(|v| !declared.contains(v.as_str())) {
         return Err(invalid(
@@ -342,7 +240,6 @@ pub(super) fn compile(spec: &NetworkSpec) -> Result<Option<KernelAcl>, CoreError
             )));
         }
         let default_action = verdict(chain.default_action, &format!("{location}.default_action"))?;
-        require_proven_chain(chain, direction, &location)?;
         let mut priorities = BTreeMap::new();
         let mut rules = Vec::new();
         for (j, rule) in chain.rules.iter().enumerate() {
@@ -377,7 +274,6 @@ pub(super) fn compile(spec: &NetworkSpec) -> Result<Option<KernelAcl>, CoreError
                 ));
             }
             let compiled = compile_rule(rule, priority, &location, &declared_names)?;
-            require_proven_shape(rule, direction, &location)?;
             rules.push(compiled);
         }
         if chain.enabled {
@@ -527,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn unproven_rule_shapes_are_refused_by_name() {
+    fn all_directions_accept_groups_source_ports_and_datagrams() {
         let declared = |mut input: NetworkSpec| {
             let policy = input.acl.as_mut().unwrap();
             policy.declares = vec![AclDeclaration {
@@ -537,177 +433,26 @@ mod tests {
             }];
             input
         };
-        let refused = |input: &NetworkSpec| match Settings::from_spec(input) {
-            Err(CoreError::FeatureRejected { feature, reason }) => (feature, reason),
-            other => panic!("expected a named refusal, got {:?}", other.err()),
-        };
-        let mut c = chain();
-        c.rules[0].destination_groups = vec!["g".into()];
-        let (feature, reason) = refused(&declared(spec(vec![c])));
-        assert_eq!(feature, UNPROVEN_DESTINATION_GROUPS);
-        assert!(reason.starts_with("acl.chains[0].rules[0].destination_groups"));
-        let mut c = chain();
-        c.rules[1].source_ports = vec![PortRange {
-            first: 100,
-            last: 200,
-        }];
-        assert_eq!(refused(&spec(vec![c])).0, UNPROVEN_SOURCE_PORTS);
-        // Disabled rules and chains are refused too: a later runtime edit
-        // could enable them without a new launch plan.
-        let mut c = chain();
-        c.enabled = false;
-        c.rules[0].enabled = false;
-        c.rules[0].source_ports = vec![PortRange {
-            first: 100,
-            last: 100,
-        }];
-        assert_eq!(refused(&spec(vec![c])).0, UNPROVEN_SOURCE_PORTS);
-        for protocol in [
-            AclProtocol::Any,
-            AclProtocol::Udp,
-            AclProtocol::Icmp,
-            AclProtocol::Icmpv6,
-        ] {
-            let mut c = chain();
-            c.direction = AclDirection::Forward as i32;
-            c.default_action = AclVerdict::Allow as i32;
-            c.rules[0].protocol = protocol as i32;
-            c.rules[0].destination_ports.clear();
-            assert_eq!(refused(&spec(vec![c])).0, UNPROVEN_FORWARD_PROTOCOL);
-            let mut c = chain();
-            c.direction = AclDirection::Out as i32;
-            c.default_action = AclVerdict::Allow as i32;
-            c.rules[0].protocol = protocol as i32;
-            c.rules[0].destination_ports.clear();
-            assert_eq!(refused(&spec(vec![c])).0, UNPROVEN_OUTBOUND_PROTOCOL);
-        }
-        // A Drop default is proven on the in chain only; disabled chains too.
-        for direction in [AclDirection::Out, AclDirection::Forward] {
-            for enabled in [true, false] {
+        for direction in [AclDirection::In, AclDirection::Out, AclDirection::Forward] {
+            for protocol in [
+                AclProtocol::Udp,
+                AclProtocol::Icmp,
+                AclProtocol::Icmpv6,
+                AclProtocol::Any,
+            ] {
                 let mut c = chain();
                 c.direction = direction as i32;
-                c.enabled = enabled;
-                let (feature, reason) = refused(&spec(vec![c]));
-                assert_eq!(feature, UNPROVEN_CHAIN_DEFAULT);
-                assert!(reason.starts_with("acl.chains[0].default_action"));
+                c.rules[0].protocol = protocol as i32;
+                c.rules[0].destination_groups = vec!["g".into()];
+                c.rules[1].source_ports = vec![PortRange {
+                    first: 100,
+                    last: 200,
+                }];
+                let compiled = compile(&declared(spec(vec![c]))).unwrap().unwrap();
+                let rules = &compiled.0.acl_v1.unwrap().chains[0].rules;
+                assert_eq!(rules[0].destination_groups, ["g"]);
+                assert!(!rules[1].source_ports.is_empty());
             }
-        }
-        // The proven shapes: TCP in a forward chain, CIDRs, source groups,
-        // destination ports, in, out and forward chains.
-        let named = |direction: AclDirection, prefix: &str| {
-            let mut c = chain();
-            c.direction = direction as i32;
-            c.default_action = AclVerdict::Allow as i32;
-            c.rules[0].action = AclVerdict::Drop as i32;
-            for r in &mut c.rules {
-                r.name = format!("{prefix}-{}", r.name);
-            }
-            c
-        };
-        let forward = named(AclDirection::Forward, "forward");
-        let outbound = named(AclDirection::Out, "out");
-        let mut inbound = chain();
-        inbound.rules[0].source_cidrs = vec!["192.0.2.42/32".into()];
-        inbound.rules[1].source_groups = vec!["g".into()];
-        let proven = declared(spec(vec![inbound, outbound, forward]));
-        assert!(Settings::from_spec(&proven).is_ok());
-        assert!(runtime_policy(proven.acl.as_ref().unwrap()).is_ok());
-    }
-
-    #[test]
-    fn acl_is_available_only_on_proven_system_releases() {
-        use crate::plan::{Platform, classify};
-        use etd_core_api::Privilege;
-        let mut allowing = chain();
-        allowing.default_action = AclVerdict::Allow as i32;
-        let input = spec(vec![allowing]);
-        for profile in crate::profiles::ALL {
-            for privilege in [Privilege::User, Privilege::System] {
-                for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
-                    let verdicts = classify::configuration_for_privilege(
-                        &input,
-                        Some(profile),
-                        privilege,
-                        platform,
-                    );
-                    let release = *profile == crate::profiles::EASYTIER_2_7_1_0D9C52B
-                        && privilege == Privilege::System;
-                    let unlocked = release
-                        && (platform == Platform::Linux && cfg!(target_arch = "x86_64")
-                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64")
-                            || platform == Platform::Windows && cfg!(target_arch = "x86_64"));
-                    assert_eq!(
-                        classify::enforce(&verdicts).is_ok(),
-                        unlocked,
-                        "{} {privilege:?} {platform:?}",
-                        profile.id
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn macos_refuses_in_chains_that_can_drop_icmp() {
-        use crate::plan::{Platform, classify};
-        use etd_core_api::Privilege;
-        let allowing = || AclChain {
-            default_action: AclVerdict::Allow as i32,
-            ..chain()
-        };
-        let refused = |chain: AclChain| {
-            let input = spec(vec![chain]);
-            assert!(affects_inbound_icmp(&input));
-            let verdicts = classify::configuration_for_privilege(
-                &input,
-                Some(&crate::profiles::EASYTIER_2_7_1_0D9C52B),
-                Privilege::System,
-                Platform::MacOs,
-            );
-            assert!(verdicts.iter().any(|v| v.feature == UNPROVEN_INBOUND_ICMP
-                && matches!(v.class, etd_core_api::FeatureClass::Disabled { .. })));
-            // The same policy is not refused for that reason on Linux.
-            let linux = classify::configuration_for_privilege(
-                &input,
-                Some(&crate::profiles::EASYTIER_2_7_1_0D9C52B),
-                Privilege::System,
-                Platform::Linux,
-            );
-            assert!(linux.iter().all(|v| v.feature != UNPROVEN_INBOUND_ICMP));
-        };
-        for enabled in [true, false] {
-            refused(AclChain { enabled, ..chain() });
-        }
-        for protocol in [AclProtocol::Icmp, AclProtocol::Icmpv6, AclProtocol::Any] {
-            let mut c = allowing();
-            c.rules[0].protocol = protocol as i32;
-            c.rules[0].destination_ports.clear();
-            c.rules[0].action = AclVerdict::Drop as i32;
-            refused(c.clone());
-            c.rules[0].enabled = false;
-            refused(c.clone());
-            c.rules[0].enabled = true;
-            c.rules[0].action = AclVerdict::Allow as i32;
-            c.rules[0].packets_per_second = 2;
-            refused(c.clone());
-            c.rules[0].packets_per_second = 0;
-            c.rules[0].burst = 3;
-            refused(c.clone());
-            // Unlimited Allow leaves ICMP to the Allow default.
-            c.rules[0].burst = 0;
-            assert!(!affects_inbound_icmp(&spec(vec![c])));
-        }
-        // TCP and UDP drops, and out or forward chains, do not touch inbound ICMP.
-        let mut c = allowing();
-        c.rules[0].action = AclVerdict::Drop as i32;
-        c.rules[0].packets_per_second = 2;
-        assert!(!affects_inbound_icmp(&spec(vec![c])));
-        for direction in [AclDirection::Out, AclDirection::Forward] {
-            let c = AclChain {
-                direction: direction as i32,
-                ..chain()
-            };
-            assert!(!affects_inbound_icmp(&spec(vec![c])));
         }
     }
 

@@ -31,8 +31,9 @@ async fn partial_patch_restarts_only_after_failed_settlement() {
         let (core, entry) = profile_rx.await.unwrap().unwrap();
         assert_eq!(core.sha256, SHA);
         assert_eq!(entry.version, h.status("a").unwrap().core_version);
-        assert_eq!(entry.operation_capabilities.len(), 3);
+
         for row in [
+            capability::QUERY_CONNECTIONS,
             capability::TOML_IMPORT,
             capability::TOML_COMMIT,
             capability::TOML_EXPORT,
@@ -227,10 +228,10 @@ async fn saved_console_level_follows_the_next_launch_only() {
 }
 
 #[tokio::test]
-async fn saved_console_level_requires_the_current_verified_catalog_row_before_launch() {
+async fn saved_console_level_uses_driver_profile_at_launch() {
     let mut configured = spec("net");
     configured.console_log_level = Some(KernelLogLevel::Trace as i32);
-    check_catalog_before_launch(
+    plan_with_stale_catalog(
         configured,
         etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL,
     )
@@ -239,22 +240,18 @@ async fn saved_console_level_requires_the_current_verified_catalog_row_before_la
 
 #[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
-async fn pinned_key_launch_requires_a_matching_catalog_row() {
+async fn managed_credentials_use_driver_profile_at_launch() {
     let mut configured = spec("net");
     configured.managed_credentials = Some(Default::default());
-    check_catalog_before_launch(
+    plan_with_stale_catalog(
         configured,
         etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
     )
     .await;
 }
 
-async fn check_catalog_before_launch(configured: etd_contract::NetworkSpec, row: &'static str) {
-    use etd_contract::{
-        ErrorCode,
-        v1::{CoreEntry, CoreSupport},
-    };
-
+async fn plan_with_stale_catalog(configured: etd_contract::NetworkSpec, row: &'static str) {
+    use etd_contract::v1::{CoreEntry, CoreSupport};
     let world = World::new();
     world.driver.set_config_capabilities(&[row]);
     let descriptor = world.driver.descriptor();
@@ -281,12 +278,7 @@ async fn check_catalog_before_launch(configured: etd_contract::NetworkSpec, row:
         },
     ] {
         *world.store.listed.lock().unwrap() = vec![unproved];
-        let error = h
-            .plan("a", None, true)
-            .await
-            .expect_err("launch must be refused");
-        assert_eq!(error.code(), ErrorCode::FeatureRejected);
-        assert_eq!(error.features, [row]);
+        h.plan("a", None, true).await.unwrap();
         assert!(world.spawned().is_empty());
     }
     h.shutdown().await;

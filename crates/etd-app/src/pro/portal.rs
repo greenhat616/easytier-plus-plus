@@ -16,12 +16,12 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-fn privileged_1_2(store: &StateStore) -> bool {
+fn portal_host(store: &StateStore) -> bool {
     store.negotiated.as_ref().is_some_and(|welcome| {
         welcome.minor >= 2
             && matches!(
                 welcome.host_mode,
-                HostMode::Service | HostMode::ElevatedSession
+                HostMode::Service | HostMode::ElevatedSession | HostMode::User
             )
     })
 }
@@ -51,7 +51,7 @@ fn page_declared(store: &StateStore, instance: &InstanceId) -> bool {
         && store.phase == etd_contract::HostPhase::Serving
         && store.unverified_host.is_none()
         && !store.session_host_exited
-        && privileged_1_2(store)
+        && portal_host(store)
         && store.has_capability(capability::INSTANCES)
         && store.has_capability(capability::CONFIG_VPN_PORTAL)
         && store.instance(instance).is_some_and(|entry| {
@@ -110,13 +110,13 @@ pub fn page_retained(store: &StateStore, instance: &InstanceId) -> bool {
 /// and current running/default kernel proof are not needed to read it.
 pub fn receipt_available(store: &StateStore, operation: &str) -> bool {
     AdminGuard::capture(store).is_some()
-        && privileged_1_2(store)
+        && portal_host(store)
         && store.has_capability(capability::CONFIG_VPN_PORTAL)
         && store.has_capability(operation)
 }
 
 fn proven(store: &StateStore, core: &CoreEntry, operation: &str) -> bool {
-    privileged_1_2(store)
+    portal_host(store)
         && store.has_capability(capability::INSTANCES)
         && store.has_capability(capability::CONFIG_VPN_PORTAL)
         && store.has_capability(operation)

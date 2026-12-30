@@ -37,22 +37,15 @@ crates and this adapter serve both.
 
 ### Identify and profiles
 
-The two exact 2.7.1 profiles expose the verified contract 1.1 configuration
-rows. A few more rows are verified only for the exact bundled release
-(`0d9c52b`) under System privilege:
+Both supported 2.7.1 profiles expose user-space configuration on all
+architectures. System routes and DNS require system privilege. Interface
+settings still depend on the selected TUN mode. ACL rules use upstream
+validation, and WireGuard clients can use a separate subnet.
 
-- Static IPv6, on every platform. It requires global unicast or ULA with
-  prefix length 16 through 128, enabled IPv6 and TUN.
-- Manual routes, on every platform (Windows on render evidence). The host
-  advertises and accepts them on the system service host only.
-- Secure mode (own keys), credential join and managed credentials, on the Linux
-  system service, macOS arm64 system service and Windows x86_64 system service. On macOS the host requires
-  the `aarch64-apple-darwin` 2.7.1 binary with SHA-256
-  `08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77`.
-  On Windows the host requires the bundled `x86_64-pc-windows-msvc` 2.7.1 /
-  `0d9c52b1` kernel with SHA-256
-  `f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9`.
-  The catalog, running profile, launch and replay use the same verified entry.
+### Historical release evidence
+
+The following runs describe the tested builds and the restrictions in place
+at the time of each run. Current capability selection lives in `profiles`.
 
 The key tests exercise four generations per row, including authenticated peers
 and a cleared generation with visible kernel output. They check contract

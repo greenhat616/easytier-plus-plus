@@ -518,7 +518,7 @@ async fn legacy_snapshot_edit_retains_only_unchanged_uri_userinfo() {
 }
 
 #[tokio::test]
-async fn key_bearing_generation_never_retains_opaque_output() {
+async fn key_bearing_generation_preserves_context_and_redacts_key_representations() {
     use base64::{
         Engine as _,
         engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -536,8 +536,7 @@ async fn key_bearing_generation_never_retains_opaque_output() {
     let raw = std::array::from_fn(|i| (i * 3 + 7) as u8);
     let private = STANDARD.encode(raw);
     let public = URL_SAFE_NO_PAD.encode(PublicKey::from(&StaticSecret::from(raw)).to_bytes());
-    // An intentionally noncanonical, multiline representation: no exact
-    // matcher is required to recognize it before the payload is suppressed.
+    // A multiline diagnostic with a space-separated hex dump.
     let opaque = format!(
         "debug:\n{}",
         raw.iter()
@@ -545,6 +544,9 @@ async fn key_bearing_generation_never_retains_opaque_output() {
             .collect::<Vec<_>>()
             .join(" ")
     );
+    let marker = uuid::Uuid::new_v4().to_string();
+    // An HTTP redirect can supply credentials unknown to the saved spec.
+    let endpoint = format!("https://relay.test/path?auth=redirect,;:{marker}==&region=us");
     for source in 0..4 {
         let world = World::new();
         let rows = [
@@ -572,6 +574,8 @@ async fn key_bearing_generation_never_retains_opaque_output() {
             .engine
             .push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {
                 events: vec![
+                    ProcessEvent::Stdout(format!("redirect {endpoint}\n").into_bytes()),
+                    ProcessEvent::Stderr(format!("failed {endpoint}\n").into_bytes()),
                     ProcessEvent::Stdout(private.as_bytes()[..12].to_vec()),
                     ProcessEvent::Stdout(format!("{}\n", &private[12..]).into_bytes()),
                     ProcessEvent::Stderr(format!("{public}\n{opaque}").into_bytes()),
@@ -626,18 +630,22 @@ async fn key_bearing_generation_never_retains_opaque_output() {
             .driver
             .push_event(etd_core_api::CoreEventKind::ListenerFailed {
                 url: "tcp://0.0.0.0:11010".into(),
-                message: format!("{public} {opaque}"),
+                message: format!("{public} {opaque} {endpoint}"),
             });
+        world.driver.push_event(etd_core_api::CoreEventKind::Other {
+            name: "ManualConnectError".into(),
+            detail: serde_json::json!([endpoint, format!("connect failed {endpoint}")]).to_string(),
+        });
         world.driver.set_query_reply(Ok(QueryResponse {
             epoch: 0,
             truncated: false,
             result: Some(QueryResult::Nodes(NodeList {
                 nodes: vec![Node {
-                    hostname: private.clone(),
+                    hostname: format!("desk-{private} {endpoint}"),
                     version: public.clone(),
-                    nat_type: opaque.clone(),
+                    nat_type: "Cone".into(),
                     ipv4_cidr: "10.0.0.1/24".into(),
-                    tunnels: vec![opaque.clone()],
+                    tunnels: vec!["udp".into()],
                     peer_id: 17,
                     ..Default::default()
                 }],
@@ -649,22 +657,20 @@ async fn key_bearing_generation_never_retains_opaque_output() {
             panic!("expected nodes")
         };
         let node = &nodes.nodes[0];
-        assert!(
-            node.hostname.is_empty()
-                && node.version.is_empty()
-                && node.nat_type.is_empty()
-                && node.tunnels.is_empty()
+        assert_eq!(
+            node.hostname,
+            "desk-<redacted> https://relay.test/path?auth=<redacted>&region=us"
         );
+        assert_eq!(node.version, "<redacted>");
+        assert_eq!(node.nat_type, "Cone");
+        assert_eq!(node.tunnels, ["udp"]);
         assert_eq!(node.ipv4_cidr, "10.0.0.1/24");
         assert_eq!(node.peer_id, 17);
         world
             .driver
             .set_query_reply(Err(CoreError::Rpc(opaque.clone())));
         let error = h.query("a").await.unwrap_err();
-        assert_eq!(
-            error.message,
-            "diagnostic withheld for key-bearing configuration"
-        );
+        assert!(error.message.contains("debug:\n<redacted>"));
         h.clients(1).await;
         h.idle(
             std::time::Duration::from_millis(200),
@@ -685,14 +691,33 @@ async fn key_bearing_generation_never_retains_opaque_output() {
         assert!(lines.iter().all(|line| !line.text.contains(&private)
             && !line.text.contains(&public)
             && !line.text.contains(&opaque)));
-        assert!(lines.iter().all(|line| line.source
-            != etd_contract::v1::LogSource::CoreStdout as i32
-            && line.source != etd_contract::v1::LogSource::CoreStderr as i32));
+        for source in [
+            etd_contract::v1::LogSource::CoreStdout,
+            etd_contract::v1::LogSource::CoreStderr,
+        ] {
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.source == source as i32 && line.text == "<redacted>")
+            );
+        }
+        assert!(lines.iter().all(|line| !line.text.contains(&marker)));
+        for prefix in ["redirect ", "failed ", "ManualConnectError:"] {
+            assert!(lines.iter().any(|line| line.text.starts_with(prefix)
+                && line.text.contains("auth=<redacted>&region=us")));
+        }
+        assert!(lines.iter().any(|line| line.text == "debug:"));
         h.settle_sync();
-        assert!(h.log.iter().any(|event| {
-            format!("{:?}", event.payload)
-                .contains("diagnostic withheld for key-bearing configuration")
-        }));
+        assert!(
+            h.log
+                .iter()
+                .all(|event| !format!("{:?}", event.payload).contains(&marker))
+        );
+        assert!(
+            h.log
+                .iter()
+                .any(|event| format!("{:?}", event.payload).contains("debug:"))
+        );
     }
 }
 
@@ -926,7 +951,7 @@ async fn a_stored_secret_with_a_line_break_is_refused() {
 }
 
 #[tokio::test]
-async fn scoped_diagnostic_requires_proof_for_the_running_hash_and_returns_its_epoch() {
+async fn scoped_diagnostic_uses_running_profile_and_checks_epoch() {
     use etd_contract::{
         capability,
         v1::{
@@ -967,7 +992,7 @@ async fn scoped_diagnostic_requires_proof_for_the_running_hash_and_returns_its_e
         }
     };
     let descriptor = world.driver.descriptor();
-    let mut entry = CoreEntry {
+    let entry = CoreEntry {
         version: descriptor.version,
         proto_revision: descriptor.proto_revision,
         sha256: "different".into(),
@@ -975,12 +1000,6 @@ async fn scoped_diagnostic_requires_proof_for_the_running_hash_and_returns_its_e
         operation_capabilities: vec![capability::QUERY_ACL_HITS.into()],
         ..Default::default()
     };
-    *world.store.listed.lock().unwrap() = vec![entry.clone()];
-    assert_eq!(
-        query(epoch).await.unwrap_err().code(),
-        ErrorCode::FeatureRejected
-    );
-    entry.sha256 = sha_hex();
     *world.store.listed.lock().unwrap() = vec![entry];
     assert_eq!(
         query(epoch + 1).await.unwrap_err().code(),

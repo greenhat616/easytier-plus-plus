@@ -214,7 +214,9 @@ can carry its edited name and password into the Professional editor.
 Hosts using protocol 1.2 or later accept an explicit policy removal even when
 the kernel lacks the row. Undo restores the original policy before saving.
 
-In the professional editor, **Check changes** reports whether a saved network
+The professional editor shows **Check changes** only when the host advertises
+runtime editing. Otherwise, save edits to restart the network as needed.
+When available, **Check changes** reports whether a saved network
 can accept the current edit while running. A single supported change that the
 service has validated has a separate confirmation button. Changing the draft,
 service connection or configuration revision requires a new check. The editor

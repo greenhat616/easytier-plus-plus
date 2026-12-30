@@ -39,8 +39,9 @@ fn rotate(id: &str, revision: u64) -> ConfirmedMutation {
 }
 
 #[tokio::test]
-async fn claim_returns_configuration_exactly_once_and_redacts_debug() {
+async fn user_admin_can_export_again_but_replay_returns_only_receipt() {
     let host = portal_host();
+    host.edit_welcome(|welcome| welcome.host_mode = HostMode::User as i32);
     let marker = uuid::Uuid::new_v4().to_string();
     host.set_portal_config("network", "device", marker.as_bytes().to_vec());
     let client = connected(&host).await;
@@ -58,11 +59,9 @@ async fn claim_returns_configuration_exactly_once_and_redacts_debug() {
     assert!(replay.client_config_utf8.is_empty());
     let second = within(client.confirmed_claim_portal_client(client.connection(), claim("two", 1)))
         .await
-        .unwrap_err();
-    assert!(
-        matches!(second, CallError::Rejected(detail) if detail.code() == ErrorCode::PortalConfigConsumed)
-    );
-    assert_eq!(host.executed(), ["one"]);
+        .unwrap();
+    assert_eq!(second.client_config_utf8, marker.as_bytes());
+    assert_eq!(host.executed(), ["one", "two"]);
 }
 
 #[tokio::test]
@@ -84,14 +83,11 @@ async fn a_lost_claim_reply_recovers_only_the_receipt_and_never_replays() {
     assert_eq!(host.count("ClaimPortalClient"), 1);
     assert!(host.count("GetReceipt") >= 1);
     wait_connected(&client).await;
-    let consumed =
-        within(client.confirmed_claim_portal_client(client.connection(), claim("new", 1)))
-            .await
-            .unwrap_err();
-    assert!(
-        matches!(consumed, CallError::Rejected(detail) if detail.code() == ErrorCode::PortalConfigConsumed)
-    );
-    assert_eq!(host.executed(), ["lost"]);
+    let fresh = within(client.confirmed_claim_portal_client(client.connection(), claim("new", 1)))
+        .await
+        .unwrap();
+    assert!(!fresh.client_config_utf8.is_empty());
+    assert_eq!(host.executed(), ["lost", "new"]);
 }
 
 #[tokio::test]
@@ -140,10 +136,9 @@ async fn rotate_uses_the_confirmed_session_and_recovers_a_receipt() {
 }
 
 #[tokio::test]
-async fn device_rpcs_require_admin_privileged_1_2_and_both_capabilities() {
+async fn device_rpcs_require_admin_1_2_and_both_capabilities() {
     for (minor, mode, role, proof) in [
         (1, HostMode::Service, Role::Admin, true),
-        (2, HostMode::User, Role::Admin, true),
         (2, HostMode::Service, Role::Control, true),
         (2, HostMode::Service, Role::Admin, false),
     ] {

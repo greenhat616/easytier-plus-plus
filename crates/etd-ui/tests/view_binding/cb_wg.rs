@@ -114,41 +114,16 @@ fn harness(cx: &mut TestAppContext, store: StateStore) -> TestHarness {
 }
 
 #[gpui_kit::test]
-fn saving_selects_the_out_of_network_device_and_marks_its_address(cx: &mut TestAppContext) {
+fn saving_preserves_a_separate_wireguard_subnet(cx: &mut TestAppContext) {
     let mut state = store(true, true, false);
     let spec = desired_spec(&mut state);
-    spec.vpn_portal.as_mut().unwrap().devices[1].virtual_ipv4_cidr = "10.21.0.11/32".into();
+    spec.vpn_portal.as_mut().unwrap().devices[1].virtual_ipv4_cidr = "10.21.0.11/24".into();
     let h = harness(cx, state);
     cx.update_window(h.window, |_, w, cx| {
         w.click("btn-edit-wg-demo", cx);
         w.render_frame(cx);
         w.click("editor-submit-save", cx);
         w.render_frame(cx);
-        assert!(w.try_find("editor-wg-device-1-address").is_some());
-        assert!(
-            w.within("editor-row-vpn_portal_clients")
-                .try_find_by_label("Choose a device address inside this network’s IPv4 range.")
-                .is_some()
-        );
-    })
-    .unwrap();
-    assert!(
-        !h.drain_commands()
-            .iter()
-            .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
-    );
-    cx.update_window(h.window, |_, w, cx| {
-        click_scrolled(w, "network-editor-scroll", "editor-wg-device-1-address", cx);
-        w.press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
-        w.input("10.20.0.11/24", cx);
-        w.click("editor-submit-save", cx);
     })
     .unwrap();
     let draft = h
@@ -158,10 +133,10 @@ fn saving_selects_the_out_of_network_device_and_marks_its_address(cx: &mut TestA
             UserCommand::Apply(draft) => Some(draft),
             _ => None,
         })
-        .expect("corrected device can be saved");
+        .expect("independent subnet can be saved");
     assert_eq!(
         draft.spec.get().vpn_portal.as_ref().unwrap().devices[1].virtual_ipv4_cidr,
-        "10.20.0.11/24"
+        "10.21.0.11/24"
     );
 }
 
@@ -509,7 +484,7 @@ fn editor_requires_proof_and_clear_is_understood_after_withdrawal(cx: &mut TestA
     h.push_store(user, cx);
     cx.update_window(h.window, |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.try_find("editor-wg-listen").is_none());
+        assert!(w.try_find("editor-wg-listen").is_some());
     })
     .unwrap();
     h.push_store(store(false, false, false), cx);

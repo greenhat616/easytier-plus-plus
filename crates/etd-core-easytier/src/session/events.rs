@@ -1,6 +1,7 @@
 //! The upstream management journal is a newest-first rolling list of 20
 //! JSON strings, not a cursor API. Preserve multiplicity and reconcile its
 //! overlap with the previous snapshot; never turn raw config events into logs.
+use crate::plan::spec::{credential_field, redact_uri};
 use etd_core_api::{CoreError, CoreEvent, CoreEventCursor, CoreEventKind};
 use serde_json::Value;
 use std::{
@@ -137,8 +138,39 @@ pub(super) fn latest_interface(events: &[String]) -> Option<String> {
     None
 }
 
+// Strip embedded discovery URLs before JSON serialization can escape
+// their delimiters. Host redaction also handles configured secret values.
+fn redact_event(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains("://") => {
+            *text = text
+                .split_inclusive(char::is_whitespace)
+                .map(|part| {
+                    if part.contains("://") {
+                        let uri = part.trim_end();
+                        redact_uri(uri) + &part[uri.len()..]
+                    } else {
+                        part.to_owned()
+                    }
+                })
+                .collect();
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_event),
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                if credential_field(key) {
+                    *field = Value::String("<redacted>".into());
+                } else {
+                    redact_event(field);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn decode(raw: &str) -> (SystemTime, CoreEventKind) {
-    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+    let Ok(mut value) = serde_json::from_str::<Value>(raw) else {
         return (SystemTime::now(), other("UnrecognizedEvent"));
     };
     let at = value
@@ -155,13 +187,19 @@ fn decode(raw: &str) -> (SystemTime, CoreEventKind) {
             }
         })
         .unwrap_or_else(SystemTime::now);
-    let event = &value["event"];
+    let Some(event) = value.get_mut("event") else {
+        return (at, other("UnrecognizedEvent"));
+    };
     let kind = if let Some(name) = event.as_str() {
         other(match name {
             "ConfigPatched" | "CredentialChanged" => name,
             _ => "UnrecognizedEvent",
         })
-    } else if let Some((name, data)) = event.as_object().and_then(|object| object.iter().next()) {
+    } else if let Some((name, data)) = event
+        .as_object_mut()
+        .and_then(|object| object.iter_mut().next())
+    {
+        redact_event(data);
         match name.as_str() {
             "PeerAdded" => peer_id(data).map(|peer_id| CoreEventKind::PeerAdded { peer_id }),
             "PeerRemoved" => peer_id(data).map(|peer_id| CoreEventKind::PeerRemoved { peer_id }),
@@ -201,10 +239,37 @@ fn decode(raw: &str) -> (SystemTime, CoreEventKind) {
                         .unwrap_or_default();
                     CoreEventKind::ListenerFailed {
                         url,
-                        message: "kernel listener failed".into(),
+                        message: data
+                            .get(1)
+                            .and_then(Value::as_str)
+                            .unwrap_or("kernel listener failed")
+                            .to_owned(),
                     }
                 }),
             "ConfigPatched" | "CredentialChanged" => Some(other(name)),
+            "TunDeviceError"
+            | "ListenerAdded"
+            | "ConnectionAccepted"
+            | "ConnectionError"
+            | "ListenerPortMappingEstablished"
+            | "ManualConnecting"
+            | "ManualConnectError"
+            | "Connecting"
+            | "ConnectError"
+            | "VpnPortalStarted"
+            | "VpnPortalClientConnected"
+            | "VpnPortalClientDisconnected"
+            | "DhcpIpv6Changed"
+            | "DhcpIpv6Conflicted"
+            | "DhcpIpv4Conflicted"
+            | "PublicIpv6Changed"
+            | "PublicIpv6RoutesUpdated"
+            | "PortForwardAdded"
+            | "ProxyCidrsUpdated"
+            | "UdpBroadcastRelayStartResult" => Some(CoreEventKind::Other {
+                name: name.clone(),
+                detail: data.to_string(),
+            }),
             _ => Some(other("UnmappedEvent")),
         }
         .unwrap_or_else(|| other("UnrecognizedEvent"))
@@ -217,6 +282,37 @@ fn decode(raw: &str) -> (SystemTime, CoreEventKind) {
 #[cfg(test)]
 mod epoch_tests {
     use super::*;
+
+    #[test]
+    fn discovery_events_and_listener_errors_mask_credentials_before_serializing() {
+        let marker = format!("probe-{}", std::process::id());
+        let uri = format!(
+            "https://u:{marker}@relay.test/path?%61uth={marker}&region=us&credential={marker}"
+        );
+        for name in [
+            "ManualConnecting",
+            "ManualConnectError",
+            "Connecting",
+            "ConnectError",
+            "ListenerAddFailed",
+        ] {
+            let raw = serde_json::json!({"event": {(name): [uri,format!("connect {uri} failed"),{"api_key":marker}]}}).to_string();
+            let detail = match decode(&raw).1 {
+                CoreEventKind::ListenerFailed { message, .. } => message,
+                CoreEventKind::Other {
+                    name: actual,
+                    detail,
+                } if actual == name => detail,
+                _ => panic!("missing event"),
+            };
+            assert!(!detail.contains(&marker));
+            assert!(
+                detail.contains("relay.test/path")
+                    && detail.contains("region=us")
+                    && detail.contains("failed")
+            );
+        }
+    }
     #[test]
     fn reattach_deduplicates_raw_ordered_windows_and_preserves_identical_occurrences() {
         let a = r#"{"event":{"PeerAdded":1}}"#.to_owned();

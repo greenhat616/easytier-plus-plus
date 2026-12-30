@@ -1,14 +1,7 @@
 //! A sample is delivered by the supervisor only if its generation and session
 //! still match after the asynchronous kernel call.
 use super::{endpoints, viewer};
-use crate::{
-    api::DiagnosticSelection,
-    service::diagnostics::{endpoint_capability, viewer_capability},
-    supervisor::*,
-};
-use etd_contract::v1::CoreSupport;
-use std::fmt::Write as _;
-
+use crate::{api::DiagnosticSelection, supervisor::*};
 impl Supervisor {
     fn diagnostic_live(&self, epoch: Epoch) -> Result<&Live, ErrorDetail> {
         if self.status.epoch != epoch.0 {
@@ -40,52 +33,23 @@ impl Supervisor {
         reply: Reply<QueryResponse>,
         completed: mpsc::UnboundedSender<SupCmd>,
     ) {
-        let state = self.diagnostic_live(epoch).and_then(|live| {
-            Ok((
-                live.session.clone().ok_or_else(|| unavailable(&self.id))?,
-                live.inputs.core.clone(),
-            ))
-        });
-        let (session, core) = match state {
+        let session = match self
+            .diagnostic_live(epoch)
+            .and_then(|live| live.session.clone().ok_or_else(|| unavailable(&self.id)))
+        {
             Ok(s) => s,
             Err(e) => {
                 let _ = reply.send(Err(e));
                 return;
             }
         };
-        let store = self.ctx.deps.core_store.clone();
+
         let id = self.id.clone();
         tokio::spawn(async move {
             if reply.is_closed() {
                 return;
             }
             let sample = async {
-                let supported = store.list().await.map_err(|_| unavailable(&id))?;
-                let mut digest = String::with_capacity(64);
-                for b in core.sha256 {
-                    let _ = write!(digest, "{b:02x}");
-                }
-                let exact = supported.iter().find(|entry| {
-                    core.profile.is_some()
-                        && entry.support() == CoreSupport::Profiled
-                        && entry.version == core.version
-                        && entry.proto_revision == core.proto_revision
-                        && entry.sha256 == digest
-                });
-                let row = match selection {
-                    DiagnosticSelection::Viewer(kind) => viewer_capability(kind),
-                    DiagnosticSelection::Endpoints { kind, .. } => endpoint_capability(kind),
-                };
-                let proved = exact.is_some_and(|entry| {
-                    row.is_some_and(|row| entry.operation_capabilities.iter().any(|c| c == row))
-                });
-                if !proved {
-                    return Err(error(
-                        ErrorCode::FeatureRejected,
-                        "Diagnostic capability unavailable on the active kernel",
-                        id.as_str(),
-                    ));
-                }
                 match selection {
                     DiagnosticSelection::Viewer(kind) => session.query(kind).await,
                     DiagnosticSelection::Endpoints { kind, peer_id } => {

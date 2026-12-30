@@ -51,7 +51,9 @@ impl Drop for InputTree {
 fn problem(field: Option<&'static str>, row: Option<usize>) -> PortableProblem {
     PortableProblem {
         field,
-        row: row.filter(|r| (1..=4096).contains(r)).map(|r| r as u32),
+        row: row
+            .filter(|r| (1..=MAX_BYTES + 1).contains(r))
+            .map(|r| r as u32),
     }
 }
 fn dns_name(name: &str) -> bool {
@@ -84,7 +86,7 @@ fn safe_uri(value: &str, listener: bool) -> bool {
         || value
             .bytes()
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        || value.contains(['@', '%', '\\', '?', '#'])
+        || value.contains(['@', '%', '\\', '#'])
     {
         return false;
     }
@@ -93,7 +95,7 @@ fn safe_uri(value: &str, listener: bool) -> bool {
     let Some((_, address)) = value.split_once("://") else {
         return false;
     };
-    let authority = address.split('/').next().unwrap_or_default();
+    let authority = address.split(['/', '?']).next().unwrap_or_default();
     if authority.is_empty()
         || !authority
             .bytes()
@@ -101,11 +103,17 @@ fn safe_uri(value: &str, listener: bool) -> bool {
     {
         return false;
     }
-    if address.split_once('/').is_some_and(|(_, path)| {
-        !path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'-'))
-    }) {
+    if address
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .split_once('/')
+        .is_some_and(|(_, path)| {
+            !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'-'))
+        })
+    {
         return false;
     }
     let Ok(uri) = Url::parse(value) else {
@@ -120,12 +128,15 @@ fn safe_uri(value: &str, listener: bool) -> bool {
     };
     matches!(
         uri.scheme(),
-        "tcp" | "udp" | "quic" | "ws" | "wss" | "wg" | "kcp"
+        "tcp" | "udp" | "quic" | "ws" | "wss" | "wg" | "faketcp" | "http" | "https" | "txt" | "srv"
     ) && safe_host
-        && uri.port_or_known_default().is_some_and(|port| port != 0)
+        && (matches!(uri.scheme(), "txt" | "srv")
+            || uri.port_or_known_default().is_some_and(|port| port != 0))
         && uri.username().is_empty()
         && uri.password().is_none()
-        && uri.query().is_none()
+        && !uri
+            .query_pairs()
+            .any(|(key, _)| super::spec::credential_field(&key))
         && uri.fragment().is_none()
         && super::spec::Endpoint::parse("endpoint", value, listener).is_ok()
 }
@@ -150,7 +161,6 @@ fn valid_mtu(mtu: u32) -> bool {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PortableDocument<S = String> {
     hostname: Option<S>,
     ipv4: Option<S>,
@@ -163,24 +173,20 @@ struct PortableDocument<S = String> {
     flags: Option<Flags>,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Peer<S = String> {
     uri: S,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Proxy<S = String> {
     cidr: S,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Forward<S = String> {
     bind_addr: S,
     dst_addr: S,
     proto: S,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Flags {
     mtu: Option<u32>,
     disable_relay_data: Option<bool>,
@@ -285,7 +291,7 @@ impl PortableToml for PortableCodec {
         }
         drop(ast);
         let doc: PortableDocument<InputText> = toml::from_str(source).map_err(fail)?;
-        if doc.ipv4.is_some() && doc.dhcp.is_some() || doc.dhcp == Some(false) {
+        if doc.ipv4.is_some() && doc.dhcp == Some(true) {
             return Err(problem(Some("dhcp"), None));
         }
         let flags = doc.flags.unwrap_or(Flags {
@@ -298,7 +304,7 @@ impl PortableToml for PortableCodec {
             ipv4_mode: doc
                 .ipv4
                 .map(|s| Ipv4Mode::Ipv4Cidr(inet(s, false)))
-                .or_else(|| doc.dhcp.map(Ipv4Mode::Dhcp)),
+                .or_else(|| doc.dhcp.filter(|value| *value).map(Ipv4Mode::Dhcp)),
             ipv6_cidr: doc.ipv6.map(|s| inet(s, true)),
             peers: doc.peer.map(|v| StringList {
                 values: v.into_iter().map(|x| x.uri.take()).collect(),
@@ -332,6 +338,9 @@ impl PortableToml for PortableCodec {
                     protocol: proto as i32,
                 });
             }
+        }
+        if draft.0 == TomlPatch::default() && !source.trim().is_empty() {
+            return Err(problem(None, None));
         }
         valid_patch(&draft.0)?;
         Ok(draft.take())
@@ -411,7 +420,7 @@ impl PortableToml for PortableCodec {
         features.extend(super::classify::classify(&settings, platform, privilege));
         super::classify::enforce(&features).map_err(|_| problem(None, None))?;
         if !settings.no_tun && settings.ipv4 == super::spec::Ipv4Mode::None
-            || s.manual_routes.is_some() && mode != HostMode::Service
+            || s.manual_routes.is_some() && mode == HostMode::User
         {
             return Err(problem(None, None));
         }
@@ -491,13 +500,33 @@ prefer_peer_relay=true
         }
     }
     #[test]
+    fn upstream_document_imports_representable_settings() {
+        let patch = PortableCodec.parse("instance_name='desk'\ndhcp=false\nipv4='10.0.0.2/24'\npeer=[{uri='https://example.test/path?region=us'},{uri='txt://example.test'},{uri='srv://example.test'},{uri='faketcp://example.test:9'}]\n[network_identity]\nnetwork_name='demo'\n[flags]\nmtu=1280\nno_tun=true").ok().unwrap();
+        assert_eq!(
+            PortableCodec
+                .parse(&format!("{}[flags", "\n".repeat(4100)))
+                .unwrap_err()
+                .row,
+            Some(4101)
+        );
+        assert_eq!(patch.mtu, Some(1280));
+        assert_eq!(patch.peers.unwrap().values.len(), 4);
+        assert!(patch.ipv4_mode.is_some());
+        assert_eq!(
+            PortableCodec
+                .parse("hostname='desk'\n[flags")
+                .unwrap_err()
+                .row,
+            Some(2)
+        );
+    }
+    #[test]
     fn bounded_parse_fails_without_reflecting_untrusted_values() {
         for text in [
             "mtu=1280",
             "hostname=23",
             "hostname='a'\nhostname='b'",
             "network_secret='fixture'",
-            "peer=[{uri='tcp://host:9',file='example'}]",
             "ipv4='192.0.2.1'\ndhcp=true",
             "dhcp=false",
             "port_forward=[{bind_addr='file',dst_addr='127.0.0.1:1',proto='tcp'}]",
@@ -506,7 +535,7 @@ prefer_peer_relay=true
         }
         for uri in [
             "tcp://user@host:1",
-            "tcp://host:1/path?x",
+            "tcp://host:1/path?token=x",
             "tcp://host:1/#x",
             "udp://[fe80::1%25zone]:1",
             "other://host:2",

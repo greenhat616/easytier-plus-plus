@@ -15,8 +15,8 @@ fn portal_render_requires_matching_private_generation_and_fenced_privilege() {
         key_generation: 7,
         devices: vec![PortalDevice {
             name: "Mobile".into(),
-            // Inside the fixture network 10.144.144.0/24 (devices outside are refused).
-            virtual_ipv4_cidr: "10.144.144.4/24".into(),
+
+            virtual_ipv4_cidr: "10.14.14.4/24".into(),
             // A device group must be declared in the ACL (upstream
             // validate_clients); this fixture has no ACL.
             groups: vec![],
@@ -24,6 +24,10 @@ fn portal_render_requires_matching_private_generation_and_fenced_privilege() {
     });
     let key = PortalServerKey::from_bytes(7, [9; 32]);
     assert!(plan_launch_with_portal(&fixture::user_ctx(spec.clone()), &key).is_err());
+    let mut user = spec.clone();
+    user.no_tun = true;
+    user.vpn_portal.as_mut().unwrap().listen_socket = "0.0.0.0:51820".into();
+    assert!(plan_launch_with_portal(&fixture::user_ctx(user), &key).is_ok());
     let ctx = fixture::ctx(spec);
     assert!(plan_launch(&ctx).is_err());
     assert!(plan_launch_with_portal(&ctx, &PortalServerKey::from_bytes(6, [1; 32])).is_err());

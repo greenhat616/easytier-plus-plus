@@ -47,8 +47,8 @@ the revision it last saw. See
   publication (including reconnect to the same host run) is a definite `SessionChanged`
   refusal. A subsequent transport failure cannot redirect the mutation to a new session.
   The compatibility default checks the watch but does not pin a transport.
-  WireGuard server-key replacement and one-time device configuration delivery
-  require protocol 1.2, a verified privileged administrator and the corresponding
+  WireGuard server-key replacement and device configuration delivery
+  require protocol 1.2, a verified administrator and the corresponding
   Welcome capabilities; their compatibility defaults refuse the call. Both pin the
   confirmed session. A lost device-configuration reply is recovered only as a
   receipt with no configuration bytes; the claim is never re-sent. The client
@@ -96,8 +96,8 @@ the revision it last saw. See
 | `admin.cores` | `cores`, `select_core` |
 | `admin.purge` | `purge_all_data` |
 | `config.acl`, `config.vpn_portal`, `config.dns` | Batch B `apply` fields need advertised proof; clear markers need only 1.2 |
-| `config.vpn_portal` + `portal.claim_client` | `confirmed_claim_portal_client`; 1.2 privileged admin |
-| `config.vpn_portal` + `portal.regenerate_key` | Confirmed server-key replacement; 1.2 privileged admin |
+| `config.vpn_portal` + `portal.claim_client` | `confirmed_claim_portal_client`; 1.2 admin |
+| `config.vpn_portal` + `portal.regenerate_key` | Confirmed server-key replacement; 1.2 admin |
 
 ## Dependencies and boundaries
 
@@ -132,5 +132,5 @@ privileged and no real process or socket is involved.
 | `negotiate.rs` | Upgrade flow, capability gating and renegotiation, metadata on every call, typed rejections, impostor never spoken to |
 | `reconnect.rs` | Resume from cursor, duplicates, resync, backoff growth and reset, hung handshake, close and drop, broken log stream; property test for exactly-once in-order delivery |
 | `receipt_retry.rs` | Lost replies recovered by `GetReceipt` and never re-sent; outcome left open when the host stays away |
-| `portal.rs` | Pinned 1.2 administration, one-time result, receipt-only lost-reply recovery, stale-session refusal and redacted failures |
+| `portal.rs` | Pinned 1.2 administration, repeat export with fresh requests, receipt-only lost-reply recovery, stale-session refusal and redacted failures |
 | `contract_service.rs` | Against the real `etd-host-core` contract service (`ContractHost`): handshake per host form, mutation and receipt semantics, event resume and resync |

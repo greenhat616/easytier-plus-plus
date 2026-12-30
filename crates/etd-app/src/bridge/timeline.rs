@@ -4,7 +4,6 @@ use super::{Actor, Msg, spawn_cancellable};
 use crate::{
     Failure,
     pro::{
-        telemetry::LoadState,
         timeline::{KernelTimeline, TimelineFailure, TimelineGuard, TimelineUnavailable},
         toml_transfer::safe_failure,
     },
@@ -102,16 +101,8 @@ impl Actor {
                     TimelineUnavailable::OlderHost
                         | TimelineUnavailable::Role
                         | TimelineUnavailable::HostUnsupported
-                        | TimelineUnavailable::CoreUnsupported
-                        | TimelineUnavailable::CatalogUnavailable
                 ) {
                     self.clear_timeline();
-                }
-                if reason == TimelineUnavailable::CatalogPending
-                    && matches!(self.store.cores, LoadState::Idle)
-                    && self.store.has_capability(capability::ADMIN_CORES)
-                {
-                    self.load_cores();
                 }
                 self.set_timeline_unavailable(Some(reason));
                 return;

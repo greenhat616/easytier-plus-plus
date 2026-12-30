@@ -218,11 +218,9 @@ async fn private_bytes_released_once_after_commit_and_only_to_request_owner() {
         request_id: "again".into(),
         expected_revision: 2,
     });
-    let err = svc.claim_device(request(second, 7)).await.unwrap_err();
-    assert_eq!(
-        ErrorDetail::decode(err.details()).unwrap().code(),
-        ErrorCode::PortalConfigConsumed
-    );
+    let exported = svc.claim_device(request(second, 7)).await.unwrap();
+    assert!(!exported.client_config_utf8.is_empty());
+    assert_ne!(exported.receipt, a.receipt);
     let receipt = || GetReceiptRequest {
         request_id: "issue".into(),
     };

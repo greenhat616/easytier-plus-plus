@@ -19,7 +19,6 @@ use x25519_dalek::{PublicKey, StaticSecret};
 pub(crate) struct Secrets {
     current: Vec<Vec<u8>>,
     previous: Vec<Vec<u8>>,
-    pub(crate) key_material: bool,
 }
 
 impl Secrets {
@@ -29,7 +28,7 @@ impl Secrets {
             next.push(secret.as_bytes().to_vec());
         }
         let keys = etd_contract::configuration_secrets(spec);
-        self.key_material = etd_contract::has_sensitive_config(spec);
+
         for key in keys {
             next.push(key.as_bytes().to_vec());
             next.push(key.trim().as_bytes().to_vec());
@@ -55,6 +54,16 @@ impl Secrets {
             .chain(&spec.mapped_listeners)
         {
             if let Some((_, rest)) = uri.split_once("://") {
+                if let Some((_, query)) = rest.split_once('?') {
+                    for pair in query.split('&') {
+                        if let Some((key, value)) = pair.split_once('=')
+                            && sensitive_label(key)
+                        {
+                            next.push(value.as_bytes().to_vec());
+                            next.push(value.replace('+', " ").into_bytes());
+                        }
+                    }
+                }
                 let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
                 if let Some((userinfo, _)) = authority.rsplit_once('@') {
                     next.push(userinfo.as_bytes().to_vec());
@@ -62,6 +71,25 @@ impl Secrets {
                 }
             }
         }
+
+        let decoded: Vec<_> = next.iter().filter_map(|v| decode_percent(v)).collect();
+        next.extend(decoded);
+        // The journal serializes event strings as JSON and some kernel
+        // diagnostics format the same strings with Rust Debug.
+        let mut escaped = Vec::new();
+        for bytes in &next {
+            if let Ok(s) = std::str::from_utf8(bytes)
+                && s.chars().any(|c| c.escape_debug().count() > 1)
+            {
+                for literal in [
+                    format!("{s:?}"),
+                    serde_json::to_string(s).expect("string serialization"),
+                ] {
+                    escaped.push(literal.as_bytes()[1..literal.len() - 1].to_vec());
+                }
+            }
+        }
+        next.extend(escaped);
         next.retain(|p| !p.is_empty());
         next.sort();
         next.dedup();
@@ -134,67 +162,14 @@ impl Secrets {
         all
     }
 
-    /// Opaque diagnostics cannot be proven free of every possible key
-    /// encoding. For key-bearing configurations, retain only their typed
-    /// envelope (state, notice code, source, etc.), not the message.
     pub(crate) fn redact(&self, text: &str) -> String {
-        if self.key_material && !text.is_empty() {
-            return "diagnostic withheld for key-bearing configuration".into();
-        }
-        String::from_utf8_lossy(&redact_bytes(text.as_bytes(), &self.patterns())).into_owned()
-    }
-
-    pub(crate) fn interface_name(&self, text: &str) -> String {
-        if self.key_material {
-            String::new()
-        } else {
-            self.redact(text)
-        }
-    }
-
-    pub(crate) fn address(&self, text: &str) -> Option<String> {
-        if !self.key_material {
-            return Some(self.redact(text));
-        }
-        let (address, prefix) = text.split_once('/')?;
-        let address: std::net::IpAddr = address.parse().ok()?;
-        let prefix: u8 = prefix.parse().ok()?;
-        (prefix <= if address.is_ipv4() { 32 } else { 128 }).then(|| format!("{address}/{prefix}"))
+        let matched = redact_bytes(text.as_bytes(), &self.patterns());
+        redact_fields(&String::from_utf8_lossy(&matched))
     }
 
     pub(crate) fn redact_query(&self, query: &mut etd_contract::v1::QueryResponse) {
         use etd_contract::v1::query_response::Result;
         // Only the three legacy projections can pass through the VIEWER query path.
-        if self.key_material {
-            // Numeric fields and validated addresses are the only values
-            // that need not carry untrusted arbitrary kernel strings.
-            match &mut query.result {
-                Some(Result::Nodes(nodes)) => {
-                    for node in &mut nodes.nodes {
-                        node.hostname.clear();
-                        node.version.clear();
-                        node.nat_type.clear();
-                        node.tunnels.clear();
-                        node.ipv4_cidr = self.address(&node.ipv4_cidr).unwrap_or_default();
-                        node.ipv6_cidr = self.address(&node.ipv6_cidr).unwrap_or_default();
-                    }
-                }
-                Some(Result::Routes(routes)) => {
-                    for route in &mut routes.routes {
-                        route.hostname.clear();
-                        route.ipv4_cidr = self.address(&route.ipv4_cidr).unwrap_or_default();
-                        route.proxy_cidrs = route
-                            .proxy_cidrs
-                            .iter()
-                            .filter_map(|cidr| self.address(cidr))
-                            .collect();
-                    }
-                }
-                Some(Result::Traffic(_)) | None => {}
-                Some(_) => query.result = None,
-            }
-            return;
-        }
         let redact = |value: &mut String| *value = self.redact(value);
         match &mut query.result {
             Some(Result::Nodes(nodes)) => {
@@ -218,6 +193,91 @@ impl Secrets {
             Some(_) => query.result = None,
         }
     }
+}
+
+fn sensitive_label(label: &str) -> bool {
+    let decoded = decode_percent(label.as_bytes());
+    let label = decoded
+        .as_deref()
+        .and_then(|s| std::str::from_utf8(s).ok())
+        .unwrap_or(label)
+        .to_ascii_lowercase();
+    ["secret", "password", "key", "credential", "auth", "token"]
+        .iter()
+        .any(|name| label.contains(name))
+}
+
+// Mask labelled values generated by the kernel itself, including credentials
+// that were never supplied to the host.
+fn redact_fields(text: &str) -> String {
+    let mut out = String::new();
+    let mut start = 0;
+    for (offset, separator) in text.match_indices(['=', ':']) {
+        if offset < start {
+            continue;
+        }
+        if text[offset..].starts_with("://") {
+            let authority = text[offset + 3..]
+                .split(['/', '?', '#', ' ', '\t', '\n', '\r'])
+                .next()
+                .unwrap_or_default();
+            if let Some((userinfo, _)) = authority.rsplit_once('@') {
+                out.push_str(&text[start..offset + 3]);
+                out.push_str(REDACTED);
+                start = offset + 3 + userinfo.len();
+                continue;
+            }
+        }
+        // Redirect credentials may be absent from the saved spec. A comma
+        // separates log fields, but is legal inside a URI query value.
+        let query_key = if separator == "=" {
+            text[..offset]
+                .rfind(|c: char| {
+                    c.is_whitespace() || matches!(c, '?' | '&' | '#' | '=' | '"' | '\'')
+                })
+                .and_then(|i| text[i..offset].strip_prefix(['?', '&']))
+        } else {
+            None
+        };
+        let label = query_key.unwrap_or_else(|| {
+            text[..offset]
+                .trim_end_matches([' ', '\t', '"', '\''])
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '%')
+                .next()
+                .unwrap_or_default()
+        });
+        if !sensitive_label(label) {
+            continue;
+        }
+        let value = &text[offset + 1..];
+        let value = if query_key.is_some() {
+            value
+        } else {
+            value.trim_start()
+        };
+        let len = if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+            value[1..]
+                .match_indices(quote)
+                .find(|(i, _)| !value[..i + 1].ends_with('\\'))
+                .map_or(value.len(), |(i, _)| i + 2)
+        } else if query_key.is_some() {
+            value
+                .find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\''))
+                .unwrap_or(value.len())
+        } else if label.eq_ignore_ascii_case("authorization") {
+            value.find(['\n', '\r', ',']).unwrap_or(value.len())
+        } else {
+            value
+                .find([' ', '\t', '\n', '\r', ',', '&', '}', ']'])
+                .unwrap_or(value.len())
+        };
+        let at = text.len() - value.len();
+        out.push_str(&text[start..at]);
+        out.push_str(REDACTED);
+        start = at + len;
+    }
+    out.push_str(&text[start..]);
+    out
 }
 
 fn decode_percent(value: &[u8]) -> Option<Vec<u8>> {
@@ -261,6 +321,13 @@ fn key_patterns(patterns: &mut Vec<Vec<u8>>, raw: [u8; 32]) {
         raw.iter()
             .map(|b| format!("{b:02X}"))
             .collect::<String>()
+            .into_bytes(),
+    );
+    patterns.push(
+        raw.iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ")
             .into_bytes(),
     );
     patterns.push(format!("{raw:?}").into_bytes());
@@ -325,8 +392,8 @@ const MAX_PARTIAL: usize = 64 * 1024;
 /// once the rest arrives. No secret survives a cut.
 ///
 /// Matching is per line, so a secret must not contain a line break: Plan
-/// refuses such a network secret (INVALID_SPEC, msg#650). Only exact
-/// occurrences are replaced; escaped forms are not (accepted, msg#631).
+/// refuses such a network secret (INVALID_SPEC, msg#650). Patterns include
+/// JSON and Rust Debug representations of the configured values.
 #[derive(Default)]
 pub(crate) struct LineBuffer {
     partial: Vec<u8>,
@@ -407,6 +474,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn escaped_values_and_discovery_credentials_never_reach_diagnostics() {
+        let marker = format!("{}\\\"\u{1}end", std::process::id());
+        let mut secrets = Secrets::default();
+        secrets.remember(&etd_contract::NetworkSpec {
+            network_secret: Some(marker.clone()),
+            peers: vec![format!("https://relay.test/path?credential=bound-{marker}")],
+            ..Default::default()
+        });
+        for encoded in [
+            format!("{marker:?}"),
+            serde_json::to_string(&marker).unwrap(),
+        ] {
+            assert_eq!(secrets.redact(&encoded), "\"<redacted>\"");
+        }
+        assert_eq!(
+            secrets.redact(&format!("failure bound-{marker}")),
+            "failure <redacted>"
+        );
+        for name in [
+            "auth",
+            "access_token",
+            "secret",
+            "apiKey",
+            "credential",
+            "Password",
+            "%61uth",
+        ] {
+            let line = format!(
+                "GET https://host/path?{name}={}&region=us OK",
+                std::process::id()
+            );
+            assert_eq!(
+                redact_fields(&line),
+                format!("GET https://host/path?{name}=<redacted>&region=us OK")
+            );
+        }
+    }
+
+    #[test]
+    fn redirect_query_masks_punctuation_until_the_uri_boundary() {
+        let marker = uuid::Uuid::new_v4();
+        for end in ["&region=us", "#fragment", " failed", "\"", "'", ""] {
+            let prefix = "error https://relay.test/path?via=http&auth=";
+            let error = format!("{prefix}redirect,;:{marker}=={end}");
+            assert_eq!(
+                Secrets::default().redact(&error),
+                format!("{prefix}<redacted>{end}")
+            );
+        }
+        assert_eq!(
+            redact_fields("https://host/?auth= failed"),
+            "https://host/?auth=<redacted> failed"
+        );
+        assert_eq!(
+            redact_fields(&format!("token={marker},retry=true")),
+            "token=<redacted>,retry=true"
+        );
+    }
+
+    #[test]
+    fn labelled_values_do_not_hide_the_rest_of_the_line() {
+        let marker = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            redact_fields(&format!("peer tcp://{marker}@example.test:9 up")),
+            "peer tcp://<redacted>@example.test:9 up"
+        );
+        let text = format!("PrivateKey = {marker} token=\"{marker} more\" state=up");
+        assert_eq!(
+            redact_fields(&text),
+            "PrivateKey = <redacted> token=<redacted> state=up"
+        );
+    }
+
+    #[test]
     fn synthetic_key_representations_and_derived_public_are_redacted() {
         use etd_contract::v1::{OwnKeys, SecureMode, secure_mode::KeySource};
         // In-memory synthetic input, not a configured network key or fixture.
@@ -422,7 +563,11 @@ mod tests {
         };
         let mut secrets = Secrets::default();
         secrets.remember(&spec);
-        assert!(secrets.key_material);
+        assert_eq!(
+            secrets.redact(&format!("failed: {}", STANDARD.encode(raw))),
+            "failed: <redacted>"
+        );
+        assert_eq!(secrets.redact("adapter"), "adapter");
         let mut representations = Vec::new();
         key_patterns(&mut representations, raw);
         key_patterns(

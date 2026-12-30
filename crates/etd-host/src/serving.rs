@@ -462,23 +462,12 @@ fn capabilities(mode: HostMode) -> Vec<String> {
         capability::QUERY_NODES,
         capability::QUERY_ROUTES,
         capability::QUERY_TRAFFIC,
+        capability::PORTAL_CLAIM_CLIENT,
+        capability::PORTAL_REGENERATE_KEY,
     ];
     match mode {
         HostMode::Service => {
             values.extend([capability::TUN, capability::ADMIN_ALLOW_LIST]);
-            // The WireGuard portal has service-host proofs on Linux x86_64
-            // (topic#118) and macOS arm64 (topic#120); the release entry
-            // gates its configuration row.
-            if cfg!(any(
-                all(target_os = "linux", target_arch = "x86_64"),
-                all(target_os = "macos", target_arch = "aarch64"),
-                all(windows, target_arch = "x86_64")
-            )) {
-                values.extend([
-                    capability::PORTAL_CLAIM_CLIENT,
-                    capability::PORTAL_REGENERATE_KEY,
-                ]);
-            }
         }
         HostMode::ElevatedSession => values.extend([capability::TUN, capability::LEASE]),
         HostMode::User => values.push(capability::LEASE),

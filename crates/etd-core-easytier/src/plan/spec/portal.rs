@@ -7,6 +7,9 @@ use std::{
 };
 
 pub(crate) fn usable_endpoint(addr: SocketAddr) -> bool {
+    if addr.ip().is_unspecified() {
+        return addr.port() != 0;
+    }
     !matches!(addr, SocketAddr::V6(a) if a.scope_id() != 0)
         && addr.port() != 0
         && match addr.ip() {
@@ -48,7 +51,9 @@ pub(super) fn validate(portal: &PortalSpec) -> Result<(), CoreError> {
     if portal.enabled || !portal.listen_socket.is_empty() {
         let listen = portal.listen_socket.parse::<SocketAddr>().ok();
         if portal.enabled && listen.is_none_or(|s| !usable_endpoint(s)) {
-            return Err(CoreError::InvalidSpec("vpn_portal.listen_socket requires a concrete local address reachable by devices and a nonzero UDP port".into()));
+            return Err(CoreError::InvalidSpec(
+                "vpn_portal.listen_socket requires a local address and a nonzero UDP port".into(),
+            ));
         }
         if listen.is_none_or(|s| s.port() == 0 || s.ip().is_multicast()) {
             return Err(CoreError::InvalidSpec(
@@ -167,51 +172,27 @@ pub(super) fn require_runtime_compatible(
     Ok(())
 }
 
-/// Each device address must lie inside the instance's IPv4 network (the
-/// static `ipv4_cidr`, or `dhcp_ipv4_cidr` with DHCP) and must not be the
-/// host's own, network or broadcast address. The native proof showed a device
-/// outside the network handshakes but gets no replies, so it is refused
-/// rather than accepted silently (topic#118 msg#4044 m1, msg#4046). For an
-/// enabled portal, upstream also refuses the network and broadcast address
-/// of the device's own prefix, so a /31 or /32 device address is refused.
+/// Independent subnets are valid. Reject the host itself and reserved device addresses.
 pub(super) fn require_in_network(
     portal: &PortalSpec,
     spec: &etd_contract::NetworkSpec,
 ) -> Result<(), CoreError> {
     use etd_contract::v1::network_spec::Ipv4;
-    if portal.devices.is_empty() {
-        return Ok(());
-    }
-    let (host, network) = match &spec.ipv4 {
-        Some(Ipv4::Ipv4Cidr(text)) => {
-            let net = ipv4_net(text);
-            (net.map(|(ip, _)| ip), net)
-        }
-        Some(Ipv4::Dhcp(true)) => (None, spec.dhcp_ipv4_cidr.as_deref().and_then(ipv4_net)),
-        _ => (None, None),
+    let host = match &spec.ipv4 {
+        Some(Ipv4::Ipv4Cidr(text)) => ipv4_net(text).map(|(ip, _)| ip),
+        _ => None,
     };
-    let Some((base, prefix)) = network else {
-        return Err(CoreError::InvalidSpec(
-            "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP"
-                .into(),
-        ));
-    };
-    let mask = mask(prefix);
-    let first = u32::from(base) & mask;
-    let last = first | !mask;
     for (i, device) in portal.devices.iter().enumerate() {
         let Some((ip, own_prefix)) = ipv4_net(&device.virtual_ipv4_cidr) else {
             continue; // `validate` reports the malformed address
         };
         let address = u32::from(ip);
         let own = self::mask(own_prefix);
-        if address & mask != first
-            || (prefix < 31 && (address == first || address == last))
-            || (portal.enabled && (address == address & own || address == address | !own))
+        if (portal.enabled && (address == address & own || address == address | !own))
             || host == Some(ip)
         {
             return Err(CoreError::InvalidSpec(format!(
-                "vpn_portal.devices[{i}].virtual_ipv4_cidr must be a free host address inside the network's IPv4 range"
+                "vpn_portal.devices[{i}].virtual_ipv4_cidr must be a free host address"
             )));
         }
     }
@@ -320,10 +301,18 @@ mod tests {
     }
 
     #[test]
-    fn enabled_portal_rejects_unreachable_listeners_but_disabled_draft_can_bind_anywhere() {
+    fn enabled_portal_accepts_wildcards_but_rejects_loopback_and_link_local() {
+        for value in ["0.0.0.0:51820", "[::]:51820"] {
+            assert!(
+                validate(&PortalSpec {
+                    enabled: true,
+                    listen_socket: value.into(),
+                    ..Default::default()
+                })
+                .is_ok()
+            );
+        }
         for value in [
-            "0.0.0.0:51820",
-            "[::]:51820",
             "127.0.0.1:51820",
             "[::1]:51820",
             "169.254.1.2:51820",
@@ -366,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn devices_must_sit_inside_the_instance_network() {
+    fn independent_subnets_preserve_host_and_reserved_address_checks() {
         use etd_contract::{NetworkSpec, v1::network_spec::Ipv4};
         let net = |ipv4: Option<Ipv4>, dhcp: Option<&str>| NetworkSpec {
             ipv4,
@@ -379,7 +368,7 @@ mod tests {
             ..Default::default()
         };
         let fixed = net(Some(Ipv4::Ipv4Cidr("192.0.2.41/28".into())), None);
-        // A disabled portal keeps the instance-range rule only.
+        // Disabled devices do not need a usable runtime prefix.
         let draft = PortalSpec {
             enabled: false,
             ..row("192.0.2.45/32")
@@ -390,7 +379,6 @@ mod tests {
         assert!(require_in_network(&row("192.0.2.45/29"), &fixed).is_ok());
         assert!(require_in_network(&PortalSpec::default(), &net(None, None)).is_ok());
         for refused in [
-            "192.0.2.50/28", // outside: handshakes, no replies (run 46980724557)
             "192.0.2.41/28", // the host itself
             "192.0.2.32/28", // network
             "192.0.2.47/28", // broadcast
@@ -403,22 +391,17 @@ mod tests {
             "192.0.2.43/30",
         ] {
             let err = require_in_network(&row(refused), &fixed).unwrap_err();
-            // etd-host-core rebuilds this exact text for key-bearing specs
-            // (lifecycle::plan::portal_device_error); keep them in step.
             assert!(
-                matches!(&err, CoreError::InvalidSpec(m) if m == "vpn_portal.devices[0].virtual_ipv4_cidr must be a free host address inside the network's IPv4 range"),
+                matches!(&err, CoreError::InvalidSpec(m) if m == "vpn_portal.devices[0].virtual_ipv4_cidr must be a free host address"),
                 "{refused}"
             );
             assert!(!err.to_string().contains(refused));
         }
         let dhcp = net(Some(Ipv4::Dhcp(true)), Some("10.126.0.0/24"));
         assert!(require_in_network(&row("10.126.0.9/24"), &dhcp).is_ok());
-        assert!(require_in_network(&row("10.127.0.9/24"), &dhcp).is_err());
+        assert!(require_in_network(&row("10.127.0.9/24"), &dhcp).is_ok());
         for unknown in [net(Some(Ipv4::Dhcp(true)), None), net(None, None)] {
-            assert!(matches!(
-                require_in_network(&row("10.126.0.9/24"), &unknown),
-                Err(CoreError::InvalidSpec(m)) if m == "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP"
-            ));
+            assert!(require_in_network(&row("10.126.0.9/24"), &unknown).is_ok());
         }
     }
 
@@ -553,7 +536,7 @@ mod tests {
         ));
         for profile in profiles::ALL {
             assert!(
-                !profiles::config_capabilities(Some(profile))
+                profiles::config_capabilities(Some(profile))
                     .contains(&capability::CONFIG_VPN_PORTAL)
             );
         }

@@ -104,7 +104,7 @@ Frozen items (see `src/lib.rs`) are marked (F).
 | `lifecycle/machine` | Allowed state edges. |
 | `lifecycle/plan` | Planning a generation, guard choice, replay of a committed generation. |
 | `lifecycle/view` | Publisher of gap-free events and the `HostView`; secret redaction. |
-| `lifecycle/logs` | Bounded per-instance and host log books. Configurations with keys or URI userinfo omit opaque diagnostic text and retain only typed status/notice/query data; pattern matching is not proof of arbitrary encodings. |
+| `lifecycle/logs` | Bounded per-instance and host log books. Kernel output and diagnostic fields mask configured secrets, URI credentials and labelled private values while retaining surrounding text. |
 | `supervisor` | Per-instance state machine: launch, readiness, stop, cut, reclaim, backoff, quarantine. |
 | `boot` | Startup self-check and re-sweep. |
 | `fence_seq` | Management-port fence install and verification. |
@@ -135,14 +135,12 @@ ledger, observer, fence, kernel driver, clock):
 See [docs/testing/README.md](../../docs/testing/README.md) and
 [docs/architecture/host.md](../../docs/architecture/host.md).
 
-### Enabling a diagnostic capability
+### Diagnostic capabilities
 
-After real-machine proof for an operation, expose its capability in the host
-and remove that row from the diagnostic publication filter. Register it in
-the verified kernel entry's `operation_capabilities` for the proven platform
-and host form. Check both Welcome and ListCores, then query the same running
-generation. The host checks the kernel version, protocol revision and binary
-hash again before sampling.
+All host forms publish read-only queries and the kernel timeline for profiled
+kernels. The host verifies the bundle at launch. Samples use the running
+profile and epoch, independent of changes to the selected catalog entry.
+The contract role still determines access to endpoint details.
 
 ### Runtime changes
 
@@ -175,23 +173,17 @@ and the host can corroborate a TCP listener against its owner. ACL counters
 omit effective chain defaults and memberships, and a missing portal row gives
 no proof of credential revocation.
 
-### Release-only rows per target
+### Configuration capabilities
 
-The core store grants release-only configuration rows per row and per build
-target, on the System service only, for the exact bundled binary digest. Linux
-x86_64 keeps the console log level, ACL, DNS zones and the WireGuard portal.
-macOS arm64 (`aarch64-apple-darwin`, SHA-256 `08824503…cb77`) keeps ACL, DNS
-zones and the portal (topic#120); Magic DNS there needs the same binary on the
-System service and passes the `/etc/resolver` pre-check at every launch.
-Windows x86_64 (`x86_64-pc-windows-msvc`, SHA-256 `f0ebba93…0daa9`) keeps
-ACL, DNS zones and the portal. Before launching Magic DNS on the Windows
-System service, the host checks effective NRPT policy and active TCP port
-reservations, including on replay. Portal claim and regenerate are offered with any entry
-that keeps the portal row. TOML import preview, commit and export are offered
-on every host form and platform with a verified adapter profile and a portable
-codec. Import validation and secret handling remain unchanged. The timeline and
-diagnostic operations below stay Linux x86_64 only. The catalog, each running
-entry, launch and replay apply the same grant.
+The adapter profile supplies configuration rows across platforms. System
+routes and DNS require a system service or elevated session. Resolver and
+port checks still run where required. Portal operations require portal
+support and an authorized caller. A fresh claim can retrieve a client
+configuration again. Receipt replay never returns key material.
+
+Portable TOML operations require a verified adapter and codec. Preview
+projects supported fields into the typed patch. Committing to a running
+network checks the launch plan before saving the desired configuration.
 
 ### Linux System service operation evidence
 

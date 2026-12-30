@@ -145,13 +145,8 @@ impl<D: TunnelDialer> State<D> {
         let info = map
             .remove(&instance.to_string())
             .ok_or_else(|| CoreError::Rpc("kernel instance no longer present".into()))?;
-        if info
-            .error_msg
-            .as_ref()
-            .is_some_and(|error| !error.is_empty())
-        {
-            // Upstream diagnostic strings can include configuration; keep our errors typed and redacted.
-            return Err(CoreError::Rpc("kernel reported an instance error".into()));
+        if let Some(error) = info.error_msg.as_ref().filter(|e| !e.is_empty()) {
+            return Err(CoreError::Rpc(error.clone()));
         }
         Ok(info)
     }

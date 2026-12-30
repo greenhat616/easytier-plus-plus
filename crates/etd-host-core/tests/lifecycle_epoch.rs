@@ -18,7 +18,7 @@ fn crash() -> Exit {
 }
 
 #[tokio::test]
-async fn elevated_session_plans_legacy_windows_magic_dns_without_a_policy_probe() {
+async fn system_hosts_require_windows_magic_dns_policy_probe() {
     use etd_contract::HostMode;
     for mode in [HostMode::Service, HostMode::ElevatedSession] {
         let world = World::with_mode(mode, true);
@@ -28,11 +28,7 @@ async fn elevated_session_plans_legacy_windows_magic_dns_without_a_policy_probe(
         let mut legacy = spec("net");
         legacy.magic_dns = true;
         let plan = host.plan("a", Some(legacy), true).await;
-        if mode == HostMode::Service {
-            assert_eq!(plan.unwrap_err().features, ["magic_dns"]);
-        } else {
-            assert_eq!(plan.unwrap().claims, ["windows.magic_dns"]);
-        }
+        assert_eq!(plan.unwrap_err().features, ["magic_dns"]);
     }
 }
 

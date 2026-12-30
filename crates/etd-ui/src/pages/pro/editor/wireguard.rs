@@ -24,7 +24,7 @@ use etd_app::{
 };
 use etd_client::CallError;
 use etd_contract::{
-    HostMode, NetworkSpec, RequestId, capability,
+    NetworkSpec, RequestId, capability,
     v1::{PortalDevice, PortalSpec, network_spec::Ipv4},
 };
 use gpui_kit::{
@@ -195,7 +195,7 @@ fn valid_listen(raw: &str, enabled: bool) -> bool {
     if socket.port() == 0 || socket.ip().is_multicast() {
         return false;
     }
-    if !enabled {
+    if !enabled || socket.ip().is_unspecified() {
         return true;
     }
     !matches!(socket,SocketAddr::V6(address) if address.scope_id()!=0)
@@ -398,22 +398,6 @@ fn can_clear(view: &MainView, cx: &App) -> bool {
                 .as_ref()
                 .is_some_and(|n| n.minor >= 2))
 }
-fn unavailable_reason(row: &FieldRow, view: &MainView, cx: &App) -> Option<&'static str> {
-    if !is_local(view, cx)
-        && view
-            .controller
-            .model
-            .read(cx)
-            .store
-            .negotiated
-            .as_ref()
-            .is_some_and(|n| n.host_mode == HostMode::User)
-    {
-        Some(t!("CB-wg-ui.privileged_only"))
-    } else {
-        locked_reason(row, view, cx)
-    }
-}
 fn locked(row: &FieldRow, reason: &'static str, view: &MainView, cx: &App) -> AnyElement {
     locked_row(
         row,
@@ -463,7 +447,7 @@ fn note(id: &'static str, text: &'static str, cx: &App) -> AnyElement {
 #[inline(never)]
 fn render_presence(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let wg = &view.editor.wireguard;
-    let reason = unavailable_reason(row, view, cx);
+    let reason = locked_reason(row, view, cx);
     let control = if let Some(reason) = reason {
         locked(row, reason, view, cx)
     } else if wg.present {
@@ -548,7 +532,7 @@ fn render_presence(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) 
 }
 #[inline(never)]
 fn render_listen(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    if let Some(reason) = unavailable_reason(row, view, cx) {
+    if let Some(reason) = locked_reason(row, view, cx) {
         return locked(row, reason, view, cx);
     }
     if !view.editor.wireguard.present {
@@ -581,7 +565,7 @@ fn render_listen(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) ->
 
 #[inline(never)]
 fn render_devices(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    if let Some(reason) = unavailable_reason(row, view, cx) {
+    if let Some(reason) = locked_reason(row, view, cx) {
         return locked(row, reason, view, cx);
     }
     let wg = &view.editor.wireguard;
@@ -842,12 +826,12 @@ fn render_groups(
 mod tests {
     use super::*;
     #[test]
-    fn enabled_listener_requires_concrete_reachable_address_and_port() {
+    fn enabled_listener_accepts_wildcard_addresses() {
+        assert!(valid_listen("0.0.0.0:51820", true));
+        assert!(valid_listen("[::]:51820", true));
         for address in [
-            "0.0.0.0:51820",
             "127.0.0.1:51820",
             "169.254.2.3:51820",
-            "[::]:51820",
             "[::1]:51820",
             "[fe80::1]:51820",
             "192.0.2.2:51820",

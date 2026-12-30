@@ -2484,10 +2484,10 @@ impl Supervisor {
         match result {
             Ok((session, info)) => {
                 if let Some(name) = info.interface_name {
-                    self.status.interface_name = self.secrets.interface_name(&name);
+                    self.status.interface_name = self.secrets.redact(&name);
                 }
                 if let Some(cidr) = info.ipv4_cidr {
-                    self.status.addresses = self.secrets.address(&cidr).into_iter().collect();
+                    self.status.addresses = vec![self.secrets.redact(&cidr)];
                 }
                 Self::ensure_timeline(
                     &self.ctx,
@@ -2512,13 +2512,13 @@ impl Supervisor {
     fn on_core_event(&mut self, epoch: Epoch, kind: CoreEventKind) {
         match kind {
             CoreEventKind::InterfaceReady { name } => {
-                self.status.interface_name = self.secrets.interface_name(&name);
+                self.status.interface_name = self.secrets.redact(&name);
                 self.publish();
             }
             CoreEventKind::AddressChanged { ipv4_cidr } => {
                 self.status.addresses = ipv4_cidr
                     .into_iter()
-                    .filter_map(|cidr| self.secrets.address(&cidr))
+                    .map(|cidr| self.secrets.redact(&cidr))
                     .collect();
                 self.publish();
             }
@@ -2527,6 +2527,9 @@ impl Supervisor {
                 "core.listener_failed",
                 format!("{url}: {message}"),
             ),
+            CoreEventKind::Other { name, detail } => {
+                self.log(v1::LogSource::Host, epoch, format!("{name}: {detail}"))
+            }
             other => self.log(v1::LogSource::Host, epoch, format!("{other:?}")),
         }
     }
@@ -2543,12 +2546,6 @@ impl Supervisor {
     /// Kernel output: complete lines only, so a secret split across chunks
     /// is redacted as a whole.
     fn output(&mut self, live: &mut Live, source: v1::LogSource, bytes: &[u8]) {
-        // Raw kernel output is not a stable structured interface. For a
-        // key-bearing generation, unknown encodings cannot be proved safe.
-        // The typed status, management data and host notices remain available.
-        if self.secrets.key_material {
-            return;
-        }
         let buffer = match source {
             v1::LogSource::CoreStderr => &mut live.stderr,
             _ => &mut live.stdout,
@@ -3239,14 +3236,18 @@ impl Supervisor {
         let Phase::Live(live) = &self.phase else {
             return Err(unavailable());
         };
-        if !matches!(
+        let user = self.ctx.deps.mode == etd_contract::HostMode::User
+            && live.inputs.privilege == etd_sysfx::Privilege::User
+            && live.inputs.guard == ManagementGuard::Unguarded;
+        let system = matches!(
             self.ctx.deps.mode,
             etd_contract::HostMode::Service | etd_contract::HostMode::ElevatedSession
-        ) || live.inputs.privilege != etd_sysfx::Privilege::System
-            || live.inputs.guard != ManagementGuard::Fence
+        ) && live.inputs.privilege == etd_sysfx::Privilege::System
+            && live.inputs.guard == ManagementGuard::Fence
+            && live.fence_ok;
+        if !(user || system)
             || live.epoch != epoch
             || !live.basic
-            || !live.fence_ok
             || live.fence_lost != 0
             || live.fence_unverifiable != 0
         {
@@ -3265,19 +3266,26 @@ impl Supervisor {
             .find(|d| d.name == device)
             .ok_or_else(unavailable)?;
         let session = live.session.as_ref().ok_or_else(unavailable)?;
-        let spec = live.fence.as_ref().ok_or_else(unavailable)?;
-        let fence = self.ctx.deps.fence.as_ref().ok_or_else(unavailable)?;
-        let verified = || {
-            fence_seq::recheck(
-                self.ctx.deps.observer.as_ref(),
-                fence.as_ref(),
-                spec,
-                live.pid,
-            )
+        let verify = || async {
+            if system {
+                let spec = live.fence.as_ref().ok_or_else(unavailable)?;
+                let fence = self.ctx.deps.fence.as_ref().ok_or_else(unavailable)?;
+                if !matches!(
+                    fence_seq::recheck(
+                        self.ctx.deps.observer.as_ref(),
+                        fence.as_ref(),
+                        spec,
+                        live.pid
+                    )
+                    .await,
+                    fence_seq::Recheck::Verified
+                ) {
+                    return Err(unavailable());
+                }
+            }
+            Ok(())
         };
-        if !matches!(verified().await, fence_seq::Recheck::Verified) {
-            return Err(unavailable());
-        }
+        verify().await?;
         let key = self
             .ctx
             .deps
@@ -3302,9 +3310,7 @@ impl Supervisor {
                     self.id.as_str(),
                 ),
             })?;
-        if !matches!(verified().await, fence_seq::Recheck::Verified) {
-            return Err(unavailable());
-        }
+        verify().await?;
         Ok((key.generation, file))
     }
 

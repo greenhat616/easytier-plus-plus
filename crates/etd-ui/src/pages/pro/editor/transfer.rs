@@ -76,6 +76,9 @@ impl Scope {
 }
 
 fn editor_target<'a>(editor: &'a NetworkEditorState, model: &UiModel) -> Option<&'a InstanceId> {
+    if editor.editing_instance.is_none() {
+        return Some(&editor.new_draft_id);
+    }
     editor
         .editing_instance
         .as_ref()
@@ -435,7 +438,12 @@ fn current_export<'a>(open: &OpenTransfer, model: &'a UiModel) -> Option<&'a Exp
     }
 }
 
-fn confirm_import(view: &mut MainView, displayed_id: u64, cx: &mut Context<MainView>) {
+fn confirm_import(
+    view: &mut MainView,
+    displayed_id: u64,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) {
     let Some(open) = &view.transfer.open else {
         return;
     };
@@ -443,11 +451,25 @@ fn confirm_import(view: &mut MainView, displayed_id: u64, cx: &mut Context<MainV
         return;
     }
     let model = view.controller.model.read(cx);
-    let Some(preview) =
-        current_import(open, model).filter(|p| p.id == displayed_id && p.can_commit(&model.store))
-    else {
+    let Some(preview) = current_import(open, model).filter(|p| {
+        p.id == displayed_id
+            && (view.editor.editing_instance.is_none() || p.can_commit(&model.store))
+    }) else {
         return;
     };
+    if view.editor.editing_instance.is_none() {
+        let mut spec = view.editor.original.clone();
+        preview.apply_to_draft(&mut spec);
+        let baseline = view.editor.draft_baseline.clone();
+        view.controller
+            .try_send_command(UserCommand::CancelTomlImport);
+        view.transfer.clear();
+        view.editor.load(None, &spec, false, window, cx);
+        view.editor.draft_baseline = baseline;
+        view.editor.observe_draft_changes(cx);
+        cx.notify();
+        return;
+    }
     let id = preview.id;
     if view
         .controller
@@ -673,6 +695,7 @@ fn omitted(path: &str) -> &'static str {
 
 fn failure(error: &TomlFailure) -> String {
     match error {
+        TomlFailure::Syntax { line, column } => t!("CE-ui.syntax", line = line, column = column),
         TomlFailure::TooLarge => t!("CE-ui.source_too_large").into(),
         TomlFailure::InvalidResponse => t!("CE-ui.invalid_response").into(),
         TomlFailure::UnsupportedAddress { field: which, row } => t!(
@@ -763,25 +786,29 @@ pub(super) fn toolbar(
             on_click: Rc::new(cx.listener(|view, _, _, cx| begin(view, TomlOperation::Import, cx))),
         },
     });
-    commands.push(match export {
-        Err(reason) => BarCommand::Disabled {
-            id: "editor-toml-export".into(),
-            label: t!("CE-ui.export").into(),
-            icon: "fluent/arrow-upload.svg",
-            reason: unavailable(reason).into(),
-            flyout_id: "editor-toml-export-locked",
-            action: (reason == TomlUnavailable::CatalogFailed)
-                .then(|| retry_capabilities_action(cx)),
-        },
-        Ok(()) => BarCommand::Button {
-            id: "editor-toml-export".into(),
-            label: t!("CE-ui.export").into(),
-            icon: "fluent/arrow-upload.svg",
-            toggled: None,
-            disabled: false,
-            on_click: Rc::new(cx.listener(|view, _, _, cx| begin(view, TomlOperation::Export, cx))),
-        },
-    });
+    if view.editor.editing_instance.is_some() {
+        commands.push(match export {
+            Err(reason) => BarCommand::Disabled {
+                id: "editor-toml-export".into(),
+                label: t!("CE-ui.export").into(),
+                icon: "fluent/arrow-upload.svg",
+                reason: unavailable(reason).into(),
+                flyout_id: "editor-toml-export-locked",
+                action: (reason == TomlUnavailable::CatalogFailed)
+                    .then(|| retry_capabilities_action(cx)),
+            },
+            Ok(()) => BarCommand::Button {
+                id: "editor-toml-export".into(),
+                label: t!("CE-ui.export").into(),
+                icon: "fluent/arrow-upload.svg",
+                toggled: None,
+                disabled: false,
+                on_click: Rc::new(
+                    cx.listener(|view, _, _, cx| begin(view, TomlOperation::Export, cx)),
+                ),
+            },
+        });
+    }
     let mut bar = div()
         .id("editor-toml-toolbar")
         .test_support()
@@ -879,7 +906,12 @@ fn import_body(
         );
     }
     if let Some(preview) = current_import(open, model) {
-        let availability = preview.commit_availability(&model.store);
+        let draft = model.store.instance(&preview.instance).is_none();
+        let availability = if draft {
+            Ok(())
+        } else {
+            preview.commit_availability(&model.store)
+        };
         let mut body = div()
             .id("toml-import-preview")
             .test_support()
@@ -887,7 +919,11 @@ fn import_body(
             .flex_col()
             .gap_2()
             .child(div().font_semibold().child(t!("CE-ui.changed_fields")))
-            .child(t!("CE-ui.import_review"));
+            .child(if draft {
+                t!("CE-ui.draft_review")
+            } else {
+                t!("CE-ui.import_review")
+            });
         if preview.changed.is_empty() {
             body = body.child(t!("CE-ui.no_changes"));
         } else {
@@ -1106,7 +1142,7 @@ pub(super) fn dialog(
             close: t!("control.close"),
             default: DialogResult::None,
         },
-        Rc::new(move |result, _, cx| {
+        Rc::new(move |result, window, cx| {
             let _ = weak.update(cx, |view, cx| {
                 if !matches_open(view, &tag, cx) {
                     return;
@@ -1116,7 +1152,7 @@ pub(super) fn dialog(
                         return;
                     };
                     if importing {
-                        confirm_import(view, displayed_id, cx);
+                        confirm_import(view, displayed_id, window, cx);
                     } else {
                         save_export(view, displayed_id, cx);
                     }

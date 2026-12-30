@@ -254,7 +254,10 @@ pub(crate) struct RowStyle {
     pub numeric: Vec<Option<u64>>,
 }
 
+pub(crate) type RowSelected = Rc<dyn Fn(usize, &mut App)>;
+
 pub struct DataTable {
+    on_select: Option<RowSelected>,
     id: &'static str,
     columns: Vec<Column>,
     rows: Vec<Row>,
@@ -287,6 +290,7 @@ impl DataTable {
             order: (0..rows.len()).collect(),
             sort: None,
             selected: None,
+            on_select: None,
             hovered: None,
             // The body is as tall as the rows the list has laid out. On the
             // first frame the list lays out only as far as its overdraw, so
@@ -424,6 +428,9 @@ impl DataTable {
             _ => return,
         };
         self.selected = Some(self.order[next]);
+        if let Some(select) = &self.on_select {
+            select(self.order[next], cx);
+        }
         self.reveal_pending.set(true);
         self.list.scroll_to_reveal_item(next);
         cx.stop_propagation();
@@ -571,6 +578,9 @@ impl DataTable {
                 };
                 handle.focus(window, cx);
                 this.select_or_clear(row);
+                if let (Some(selected), Some(select)) = (this.selected, &this.on_select) {
+                    select(selected, cx);
+                }
                 cx.notify();
             }))
             .child(row_bar);
@@ -729,6 +739,7 @@ fn element_cell(
 /// Each scope identifies a distinct data set, such as a network's routes.
 #[derive(IntoElement)]
 pub(crate) struct LiveTable {
+    pub on_select: Option<RowSelected>,
     pub id: &'static str,
     pub scope: SharedString,
     pub columns: Vec<Column>,
@@ -744,6 +755,7 @@ impl RenderOnce for LiveTable {
         let table = window.use_keyed_state(format!("{}-{}", self.id, self.scope), cx, |_, _| {
             DataTable::new(self.id, vec![], vec![], self.height)
         });
+        table.update(cx, |t, _| t.on_select = self.on_select);
         let reveal_scroll = self.reveal_scroll;
         let (ids, rows): (Vec<_>, Vec<_>) = self.rows.into_iter().unzip();
         let old = table.read(cx);
@@ -1138,6 +1150,7 @@ mod tests {
                     })
                     .collect();
                 let table = LiveTable {
+                    on_select: None,
                     id: "live-tail",
                     scope: "room".into(),
                     columns: vec![
@@ -1494,6 +1507,7 @@ mod tests {
                             })
                             .collect();
                         let table = LiveTable {
+                            on_select: None,
                             id: "live-nodes",
                             scope: "room-a".into(),
                             columns: vec![

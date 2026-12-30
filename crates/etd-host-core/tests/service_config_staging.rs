@@ -368,7 +368,7 @@ async fn marker_only_is_rejected_without_reflecting_unknown_names() {
 }
 
 #[tokio::test]
-async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilities() {
+async fn explicit_clear_with_marker_and_receipt_precedes_current_capabilities() {
     use etd_core_api::{AdapterProfile, CoreDescriptor};
     use etd_host_core::core_store::{CoreUsage, VerifiedCore};
     use etd_testkit::fakes::store::FakeCoreStore;
@@ -389,8 +389,6 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             }),
         }],
     ));
-    // Batch B rows are proven for the exact release binary only (topic#118):
-    // a profile that lists them for any other binary grants nothing.
     store.set_config_capabilities(
         "profiled",
         &[
@@ -420,7 +418,7 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             .any(|row| row == capability::CONFIG_STUN_SERVERS)
     );
     for row in [capability::CONFIG_VPN_PORTAL, capability::CONFIG_DNS] {
-        assert!(!welcome.capabilities.iter().any(|c| c == row), "{row}");
+        assert!(welcome.capabilities.iter().any(|c| c == row), "{row}");
     }
     let cores = fixture
         .service
@@ -430,7 +428,11 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
         .into_inner();
     assert_eq!(
         cores.cores[0].config_capabilities,
-        [capability::CONFIG_STUN_SERVERS]
+        [
+            capability::CONFIG_STUN_SERVERS,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS
+        ]
     );
     let plans = fixture.start_commands();
     let mut body = ApplyRequest {
@@ -532,7 +534,7 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
         .unwrap_err();
     assert_eq!(code(rejected), ErrorCode::FeatureRejected);
     assert_eq!(fixture.ledger.desired().await.unwrap(), before);
-    let mut clear = ApplyRequest {
+    let clear = ApplyRequest {
         header: Some(MutationHeader {
             request_id: "clear-extended".into(),
             expected_revision: before.0,
@@ -540,16 +542,8 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
         instance_id: INSTANCE.into(),
         spec: Some(NetworkSpec::default()),
         desired: Desired::Stopped as i32,
-        ..Default::default()
+        understood_config_capabilities: vec![capability::CONFIG_STUN_SERVERS.into()],
     };
-    let error = fixture
-        .service
-        .apply(request(clear.clone(), Role::Control))
-        .await
-        .unwrap_err();
-    assert_eq!(code(error), ErrorCode::FeatureRejected);
-    assert_eq!(fixture.ledger.desired().await.unwrap(), before);
-    clear.understood_config_capabilities = vec![capability::CONFIG_STUN_SERVERS.into()];
     fixture
         .service
         .apply(request(clear, Role::Control))
@@ -782,7 +776,19 @@ async fn assert_v3_marker_replays(marker: &str) {
 }
 
 #[tokio::test]
-async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
+async fn old_editor_cannot_silently_remove_saved_acl() {
+    assert_unproved_row_can_be_cleared(
+        capability::CONFIG_ACL,
+        NetworkSpec {
+            acl: Some(Default::default()),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn clearing_stored_dns_requires_a_marker_but_no_kernel_capability() {
     assert_unproved_row_can_be_cleared(
         capability::CONFIG_DNS,
         NetworkSpec {
@@ -797,7 +803,7 @@ async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
 }
 
 #[tokio::test]
-async fn clearing_stored_console_level_requires_the_marker_but_no_kernel_capability() {
+async fn clearing_stored_console_level_requires_a_marker_but_no_kernel_capability() {
     assert_unproved_row_can_be_cleared(
         capability::CONFIG_CONSOLE_LOG_LEVEL,
         NetworkSpec {
@@ -812,6 +818,7 @@ async fn assert_unproved_row_can_be_cleared(row: &str, spec: NetworkSpec) {
     use etd_sysfx::Change;
     use etd_testkit::conformance::ledger::changes;
     let mut fixture = Fixture::new().await;
+    assert!(etd_contract::configured_capabilities(&spec).contains(&row));
     let saved = DesiredInstance {
         instance_id: INSTANCE.into(),
         desired: Desired::Stopped as i32,
@@ -845,16 +852,19 @@ async fn assert_unproved_row_can_be_cleared(row: &str, spec: NetworkSpec) {
         desired: Desired::Stopped as i32,
         understood_config_capabilities: vec![],
     };
-    let error = fixture
+    let refused = fixture
         .service
         .apply(request(clear.clone(), Role::Control))
         .await
         .unwrap_err();
-    let detail = ErrorDetail::decode(error.details()).unwrap();
+    let detail = ErrorDetail::decode(refused.details()).unwrap();
     assert_eq!(detail.code(), ErrorCode::FeatureRejected);
     assert_eq!(detail.features, [row]);
     assert_eq!(plans.load(Ordering::SeqCst), 0);
-    assert!(fixture.ledger.desired().await.unwrap() == (revision, vec![saved]));
+    assert_eq!(
+        fixture.ledger.desired().await.unwrap(),
+        (revision, vec![saved])
+    );
     clear.understood_config_capabilities.push(row.into());
     fixture
         .service

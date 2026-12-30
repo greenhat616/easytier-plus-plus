@@ -379,6 +379,24 @@ fn wireguard_and_log_level_drafts_also_lock_import(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn new_network_can_preview_import_without_writing_the_host(cx: &mut TestAppContext) {
+    let h = harness(cx, fixtures().baseline, false);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-toml-export").is_none());
+    })
+    .unwrap();
+    paste(&h, cx);
+    let commands = h.drain_commands();
+    assert!(commands.iter().any(|cmd| matches!(cmd, UserCommand::PreviewTomlImportTagged { instance, .. } if !instance.0.is_empty() && instance.0 != NETWORK)));
+    assert!(!commands.iter().any(|cmd| matches!(
+        cmd,
+        UserCommand::ConfirmTomlImport(_) | UserCommand::Apply(_)
+    )));
+}
+
+#[gpui_kit::test]
 fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAppContext) {
     let f = fixtures();
     let mut locked = f.baseline.clone();
@@ -393,11 +411,10 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
         assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
         assert!(w.try_find("editor-toml-import-locked").is_none());
         assert!(w.try_find("editor-toml-export-locked").is_none());
-        // Check changes, Import TOML and Export TOML share one CommandBar row.
-        let check_y = f32::from(w.find("runtime-check").bounds().origin.y);
+        assert!(w.try_find("runtime-check").is_none());
         let import_y = f32::from(w.find("editor-toml-import").bounds().origin.y);
         let export_y = f32::from(w.find("editor-toml-export").bounds().origin.y);
-        assert!((check_y - import_y).abs() < 4.);
+
         assert!((import_y - export_y).abs() < 4.);
         // Clicking a disabled button opens its reason Flyout without sending a command.
         w.click("editor-toml-import", cx);
@@ -439,8 +456,8 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
     h.push_store(running, cx);
     cx.update_window(h.window, |_, w, _| {
         assert!(w.find("toml-import-preview").visible());
-        assert!(w.find("toml-commit-locked").visible());
-        assert!(w.try_find("toml-transfer-primary").is_none());
+        assert!(w.try_find("toml-commit-locked").is_none());
+        assert!(w.find("toml-transfer-primary").visible());
     })
     .unwrap();
     h.push_store(import.clone(), cx);
@@ -752,33 +769,22 @@ fn timeline_store(mut store: StateStore) -> StateStore {
 }
 
 #[gpui_kit::test]
-fn initial_catalog_failure_has_visible_retry_before_timeline_tab(cx: &mut TestAppContext) {
-    let f = fixtures();
-    let ready = timeline_store(f.baseline);
-    let mut pending = ready.clone();
-    pending.cores = LoadState::Idle;
-    let h = harness(cx, pending.clone(), false);
+fn timeline_does_not_require_inventory_access(cx: &mut TestAppContext) {
+    let mut state = timeline_store(fixtures().baseline);
+    state.cores = LoadState::Idle;
+    state
+        .negotiated
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .retain(|c| c != capability::ADMIN_CORES);
+    let h = harness(cx, state, false);
     assert!(
-        h.drain_commands()
+        !h.drain_commands()
             .iter()
             .any(|cmd| matches!(cmd, UserCommand::LoadCores))
     );
-    pending.cores = LoadState::Failed(etd_app::Failure::Local(etd_app::LocalFailure::Timeout));
-    h.push_store(pending, cx);
-    cx.update_window(h.window, |_, w, cx| {
-        assert!(w.try_find("tab-timeline").is_none());
-        assert!(w.find("timeline-catalog-retry").visible());
-        w.click("timeline-catalog-retry", cx);
-    })
-    .unwrap();
-    assert!(
-        h.drain_commands()
-            .iter()
-            .any(|cmd| matches!(cmd, UserCommand::LoadCores))
-    );
-    h.push_store(ready, cx);
     cx.update_window(h.window, |_, w, _| {
-        assert!(w.try_find("timeline-catalog-retry").is_none());
         assert!(w.find("tab-timeline").visible());
     })
     .unwrap();

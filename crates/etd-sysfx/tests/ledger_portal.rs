@@ -194,7 +194,7 @@ async fn only_one_claim_commits_and_rotation_waits_for_all_effects() {
     assert_eq!(fresh, replay);
     assert!(matches!(
         db.commit_portal(&id, 2, request("two", 3), claim()).await,
-        Err(PortalError::Consumed)
+        Ok(PortalCommit::Applied(_))
     ));
     let mut other = req.clone();
     other.caller = "other".into();
@@ -203,7 +203,7 @@ async fn only_one_claim_commits_and_rotation_waits_for_all_effects() {
         Err(PortalError::Ledger(LedgerError::RequestReused(_)))
     ));
     db.commit(
-        2,
+        3,
         changes(
             "stop",
             4,
@@ -217,7 +217,7 @@ async fn only_one_claim_commits_and_rotation_waits_for_all_effects() {
     .await
     .unwrap();
     assert!(
-        db.commit_portal(&id, 3, request("rotate", 5), rotate())
+        db.commit_portal(&id, 4, request("rotate", 5), rotate())
             .await
             .is_err()
     );
@@ -227,7 +227,7 @@ async fn only_one_claim_commits_and_rotation_waits_for_all_effects() {
             .unwrap();
     }
     assert!(matches!(
-        db.commit_portal(&id, 3, request("rotate", 5), rotate())
+        db.commit_portal(&id, 4, request("rotate", 5), rotate())
             .await
             .unwrap(),
         PortalCommit::Applied(_)
@@ -251,7 +251,7 @@ async fn only_one_claim_commits_and_rotation_waits_for_all_effects() {
         matches!(db.commit_portal(&id,1,req,claim()).await.unwrap(),PortalCommit::Replay(r) if r == fresh)
     );
     assert!(matches!(
-        db.commit_portal(&id, 3, request("rotate", 5), rotate())
+        db.commit_portal(&id, 4, request("rotate", 5), rotate())
             .await
             .unwrap(),
         PortalCommit::Replay(_)

@@ -3,27 +3,25 @@
 use super::*;
 use crate::lifecycle::logs::Secrets;
 
-fn carries_secret(p: &TomlPatch, patterns: &[&[u8]]) -> bool {
-    let found = |value: &str| {
-        patterns.iter().any(|pattern| {
-            value
-                .as_bytes()
-                .windows(pattern.len())
-                .any(|s| s == *pattern)
-        })
-    };
-    p.hostname.as_deref().is_some_and(found)
-        || p.ipv6_cidr.as_deref().is_some_and(found)
-        || matches!(&p.ipv4_mode, Some(toml_patch::Ipv4Mode::Ipv4Cidr(s)) if found(s))
-        || [&p.peers, &p.listeners, &p.proxy_cidrs]
+// A complete credential in a field or URI segment must not be exported.
+// Incidental substrings in a hostname or network address are not credentials.
+fn embeds_credential(p: &TomlPatch, patterns: &[&[u8]]) -> bool {
+    let matches = |s: &str| patterns.contains(&s.as_bytes());
+    p.hostname.as_deref().is_some_and(matches)
+        || [&p.peers, &p.listeners]
             .into_iter()
             .flatten()
             .flat_map(|l| &l.values)
-            .any(|s| found(s))
-        || p.port_forwards
-            .iter()
-            .flat_map(|l| &l.rules)
-            .any(|r| found(&r.bind) || found(&r.destination))
+            .any(|uri| {
+                let Some((_, rest)) = uri.split_once("://") else {
+                    return false;
+                };
+                let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+                matches(authority)
+                    || patterns
+                        .iter()
+                        .any(|p| !p.is_empty() && path.as_bytes().windows(p.len()).any(|w| w == *p))
+            })
 }
 
 pub(super) fn check_edit(
@@ -32,7 +30,7 @@ pub(super) fn check_edit(
     codec: &dyn PortableToml,
     secrets: &Secrets,
 ) -> Result<(), Status> {
-    if carries_secret(p, &secrets.patterns()) {
+    if embeds_credential(p, &secrets.patterns()) {
         return Err(invalid_portable(PortableProblem::default()));
     }
     let (_, omitted) = project(s, codec, secrets);
@@ -76,7 +74,7 @@ pub(super) fn project(
                 ..Default::default()
             };
             if row.$field.is_some() {
-                if codec.validate(&row).is_ok() && !carries_secret(&row, &patterns) {
+                if codec.validate(&row).is_ok() && !embeds_credential(&row, &patterns) {
                     out.$field = row.$field;
                 } else {
                     omitted.insert($path);
