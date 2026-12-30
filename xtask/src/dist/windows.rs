@@ -284,8 +284,17 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
         "building an MSI needs Windows and wix {WIX_VERSION}; use --dry-run elsewhere"
     );
     check_wix()?;
+    fs::write(
+        payload.out.join("target.js"),
+        include_str!("../../../packaging/windows/target.js")
+            .replace("@CORE_VERSION@", &payload.core_version),
+    )?;
     let mut build_actions = powershell_script(root, "packaging/windows/build-actions.ps1")?;
     let status = build_actions
+        .arg("-CoreVersion")
+        .arg(&payload.core_version)
+        .arg("-CoreFiles")
+        .arg(payload.core_files.join(","))
         .arg("-OutputFile")
         .arg(payload.out.join("ServiceActions.wxi"))
         .status()
@@ -498,7 +507,9 @@ mod tests {
             r#"Action="RestoreStart" Before="StartServices""#,
             r#"Remove="uninstall" Wait="yes""#,
             r#"Action="RollbackManual" Before="PrepareService""#,
-            r#"Action="PrepareService" Before="StopPackage""#,
+            r#"Action="PrepareService" Before="ValidateTarget""#,
+            r#"Action="ValidateTarget" Before="StopPackage""#,
+            r#"Action="EncodeTarget" Before="InstallInitialize""#,
             r#"Action="StopPackage" Before="StopServices""#,
             r#"Action="CleanupRuntime" Before="DeleteServices""#,
             r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE""#,

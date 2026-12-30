@@ -62,6 +62,53 @@ function Assert-SafePath($Path, [switch]$Private, [switch]$PreviousChild, [switc
     }
 }
 
+# Validate the actual costed destination before MSI touches any file.
+# A machine registration binds repairs and removals. For a new installation,
+# create a fresh leaf with a protected DACL instead of adopting an existing tree.
+function Initialize-Target {
+    if (!$EtdTargetHex -or $EtdTargetHex -cnotmatch '\A(?:[0-9a-f]{4})+\z') { throw 'Missing MSI target' }
+    $target = (-join $(foreach ($chunk in [regex]::Matches($EtdTargetHex, '....')) {
+        [char][Convert]::ToUInt16($chunk.Value, 16)
+    })).TrimEnd('\')
+    if ($target -notmatch '^[a-z]:\\[^\\]' -or $target.Substring(2) -match '[:%;]' -or
+        [IO.Path]::GetFullPath($target) -ne $target) { throw 'Invalid MSI target' }
+    $parent = [IO.Directory]::GetParent($target)
+    $parents = @()
+    while ($parent) { $parents = @($parent.FullName) + $parents; $parent = $parent.Parent }
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)(A;OICI;RC;;;OW)')
+    foreach ($path in $parents) {
+        if (!(Test-Path -LiteralPath $path)) {
+            if ($EtdRemoving) { return }
+            [void][IO.Directory]::CreateDirectory($path, $acl)
+        }
+        Assert-SafePath $path -Parent
+    }
+
+    $registered = [Microsoft.Win32.Registry]::GetValue($packageKey, 'InstallDir', $null)
+    if ($registered -and $target -ne $payload) { throw 'Unexpected registered target' }
+    if (Test-Path -LiteralPath $target) {
+        if (!$registered) { throw 'Select a new dedicated installation directory' }
+        Assert-SafePath $target
+        foreach ($name in 'edpp-host.exe','edpp-ui.exe','edpp-ctl.exe','package-managed-service','allow-user',
+            'skills','skills\edpp-ctl','skills\edpp-ctl\SKILL.md','skills\edpp-ctl\references',
+            'skills\edpp-ctl\references\apply-file.md','cores','cores\@VERSION@') {
+            if (Test-Path -LiteralPath "$target\$name") { Assert-SafePath "$target\$name" }
+        }
+        foreach ($name in '@FILES@'.Split(',')) {
+            $path = "$target\cores\@VERSION@\$name"
+            if (Test-Path -LiteralPath $path) { Assert-SafePath $path }
+        }
+        return
+    }
+    if ($EtdRemoving) { return }
+    $dir = [IO.Directory]::CreateDirectory($target, $acl)
+    Assert-SafePath $target
+    if (!$dir.GetAccessControl().AreAccessRulesProtected -or (Get-ChildItem -Force -LiteralPath $target)) {
+        throw 'Cannot secure dedicated installation directory'
+    }
+}
+
 function Assert-SafeTree($Path, [switch]$Previous, [switch]$Child) {
     Assert-SafePath $Path -PreviousChild:($Previous -and $Child)
     foreach ($entry in Get-ChildItem -LiteralPath $Path -Force) {
@@ -93,15 +140,17 @@ function Assert-PayloadPath {
 
 function Protect-Payload {
     Assert-PayloadPath
-    Assert-SafeTree "$payload\cores"
+    $core = "$payload\cores\@VERSION@"
+    Assert-SafePath "$payload\cores"
+    Assert-SafePath $core
+    foreach ($name in '@FILES@'.Split(',')) { Assert-SafePath "$core\$name" }
     foreach ($name in 'edpp-ctl.exe','edpp-ui.exe') { Assert-SafePath "$payload\$name" }
     Protect-Item $payload
     foreach ($name in 'edpp-host.exe','edpp-ctl.exe','edpp-ui.exe','package-managed-service','cores') {
         Protect-Item "$payload\$name"
     }
-    foreach ($entry in Get-ChildItem -Force -Recurse -LiteralPath "$payload\cores") {
-        Protect-Item $entry.FullName
-    }
+    Protect-Item $core
+    foreach ($name in '@FILES@'.Split(',')) { Protect-Item "$core\$name" }
     if ((Get-Item -LiteralPath "$payload\package-managed-service").Length -ne 0) {
         throw 'Invalid package marker'
     }

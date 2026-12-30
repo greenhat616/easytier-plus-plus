@@ -92,6 +92,7 @@
           <RegistryValue Name="Rank" Type="string" Value="@RANK@" />
           <RegistryValue Name="InitialUser" Type="string" Value="[ETD_ALLOW_USER]" />
         </RegistryKey>
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFile Id="InitialUserFile" Name="allow-user" On="both" />
       </Component>
       <!-- StartServices is component-driven. Keep automatic start out of
@@ -154,6 +155,12 @@
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(PrepareService)" />
     <CustomAction Id="PrepareService" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="EncodeTarget" Execute="immediate" Script="jscript"
+                  ScriptSourceFile="$(sys.SOURCEFILEDIR)target.js" Return="check" />
+    <SetProperty Id="ValidateTarget" Sequence="execute" Before="ValidateTarget"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$EtdTargetHex='[EtdTargetHex]'; $EtdRemoving='[EtdRemoving]'; &amp; ([\[]scriptblock[\]]::Create([\[]Text.Encoding[\]]::Unicode.GetString([\[]Convert[\]]::FromBase64String('$(ValidateTarget)'))))&quot;" />
+    <CustomAction Id="ValidateTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
     <SetProperty Id="StopPackage" Sequence="execute" Before="StopPackage"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(StopPackage)" />
     <CustomAction Id="StopPackage" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
@@ -188,7 +195,9 @@
               Condition="Installed AND ETD_SERVICE_START = &quot;#2&quot;" />
       <Custom Action="RollbackManual" Before="PrepareService"
               Condition="Installed AND ETD_SERVICE_START = &quot;#3&quot;" />
-      <Custom Action="PrepareService" Before="StopPackage" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="EncodeTarget" Before="InstallInitialize" />
+      <Custom Action="ValidateTarget" Before="StopPackage" />
+      <Custom Action="PrepareService" Before="ValidateTarget" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="StopPackage" Before="StopServices" Condition="REMOVE~=&quot;ALL&quot;" />
       <Custom Action="CleanupRuntime" Before="DeleteServices"
               Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE" />

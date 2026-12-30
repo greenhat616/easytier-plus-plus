@@ -103,6 +103,15 @@ def installed_in_place(service, msi, what):
 
 def custom_folder(a, b):
     folder = PAYLOAD.with_name("Easytier Test Custom")
+    folder.mkdir()
+    foreign = folder / "allow-user"
+    foreign.write_bytes(b"keep")
+    try:
+        assert msiexec("/i", a, "shared-folder", f"INSTALLFOLDER={folder}", "DISABLEROLLBACK=1").returncode != 0
+        assert list(folder.iterdir()) == [foreign] and foreign.read_bytes() == b"keep"
+    finally:
+        foreign.unlink()
+        folder.rmdir()
     transform = Path(os.environ["RUNNER_TEMP"]) / "folder.mst"
     powershell("msi_transform.ps1", "-Msi", a, "-Folder", str(folder), "-Out", transform)
     for name, prop in [("command-line", f"INSTALLFOLDER={folder}"), ("transform", f"TRANSFORMS={transform}")]:
