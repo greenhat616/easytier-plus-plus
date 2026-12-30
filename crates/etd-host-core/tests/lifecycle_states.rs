@@ -545,7 +545,8 @@ async fn key_bearing_generation_preserves_context_and_redacts_key_representation
             .join(" ")
     );
     let marker = uuid::Uuid::new_v4().to_string();
-    let endpoint = format!("https://relay.test/path?auth={marker}&region=us");
+    // An HTTP redirect can supply credentials unknown to the saved spec.
+    let endpoint = format!("https://relay.test/path?auth=redirect,;:{marker}==&region=us");
     for source in 0..4 {
         let world = World::new();
         let rows = [
@@ -573,7 +574,7 @@ async fn key_bearing_generation_preserves_context_and_redacts_key_representation
             .engine
             .push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {
                 events: vec![
-                    ProcessEvent::Stdout(format!("discovery {endpoint}\n").into_bytes()),
+                    ProcessEvent::Stdout(format!("redirect {endpoint}\n").into_bytes()),
                     ProcessEvent::Stderr(format!("failed {endpoint}\n").into_bytes()),
                     ProcessEvent::Stdout(private.as_bytes()[..12].to_vec()),
                     ProcessEvent::Stdout(format!("{}\n", &private[12..]).into_bytes()),
@@ -701,7 +702,7 @@ async fn key_bearing_generation_preserves_context_and_redacts_key_representation
             );
         }
         assert!(lines.iter().all(|line| !line.text.contains(&marker)));
-        for prefix in ["discovery ", "failed ", "ManualConnectError:"] {
+        for prefix in ["redirect ", "failed ", "ManualConnectError:"] {
             assert!(lines.iter().any(|line| line.text.starts_with(prefix)
                 && line.text.contains("auth=<redacted>&region=us")));
         }

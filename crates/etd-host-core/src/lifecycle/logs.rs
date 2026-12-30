@@ -212,7 +212,7 @@ fn sensitive_label(label: &str) -> bool {
 fn redact_fields(text: &str) -> String {
     let mut out = String::new();
     let mut start = 0;
-    for (offset, _) in text.match_indices(['=', ':']) {
+    for (offset, separator) in text.match_indices(['=', ':']) {
         if offset < start {
             continue;
         }
@@ -228,20 +228,42 @@ fn redact_fields(text: &str) -> String {
                 continue;
             }
         }
-        let label = text[..offset]
-            .trim_end_matches([' ', '\t', '"', '\''])
-            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '%')
-            .next()
-            .unwrap_or_default();
+        // Redirect credentials may be absent from the saved spec. A comma
+        // separates log fields, but is legal inside a URI query value.
+        let query_key = if separator == "=" {
+            text[..offset]
+                .rfind(|c: char| {
+                    c.is_whitespace() || matches!(c, '?' | '&' | '#' | '=' | '"' | '\'')
+                })
+                .and_then(|i| text[i..offset].strip_prefix(['?', '&']))
+        } else {
+            None
+        };
+        let label = query_key.unwrap_or_else(|| {
+            text[..offset]
+                .trim_end_matches([' ', '\t', '"', '\''])
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '%')
+                .next()
+                .unwrap_or_default()
+        });
         if !sensitive_label(label) {
             continue;
         }
-        let value = text[offset + 1..].trim_start();
+        let value = &text[offset + 1..];
+        let value = if query_key.is_some() {
+            value
+        } else {
+            value.trim_start()
+        };
         let len = if let Some(quote @ ('"' | '\'')) = value.chars().next() {
             value[1..]
                 .match_indices(quote)
                 .find(|(i, _)| !value[..i + 1].ends_with('\\'))
                 .map_or(value.len(), |(i, _)| i + 2)
+        } else if query_key.is_some() {
+            value
+                .find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\''))
+                .unwrap_or(value.len())
         } else if label.eq_ignore_ascii_case("authorization") {
             value.find(['\n', '\r', ',']).unwrap_or(value.len())
         } else {
@@ -488,6 +510,27 @@ mod tests {
                 format!("GET https://host/path?{name}=<redacted>&region=us OK")
             );
         }
+    }
+
+    #[test]
+    fn redirect_query_masks_punctuation_until_the_uri_boundary() {
+        let marker = uuid::Uuid::new_v4();
+        for end in ["&region=us", "#fragment", " failed", "\"", "'", ""] {
+            let prefix = "error https://relay.test/path?via=http&auth=";
+            let error = format!("{prefix}redirect,;:{marker}=={end}");
+            assert_eq!(
+                Secrets::default().redact(&error),
+                format!("{prefix}<redacted>{end}")
+            );
+        }
+        assert_eq!(
+            redact_fields("https://host/?auth= failed"),
+            "https://host/?auth=<redacted> failed"
+        );
+        assert_eq!(
+            redact_fields(&format!("token={marker},retry=true")),
+            "token=<redacted>,retry=true"
+        );
     }
 
     #[test]
