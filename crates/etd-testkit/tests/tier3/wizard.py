@@ -121,6 +121,18 @@ def custom_folder(a, b):
         service.client = folder / "edpp-ctl.exe"
         for action, msi, suffix in [("/i", a, "install"), ("/fa", a, "repair"), ("/i", b, "upgrade")]:
             args = [prop] if suffix == "install" else []
+            if suffix == "upgrade":
+                extra = folder / "administrator-file"
+                extra.write_bytes(b"keep")
+                args = ["DISABLEROLLBACK=1"]
+                other = folder.with_name("Easytier Shared")
+                other.mkdir()
+                try:
+                    assert msiexec(action, msi, f"unsafe-{name}", *args, f"INSTALLFOLDER={other}").returncode != 0
+                    serving(service, "old service after rejected target")
+                    assert digest(service.host) == digest(payload_image(a))
+                finally:
+                    other.rmdir()
             assert msiexec(action, msi, f"folder-{name}-{suffix}", *args).returncode == 0
             serving(service, f"custom folder {suffix}")
             assert digest(service.host) == digest(payload_image(msi))
@@ -128,6 +140,8 @@ def custom_folder(a, b):
             assert app_path() == (str(service.client), str(folder) + "\\")
             command(POWERSHELL, "-NoProfile", "-NonInteractive", "-Command",
                     f"if (!(Get-Acl -LiteralPath '{folder}').AreAccessRulesProtected) {{ exit 1 }}")
+        assert extra.read_bytes() == b"keep"
+        extra.unlink()
         uninstall_all(f"folder-{name}")
         assert not folder.exists() and not machine_path_has_payload(folder)
         nothing_left(service, f"after {name} custom folder")

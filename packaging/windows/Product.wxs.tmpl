@@ -157,8 +157,14 @@
                   DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="EncodeTarget" Execute="immediate" Script="jscript"
                   ScriptSourceFile="$(sys.SOURCEFILEDIR)target.js" Return="check" />
+    <!-- Check the proposed directory while the old product still owns its
+         registration. Only the checked private claim crosses early removal. -->
+    <SetProperty Id="WixQuietExecCmdLine" Action="SetInspectTarget" Sequence="execute" Before="InspectTarget"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$EtdInspect=1; $EtdPrior='[EtdPrior]'; $EtdTargetHex='[EtdTargetHex]'; $EtdRemoving='[EtdRemoving]'; &amp; ([\[]scriptblock[\]]::Create([\[]Text.Encoding[\]]::Unicode.GetString([\[]Convert[\]]::FromBase64String('$(ValidateTarget)'))))&quot;" />
+    <CustomAction Id="InspectTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec" Execute="immediate" Return="check" />
     <SetProperty Id="ValidateTarget" Sequence="execute" Before="ValidateTarget"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$EtdTargetHex='[EtdTargetHex]'; $EtdRemoving='[EtdRemoving]'; &amp; ([\[]scriptblock[\]]::Create([\[]Text.Encoding[\]]::Unicode.GetString([\[]Convert[\]]::FromBase64String('$(ValidateTarget)'))))&quot;" />
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$EtdPrior='[EtdPrior]'; $EtdTargetHex='[EtdTargetHex]'; $EtdRemoving='[EtdRemoving]'; &amp; ([\[]scriptblock[\]]::Create([\[]Text.Encoding[\]]::Unicode.GetString([\[]Convert[\]]::FromBase64String('$(ValidateTarget)'))))&quot;" />
     <CustomAction Id="ValidateTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
     <SetProperty Id="StopPackage" Sequence="execute" Before="StopPackage"
@@ -195,7 +201,8 @@
               Condition="Installed AND ETD_SERVICE_START = &quot;#2&quot;" />
       <Custom Action="RollbackManual" Before="PrepareService"
               Condition="Installed AND ETD_SERVICE_START = &quot;#3&quot;" />
-      <Custom Action="EncodeTarget" Before="InstallInitialize" />
+      <Custom Action="EncodeTarget" Before="SetInspectTarget" />
+      <Custom Action="InspectTarget" Before="InstallInitialize" />
       <Custom Action="ValidateTarget" Before="StopPackage" />
       <Custom Action="PrepareService" Before="ValidateTarget" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="StopPackage" Before="StopServices" Condition="REMOVE~=&quot;ALL&quot;" />

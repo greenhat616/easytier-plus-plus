@@ -72,6 +72,15 @@ function Initialize-Target {
     })).TrimEnd('\')
     if ($target -notmatch '^[a-z]:\\[^\\]' -or $target.Substring(2) -match '[:%;]' -or
         [IO.Path]::GetFullPath($target) -ne $target) { throw 'Invalid MSI target' }
+    $registered = [Microsoft.Win32.Registry]::GetValue($packageKey, 'InstallDir', $null)
+    if ($registered -and $target -ne $payload) { throw 'Unexpected registered target' }
+    if ($EtdInspect -and $EtdPrior -and !$registered) {
+        $app = 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\edpp-ctl.exe'
+        if ($target -ne "$programs\Easytier++" -or
+            [Microsoft.Win32.Registry]::GetValue($app, '', $null) -ne "$target\edpp-ctl.exe") {
+            throw 'Missing previous package registration'
+        }
+    }
     $parent = [IO.Directory]::GetParent($target)
     $parents = @()
     while ($parent) { $parents = @($parent.FullName) + $parents; $parent = $parent.Parent }
@@ -79,16 +88,14 @@ function Initialize-Target {
     $acl.SetSecurityDescriptorSddlForm('O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)(A;OICI;RC;;;OW)')
     foreach ($path in $parents) {
         if (!(Test-Path -LiteralPath $path)) {
-            if ($EtdRemoving) { return }
+            if ($EtdInspect -or $EtdRemoving) { return }
             [void][IO.Directory]::CreateDirectory($path, $acl)
         }
         Assert-SafePath $path -Parent
     }
 
-    $registered = [Microsoft.Win32.Registry]::GetValue($packageKey, 'InstallDir', $null)
-    if ($registered -and $target -ne $payload) { throw 'Unexpected registered target' }
     if (Test-Path -LiteralPath $target) {
-        if (!$registered) { throw 'Select a new dedicated installation directory' }
+        if (!$registered -and !$EtdPrior) { throw 'Select a new dedicated installation directory' }
         Assert-SafePath $target
         foreach ($name in 'edpp-host.exe','edpp-ui.exe','edpp-ctl.exe','package-managed-service','allow-user',
             'skills','skills\edpp-ctl','skills\edpp-ctl\SKILL.md','skills\edpp-ctl\references',
@@ -101,7 +108,7 @@ function Initialize-Target {
         }
         return
     }
-    if ($EtdRemoving) { return }
+    if ($EtdInspect -or $EtdRemoving) { return }
     $dir = [IO.Directory]::CreateDirectory($target, $acl)
     Assert-SafePath $target
     if (!$dir.GetAccessControl().AreAccessRulesProtected -or (Get-ChildItem -Force -LiteralPath $target)) {

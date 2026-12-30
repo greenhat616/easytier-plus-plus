@@ -16,3 +16,9 @@ for (var i = 0; i < folder.length; i++)
     hex += ("000" + folder.charCodeAt(i).toString(16)).slice(-4);
 Session.Property("EtdTargetHex") = hex;
 Session.Property("EtdRemoving") = String(Session.Property("REMOVE")).toUpperCase() == "ALL" ? "1" : "";
+// The read-only action checks this claim against HKLM before removal.
+// Older fixed-folder MSIs registered only their App Paths entry.
+var prior = Session.Property("ETD_PREVIOUS_FOLDER") ||
+    (Session.Property("ProgramFiles64Folder") + "Easytier++\\");
+Session.Property("EtdPrior") = Session.Property("WIX_UPGRADE_DETECTED") &&
+    prior.toLowerCase() == folder.toLowerCase() ? "1" : "";
