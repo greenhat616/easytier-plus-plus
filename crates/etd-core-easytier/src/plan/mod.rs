@@ -136,7 +136,19 @@ fn plan_with_key(
         &inputs.runtime_dir,
         inputs.management,
         inputs.guard,
-        etd_contract::has_sensitive_config(&inputs.spec),
+        etd_contract::has_sensitive_config(&inputs.spec)
+            || inputs
+                .spec
+                .peers
+                .iter()
+                .chain(&inputs.spec.listeners)
+                .chain(&inputs.spec.mapped_listeners)
+                .any(|uri| {
+                    uri.split_once('?').is_some_and(|(_, query)| {
+                        url::form_urlencoded::parse(query.as_bytes())
+                            .any(|(name, _)| spec::credential_field(&name))
+                    })
+                }),
         command::console_level(inputs.spec.console_log_level)?,
     );
     let files = if key.is_some_and(|key| key.generation == 0) {

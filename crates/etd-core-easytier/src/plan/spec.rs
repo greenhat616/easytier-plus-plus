@@ -33,7 +33,14 @@ const IP_SCHEMES: &[&str] = &["tcp", "udp", "wg", "quic", "ws", "wss", "faketcp"
 /// (`TunnelScheme`: http/https/txt/srv discovery).
 const DISCOVERY_SCHEMES: &[&str] = &["http", "https", "txt", "srv"];
 
-/// A URI with any userinfo (`user:pass@`) replaced by `***@`, for logs,
+pub(crate) fn credential_field(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["auth", "token", "secret", "key", "credential", "password"]
+        .iter()
+        .any(|name| lower.contains(name))
+}
+
+/// A URI with userinfo and authentication parameters masked for logs,
 /// errors and `Debug`. The generated file keeps the URI as given.
 pub fn redact_uri(uri: &str) -> String {
     let (prefix, rest) = match uri.find("://") {
@@ -42,10 +49,31 @@ pub fn redact_uri(uri: &str) -> String {
     };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(end);
-    match authority.rfind('@') {
-        Some(at) => format!("{prefix}***{}{tail}", &authority[at..]),
-        None => uri.to_owned(),
+    let mut safe = match authority.rfind('@') {
+        Some(at) => format!("{prefix}***{}", &authority[at..]),
+        None => format!("{prefix}{authority}"),
+    };
+    let Some((path, query)) = tail.split_once('?') else {
+        safe.push_str(tail);
+        return safe;
+    };
+    safe.push_str(path);
+    let mut sep = '?';
+    for pair in query.split('&') {
+        safe.push(sep);
+        sep = '&';
+        if let Some((key, _)) = pair.split_once('=')
+            && url::form_urlencoded::parse(pair.as_bytes())
+                .next()
+                .is_some_and(|(name, _)| credential_field(&name))
+        {
+            safe.push_str(key);
+            safe.push_str("=<redacted>");
+        } else {
+            safe.push_str(pair);
+        }
     }
+    safe
 }
 
 /// A validated listener or peer URI. `Debug` redacts userinfo.

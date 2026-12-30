@@ -134,12 +134,9 @@ fn safe_uri(value: &str, listener: bool) -> bool {
             || uri.port_or_known_default().is_some_and(|port| port != 0))
         && uri.username().is_empty()
         && uri.password().is_none()
-        && !uri.query_pairs().any(|(key, _)| {
-            let key = key.to_ascii_lowercase();
-            ["secret", "password", "token", "key", "auth", "credential"]
-                .iter()
-                .any(|word| key.contains(word))
-        })
+        && !uri
+            .query_pairs()
+            .any(|(key, _)| super::spec::credential_field(&key))
         && uri.fragment().is_none()
         && super::spec::Endpoint::parse("endpoint", value, listener).is_ok()
 }

@@ -222,6 +222,23 @@ fn file_logging_stays_off_for_ordinary_and_key_bearing_launches() {
     }
 }
 
+#[test]
+fn discovery_authentication_disables_unfiltered_file_output() {
+    let mut spec = basic();
+    spec.peers = vec![format!(
+        "https://relay.test/path?%61uth={}",
+        std::process::id()
+    )];
+    let launch = plan_private(&ctx(spec), Platform::Linux);
+    assert!(
+        launch
+            .command
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--file-log-level" && pair[1] == "off")
+    );
+}
+
 /// For proven System releases the three key rows plan and render, and
 /// upstream's loader reads them back. Fresh throwaway keys; never printed.
 #[test]

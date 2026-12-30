@@ -544,6 +544,8 @@ async fn key_bearing_generation_preserves_context_and_redacts_key_representation
             .collect::<Vec<_>>()
             .join(" ")
     );
+    let marker = uuid::Uuid::new_v4().to_string();
+    let endpoint = format!("https://relay.test/path?auth={marker}&region=us");
     for source in 0..4 {
         let world = World::new();
         let rows = [
@@ -571,6 +573,8 @@ async fn key_bearing_generation_preserves_context_and_redacts_key_representation
             .engine
             .push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {
                 events: vec![
+                    ProcessEvent::Stdout(format!("discovery {endpoint}\n").into_bytes()),
+                    ProcessEvent::Stderr(format!("failed {endpoint}\n").into_bytes()),
                     ProcessEvent::Stdout(private.as_bytes()[..12].to_vec()),
                     ProcessEvent::Stdout(format!("{}\n", &private[12..]).into_bytes()),
                     ProcessEvent::Stderr(format!("{public}\n{opaque}").into_bytes()),
@@ -625,14 +629,18 @@ async fn key_bearing_generation_preserves_context_and_redacts_key_representation
             .driver
             .push_event(etd_core_api::CoreEventKind::ListenerFailed {
                 url: "tcp://0.0.0.0:11010".into(),
-                message: format!("{public} {opaque}"),
+                message: format!("{public} {opaque} {endpoint}"),
             });
+        world.driver.push_event(etd_core_api::CoreEventKind::Other {
+            name: "ManualConnectError".into(),
+            detail: serde_json::json!([endpoint, format!("connect failed {endpoint}")]).to_string(),
+        });
         world.driver.set_query_reply(Ok(QueryResponse {
             epoch: 0,
             truncated: false,
             result: Some(QueryResult::Nodes(NodeList {
                 nodes: vec![Node {
-                    hostname: format!("desk-{private}"),
+                    hostname: format!("desk-{private} {endpoint}"),
                     version: public.clone(),
                     nat_type: "Cone".into(),
                     ipv4_cidr: "10.0.0.1/24".into(),
@@ -648,7 +656,10 @@ async fn key_bearing_generation_preserves_context_and_redacts_key_representation
             panic!("expected nodes")
         };
         let node = &nodes.nodes[0];
-        assert_eq!(node.hostname, "desk-<redacted>");
+        assert_eq!(
+            node.hostname,
+            "desk-<redacted> https://relay.test/path?auth=<redacted>&region=us"
+        );
         assert_eq!(node.version, "<redacted>");
         assert_eq!(node.nat_type, "Cone");
         assert_eq!(node.tunnels, ["udp"]);
@@ -689,8 +700,18 @@ async fn key_bearing_generation_preserves_context_and_redacts_key_representation
                     .any(|line| line.source == source as i32 && line.text == "<redacted>")
             );
         }
+        assert!(lines.iter().all(|line| !line.text.contains(&marker)));
+        for prefix in ["discovery ", "failed ", "ManualConnectError:"] {
+            assert!(lines.iter().any(|line| line.text.starts_with(prefix)
+                && line.text.contains("auth=<redacted>&region=us")));
+        }
         assert!(lines.iter().any(|line| line.text == "debug:"));
         h.settle_sync();
+        assert!(
+            h.log
+                .iter()
+                .all(|event| !format!("{:?}", event.payload).contains(&marker))
+        );
         assert!(
             h.log
                 .iter()

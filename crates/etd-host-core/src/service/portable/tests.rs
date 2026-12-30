@@ -729,6 +729,22 @@ fn export_and_reapply_preserve_each_listener_and_proxy_state() {
 }
 
 #[test]
+fn short_password_inside_address_and_hostname_keeps_both() {
+    let spec = NetworkSpec {
+        network_secret: Some(10.to_string()),
+        hostname: "desk10".into(),
+        peers: vec!["udp://10.0.0.10:11010".into()],
+        ..Default::default()
+    };
+    let mut secrets = crate::lifecycle::logs::Secrets::default();
+    secrets.remember(&spec);
+    secrets.include_portable_encodings();
+    let (preview, _) = projection::project(&spec, &Codec, &secrets);
+    assert_eq!(preview.hostname.as_deref(), Some("desk10"));
+    assert_eq!(preview.peers.unwrap().values, spec.peers);
+}
+
+#[test]
 fn clamped_portal_scalar_is_omitted_and_rejected_with_fixed_details() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     let raw = [0x19u8; 32];
@@ -746,7 +762,7 @@ fn clamped_portal_scalar_is_omitted_and_rejected_with_fixed_details() {
     ] {
         let peers = vec![
             "udp://127.0.0.1:9".to_owned(),
-            format!("wss://example.test/{encoded}"),
+            format!("wss://example.test/relay/prefix-{encoded}-suffix"),
         ];
         let saved = NetworkSpec {
             peers: peers.clone(),

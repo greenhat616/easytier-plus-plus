@@ -12,7 +12,16 @@ fn embeds_credential(p: &TomlPatch, patterns: &[&[u8]]) -> bool {
             .into_iter()
             .flatten()
             .flat_map(|l| &l.values)
-            .any(|s| s.split(['/', '?', '&', '=']).any(matches))
+            .any(|uri| {
+                let Some((_, rest)) = uri.split_once("://") else {
+                    return false;
+                };
+                let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+                matches(authority)
+                    || patterns
+                        .iter()
+                        .any(|p| !p.is_empty() && path.as_bytes().windows(p.len()).any(|w| w == *p))
+            })
 }
 
 pub(super) fn check_edit(
