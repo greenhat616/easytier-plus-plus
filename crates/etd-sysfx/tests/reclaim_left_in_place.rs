@@ -89,7 +89,7 @@ async fn held_by_archives_the_record_immediately() {
 }
 
 #[tokio::test]
-async fn held_by_after_an_earlier_attempt_also_archives() {
+async fn held_by_after_an_earlier_attempt_is_a_failure() {
     let w = World::new();
     let e = applied(
         &w,
@@ -115,9 +115,18 @@ async fn held_by_after_an_earlier_attempt_also_archives() {
             .kind(EffectKind::WinMagicDnsRecovery)
             .fail(ReclaimError::HeldBy("easytier-core.exe pid=7".into())),
     );
-    engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    assert!(w.open().await.is_empty());
-    assert_eq!(w.sys.ours().len(), 1);
+    for _ in 1..QUARANTINE_AFTER {
+        engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
+    }
+    let held = record(&w, &e).await;
+    assert_eq!(held.state, EffectState::Quarantined);
+    assert_eq!(held.failures, QUARANTINE_AFTER);
+    assert!(
+        held.last_error
+            .as_deref()
+            .is_some_and(|m| m.contains("an earlier attempt may have changed it")),
+        "{held:?}"
+    );
 }
 
 #[tokio::test]

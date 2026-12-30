@@ -430,13 +430,13 @@ async fn registry_and_magic_dns() {
             .is_some()
     );
     // As left by an earlier replay interrupted after restoring the
-    // SearchList: leave the record to the external holder.
+    // SearchList: it must finish, so the same holder is only Busy.
     ps(&format!(
         "Set-ItemProperty -LiteralPath '{tcpip}' -Name SearchList -Value 'original.invalid'"
     ));
     assert!(matches!(
         reclaimer(effect.kind).reclaim(&effect).await,
-        Err(ReclaimError::HeldBy(_))
+        Err(ReclaimError::Busy(_))
     ));
     ps(&format!(
         "Set-ItemProperty -LiteralPath '{tcpip}' -Name SearchList -Value 'current.invalid'"

@@ -259,6 +259,10 @@ impl Ctx<'_> {
             Authority::Delete | Authority::Restore | Authority::ByReclaimer => {
                 match r.reclaim(e).await {
                     Err(ReclaimError::CredentialMismatch) => self.conflict(e, &found).await,
+                    // A previous replay may have changed only part of the shared state.
+                    Err(ReclaimError::HeldBy(holder)) if e.state == EffectState::Reclaiming => {
+                        self.fail(e, &format!("held by {holder}, but an earlier attempt may have changed it; retrying")).await
+                    }
                     Err(ReclaimError::HeldBy(holder)) => {
                         self.notes.push(format!("{} held by {holder}", e.kind));
                         self.conflict(e, &found).await
