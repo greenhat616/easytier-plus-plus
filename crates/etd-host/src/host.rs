@@ -94,12 +94,12 @@ fn layout(mode: HostMode) -> Result<HostLayout> {
             Ok(NativeHostFilesystem.user_layout(None, runtime.as_deref())?)
         }
         // Only an elevated administrator's token gets a layout: the
-        // directories come from ProgramData and the token's own SID.
+        // directories come from ProgramData and the interactive account SID.
         HostMode::ElevatedSession => {
             #[cfg(windows)]
             {
-                let token = etd_sysfx_os::service::elevated_session_token()?;
-                Ok(NativeHostFilesystem.session_layout(&token.sid)?)
+                etd_sysfx_os::service::elevated_session_token()?;
+                Ok(NativeHostFilesystem.session_layout(&desktop_sid()?)?)
             }
             #[cfg(unix)]
             bail!("the elevated session host is Windows-only")
@@ -118,6 +118,14 @@ fn host_form(mode: HostMode) -> Result<HostForm> {
     })
 }
 
+#[cfg(windows)]
+fn desktop_sid() -> Result<String> {
+    match platform::desktop_user()? {
+        OsUserId::WindowsSid(sid) => Ok(sid),
+        _ => bail!("Windows session SID unavailable"),
+    }
+}
+
 fn endpoint(mode: HostMode, layout: &HostLayout) -> Result<Endpoint> {
     #[cfg(windows)]
     {
@@ -130,7 +138,7 @@ fn endpoint(mode: HostMode, layout: &HostLayout) -> Result<Endpoint> {
             HostMode::Service => Ok(Endpoint::NamedPipe(etd_ipc::SERVICE_PIPE_NAME.into())),
             HostMode::User => Ok(Endpoint::NamedPipe(etd_ipc::user_pipe_name(&user_sid()?))),
             HostMode::ElevatedSession => {
-                Ok(Endpoint::NamedPipe(session::endpoint_name(&user_sid()?)))
+                Ok(Endpoint::NamedPipe(session::endpoint_name(&desktop_sid()?)))
             }
             HostMode::Unspecified => bail!("unsupported host mode"),
         }

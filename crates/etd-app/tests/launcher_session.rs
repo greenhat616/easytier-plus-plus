@@ -347,18 +347,13 @@ async fn an_elevated_ui_starts_the_host_directly() {
 }
 
 #[tokio::test]
-async fn a_standard_account_is_sent_to_the_service() {
+async fn a_standard_account_uses_the_uac_prompt() {
     let world = World::new(UiElevation::Standard, Start::Listens);
-    let result = launcher(&world, false)
+    launcher(&world, false)
         .ensure(HostMode::ElevatedSession)
-        .await;
-    assert!(matches!(
-        result,
-        Err(LaunchError::Unsupported(HostMode::ElevatedSession))
-    ));
-    assert!(world.starts().is_empty());
-    let failure = LaunchFailure::new(Some(HostMode::ElevatedSession), &result.unwrap_err());
-    assert!(failure.guidance().unwrap().contains("system service"));
+        .await
+        .unwrap();
+    assert_eq!(world.starts(), [("consent", program(), session_args())]);
 }
 
 #[tokio::test]

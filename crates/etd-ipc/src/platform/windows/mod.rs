@@ -13,7 +13,7 @@ use std::{
         io::{AsRawHandle, BorrowedHandle, FromRawHandle, IntoRawHandle, OwnedHandle},
     },
     sync::{Arc, Mutex, Weak},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -96,11 +96,13 @@ fn descriptor(form: HostForm, policy: &ListenerPolicy) -> io::Result<identity::A
             if !owner_only {
                 return Err(invalid("elevated session pipe policy must be owner-only"));
             }
-            // The host and its non-elevated clients share the user SID, so
-            // that SID gets client access only. OWNER RIGHTS replaces the
-            // owner's implicit READ_CONTROL | WRITE_DAC. The remaining bits
-            // the host needs to add instances go to Administrators, which is
-            // enabled only in elevated tokens (deny-only in a filtered one).
+            let OsUserId::WindowsSid(desktop) = super::desktop_user()? else {
+                unreachable!()
+            };
+            if desktop != host {
+                acl.push_str(&format!("(A;;0x{rw:x};;;{desktop})"));
+            }
+            // Only administrators can create additional pipe instances.
             acl.push_str(&format!(
                 "(A;;0x{rw:x};;;{host})(A;;0x{rw:x};;;OW)(A;;0x{SESSION_HOST_EXTRA:x};;;BA)"
             ));
@@ -239,7 +241,7 @@ impl LocalListener {
         let name = pipe_name(endpoint)?;
         let sd = descriptor(form, policy)?;
         let session_owner = match form {
-            HostForm::ElevatedSession => Some(identity::session_owner()?),
+            HostForm::ElevatedSession => Some(identity::desktop_owner()?),
             HostForm::Service | HostForm::User => None,
         };
         let mut attrs = SECURITY_ATTRIBUTES {
@@ -374,12 +376,11 @@ async fn connect_image(
 ) -> io::Result<(BoxConn, ServerIdentity)> {
     let proof = proof(expect)?;
     let name = pipe_name(endpoint)?;
-    let before = SystemTime::now();
     let file = open_client(name).await?;
     // SAFETY: transfer the sole live client handle to Tokio.
     let mut pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle())? };
     let server =
-        identity::server_identity(&pipe, &expect.exe_dir, binary, proof, before).map_err(denied)?;
+        identity::server_identity(&pipe, &expect.exe_dir, binary, proof).map_err(denied)?;
     if service_pid.is_some_and(|pid| pid == 0 || server.peer.pid != pid) {
         return Err(denied(
             "pipe does not belong to the registered service process",

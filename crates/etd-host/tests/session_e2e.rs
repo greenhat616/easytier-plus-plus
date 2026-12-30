@@ -545,15 +545,13 @@ async fn elevated_session_host_end_to_end() {
         "a busy refusal leaves the session tree untouched"
     );
 
-    // 5. This test client is not the etd-ui.exe beside the host: it holds
-    // no lease, so the host ends by itself after the 30 s grace although
-    // the connection stays open.
+    // Closing the last connection starts the lease grace, including for CLI clients.
+    drop(session);
     let status = tokio::task::block_in_place(|| wait_exit(&mut child, Duration::from_secs(120)));
     assert!(
         status.success(),
         "lease expiry is a normal exit: {status:?}"
     );
-    drop(session);
 
     // The lock and ledger are free again: the user's own reclaim succeeds.
     let reclaim = output(&["reclaim", "--mode", "elevated-session"]);
@@ -584,8 +582,7 @@ async fn elevated_session_host_end_to_end() {
     // 6. A real kernel (the bundled release, copied into <SID>\cores on
     // the first start) runs and stops under the session host, fenced, with
     // its profile in the session tree; then ReleaseLease(stop) ends the
-    // host. This client holds no lease, so all of it fits in the 30 s
-    // grace.
+    // host. This client keeps the session alive.
     let mut child = host(&["run", "--mode", "elevated-session"])
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())

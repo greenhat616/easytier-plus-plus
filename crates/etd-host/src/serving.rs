@@ -23,7 +23,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context as TaskContext, Poll},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -381,7 +381,11 @@ pub(crate) fn host_owner(mode: HostMode) -> io::Result<(Option<OsUserId>, Option
                 .map(|token| token.session);
             #[cfg(unix)]
             let session = None;
-            (Some(platform::current_user()?), session)
+            #[cfg(windows)]
+            let owner = platform::desktop_user()?;
+            #[cfg(unix)]
+            let owner = platform::current_user()?;
+            (Some(owner), session)
         }
         HostMode::Service | HostMode::Unspecified => (None, None),
     })
@@ -529,7 +533,7 @@ pub(crate) async fn serve_configured(
     let (owner, session) = host_owner(mode)?;
     let auth = Arc::new(AllowListAuthorizer::new(mode, owner).with_session(session));
     auth.load(deps.ledger.as_ref()).await?;
-    let lease = LeaseRule::of(mode)?;
+    let lease = LeaseRule::of(mode);
     let listener =
         LocalListener::bind_replacing_stale(guard.listener_claim(), &policy(mode, &entries)?)
             .context(EndpointUnavailable)?;
@@ -694,101 +698,18 @@ async fn shutdown_signal(managed: &mut Option<watch::Receiver<bool>>) -> io::Res
 enum LeaseRule {
     /// The service: no lease.
     None,
-    /// The user host: every connection (all are the owner's).
+    /// Every admitted connection holds a lease.
     Every,
-    /// The elevated session host: connections whose client process image,
-    /// read from a handle opened on the client pid at accept and kept for
-    /// the connection's life, is the `etd-ui.exe` beside the host image
-    /// (compared canonically, case-insensitively). This does not
-    /// authenticate the UI: any program of the same user at that path
-    /// counts. Protecting that path is the installer's job (accepted risk,
-    /// issue #2). Other clients (the CLI) are connections, not holders.
-    /// Elsewhere (no such host) nothing reads the path.
-    UiImage(#[cfg_attr(not(windows), allow(dead_code))] Option<std::path::PathBuf>),
 }
 
 impl LeaseRule {
-    fn of(mode: HostMode) -> io::Result<Self> {
-        Ok(match mode {
+    fn of(mode: HostMode) -> Self {
+        match mode {
             HostMode::Service | HostMode::Unspecified => Self::None,
-            HostMode::User => Self::Every,
-            HostMode::ElevatedSession => Self::UiImage(sibling_ui()),
-        })
-    }
-
-    /// Whether the client `peer` holds the lease, and the process pin that
-    /// keeps that answer true while the connection lives. `accepted`: when
-    /// the pipe connection was accepted, so after its client connected.
-    fn holds(&self, peer: &PeerIdentity, accepted: SystemTime) -> (bool, Option<ClientPin>) {
-        match self {
-            Self::None => (false, None),
-            Self::Every => (true, None),
-            #[cfg(windows)]
-            // The pin is taken right after accept and tied to the client
-            // pid by its creation time: a process created after the accept
-            // reused the pid and is not the client. Left open: the client
-            // exiting and its pid being reused, by a process at the UI path,
-            // between the IPC layer reading the pid and this open, before
-            // the accept returned. That miscounts a lease (not an
-            // authorization; issue #2). Both times are wall-clock (process
-            // creation times are): a clock set back by more than the UI's
-            // age makes the UI look newer than the accept, so it holds no
-            // lease and the host stops after the grace; fail-safe, rare.
-            Self::UiImage(Some(ui)) => match etd_sysfx_os::service::ProcessPin::open(peer.pid) {
-                Ok(pin) => {
-                    let holds = pin.created() <= accepted
-                        && pin.alive().unwrap_or(false)
-                        && pin
-                            .image()
-                            .and_then(std::fs::canonicalize)
-                            .is_ok_and(|image| same_path(&image, ui));
-                    (holds, Some(pin))
-                }
-                Err(error) => {
-                    tracing::warn!(pid = peer.pid, %error, "client process not inspectable; not a lease holder");
-                    (false, None)
-                }
-            },
-            // No elevated session host on Unix.
-            #[cfg(unix)]
-            Self::UiImage(_) => {
-                let _ = (peer, accepted);
-                (false, None)
-            }
-            #[cfg(windows)]
-            Self::UiImage(None) => (false, None),
+            HostMode::User | HostMode::ElevatedSession => Self::Every,
         }
     }
 }
-
-/// The canonical `edpp-ui.exe` beside this host's image, if there is one.
-fn sibling_ui() -> Option<std::path::PathBuf> {
-    let host = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let ui = host
-        .parent()?
-        .join(format!("edpp-ui{}", std::env::consts::EXE_SUFFIX));
-    match ui.canonicalize() {
-        Ok(ui) => Some(ui),
-        Err(error) => {
-            tracing::warn!(path = %ui.display(), %error, "no desktop UI beside the host; no connection holds the lease");
-            None
-        }
-    }
-}
-
-#[cfg(windows)]
-fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a.as_os_str()
-        .to_string_lossy()
-        .to_lowercase()
-        .eq(&b.as_os_str().to_string_lossy().to_lowercase())
-}
-
-/// Keeps the client process object (and so its pid) alive.
-#[cfg(windows)]
-type ClientPin = etd_sysfx_os::service::ProcessPin;
-#[cfg(unix)]
-type ClientPin = std::convert::Infallible;
 
 #[derive(Default)]
 struct Counts {
@@ -825,14 +746,13 @@ impl Presence {
         self.cut.send_replace(true);
     }
 
-    fn track(self: &Arc<Self>, conn: BoxConn, holder: bool, pin: Option<ClientPin>) -> Tracked {
+    fn track(self: &Arc<Self>, conn: BoxConn, holder: bool) -> Tracked {
         self.change(true, holder);
         let mut cut = self.cut.subscribe();
         Tracked {
             conn,
             presence: self.clone(),
             holder,
-            _pin: pin,
             cut: Box::pin(async move {
                 let _ = cut.wait_for(|cut| *cut).await;
             }),
@@ -894,8 +814,8 @@ impl TrackedListener {
 impl Listener for TrackedListener {
     async fn accept(&mut self) -> io::Result<(BoxConn, PeerIdentity)> {
         let (conn, peer) = self.listener.accept().await?;
-        let (holder, pin) = self.lease.holds(&peer, SystemTime::now());
-        Ok((Box::new(self.presence.track(conn, holder, pin)), peer))
+        let holder = matches!(self.lease, LeaseRule::Every);
+        Ok((Box::new(self.presence.track(conn, holder)), peer))
     }
 }
 /// A client's connection, counted while its task holds it, that the host
@@ -904,7 +824,6 @@ struct Tracked {
     conn: BoxConn,
     presence: Arc<Presence>,
     holder: bool,
-    _pin: Option<ClientPin>,
     /// Ends when the connections are cut. Polled by whichever of read and
     /// write was asked last: one task serves both sides of a connection.
     cut: Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
@@ -985,7 +904,7 @@ mod cut_tests {
             move |connections, holders| seen.lock().unwrap().push((connections, holders))
         });
         let (ours, _theirs) = tokio::io::duplex(64);
-        let mut conn = presence.track(Box::new(ours), true, None);
+        let mut conn = presence.track(Box::new(ours), true);
         assert_eq!(presence.connections(), 1);
         let task = tokio::spawn(async move {
             let mut byte = [0u8; 1];
@@ -1011,7 +930,7 @@ mod cut_tests {
         assert_eq!(*seen.lock().unwrap(), [(1, 1), (0, 0)]);
         // One accepted after the cut is closed from its first use.
         let (ours, _theirs) = tokio::io::duplex(64);
-        let mut late = presence.track(Box::new(ours), false, None);
+        let mut late = presence.track(Box::new(ours), false);
         assert!(late.write(b"x").await.is_err());
     }
 
@@ -1019,7 +938,7 @@ mod cut_tests {
     async fn a_connection_works_until_the_cut() {
         let presence = Presence::new(|_, _| ());
         let (ours, mut theirs) = tokio::io::duplex(64);
-        let mut conn = presence.track(Box::new(ours), false, None);
+        let mut conn = presence.track(Box::new(ours), false);
         theirs.write_all(b"ping").await.unwrap();
         let mut got = [0u8; 4];
         conn.read_exact(&mut got).await.unwrap();
@@ -1033,73 +952,12 @@ mod cut_tests {
 mod lease_tests {
     use super::*;
 
-    fn now() -> SystemTime {
-        SystemTime::now()
-    }
-
-    fn peer(pid: u32) -> PeerIdentity {
-        PeerIdentity {
-            user: OsUserId::UnixUid(1),
-            groups: vec![],
-            pid,
-            session: None,
-            elevated: false,
+    #[test]
+    fn every_session_connection_holds_a_lease() {
+        assert!(matches!(LeaseRule::of(HostMode::Service), LeaseRule::None));
+        for mode in [HostMode::User, HostMode::ElevatedSession] {
+            assert!(matches!(LeaseRule::of(mode), LeaseRule::Every));
         }
-    }
-
-    #[test]
-    fn only_the_rule_of_the_form_decides_the_lease() {
-        let me = peer(std::process::id());
-        assert!(
-            !LeaseRule::None.holds(&me, now()).0,
-            "the service has no lease"
-        );
-        assert!(
-            LeaseRule::Every.holds(&me, now()).0,
-            "every user host connection"
-        );
-        assert!(
-            !LeaseRule::UiImage(None).holds(&me, now()).0,
-            "no UI beside the host: no holder"
-        );
-        assert!(matches!(
-            LeaseRule::of(HostMode::Service).unwrap(),
-            LeaseRule::None
-        ));
-        assert!(matches!(
-            LeaseRule::of(HostMode::User).unwrap(),
-            LeaseRule::Every
-        ));
-        assert!(matches!(
-            LeaseRule::of(HostMode::ElevatedSession).unwrap(),
-            LeaseRule::UiImage(_)
-        ));
-    }
-
-    /// The client's image, read from a handle on its pid, must be exactly
-    /// the UI path (here this test process stands in for the UI).
-    #[cfg(windows)]
-    #[test]
-    fn an_elevated_session_lease_needs_the_ui_image() {
-        let me = peer(std::process::id());
-        let image = std::env::current_exe().unwrap().canonicalize().unwrap();
-        let (holds, pin) = LeaseRule::UiImage(Some(image.clone())).holds(&me, now());
-        assert!(holds);
-        assert!(pin.is_some(), "the client process stays pinned");
-        let upper = std::path::PathBuf::from(image.to_string_lossy().to_uppercase());
-        assert!(
-            LeaseRule::UiImage(Some(upper)).holds(&me, now()).0,
-            "case-insensitive"
-        );
-        let other = image.with_file_name("edpp-ui.exe");
-        assert!(!LeaseRule::UiImage(Some(other)).holds(&me, now()).0);
-        // A process created after the accept reused the client's pid.
-        let (holds, pin) =
-            LeaseRule::UiImage(Some(image.clone())).holds(&me, SystemTime::UNIX_EPOCH);
-        assert!(!holds, "created after the accept: not the client");
-        assert!(pin.is_some());
-        // A pid that cannot be opened holds nothing.
-        assert!(!LeaseRule::UiImage(Some(image)).holds(&peer(0), now()).0);
     }
 }
 

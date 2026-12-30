@@ -110,7 +110,7 @@ pub enum UiElevation {
     Limited,
     /// Already elevated ("Run as administrator", or UAC off).
     Elevated,
-    /// A standard account: the session form is not offered (msg#1408).
+    /// A standard account can supply administrator credentials through UAC.
     Standard,
 }
 
@@ -162,9 +162,8 @@ pub fn start_elevated(
         .elevation()
         .map_err(|error| LaunchError::Io(format!("cannot read this process's token: {error}")))?;
     let started = match elevation {
-        UiElevation::Limited => starter.start_with_consent(program, args),
+        UiElevation::Limited | UiElevation::Standard => starter.start_with_consent(program, args),
         UiElevation::Elevated => starter.start_direct(program, args),
-        UiElevation::Standard => return Err(LaunchError::Unsupported(HostMode::ElevatedSession)),
     };
     started.map_err(|error| match error {
         StartError::Cancelled => LaunchError::ElevationDenied,
