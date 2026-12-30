@@ -368,7 +368,7 @@ async fn marker_only_is_rejected_without_reflecting_unknown_names() {
 }
 
 #[tokio::test]
-async fn explicit_clear_needs_no_echo_and_receipt_precedes_current_capabilities() {
+async fn explicit_clear_with_marker_and_receipt_precedes_current_capabilities() {
     use etd_core_api::{AdapterProfile, CoreDescriptor};
     use etd_host_core::core_store::{CoreUsage, VerifiedCore};
     use etd_testkit::fakes::store::FakeCoreStore;
@@ -542,7 +542,7 @@ async fn explicit_clear_needs_no_echo_and_receipt_precedes_current_capabilities(
         instance_id: INSTANCE.into(),
         spec: Some(NetworkSpec::default()),
         desired: Desired::Stopped as i32,
-        ..Default::default()
+        understood_config_capabilities: vec![capability::CONFIG_STUN_SERVERS.into()],
     };
     fixture
         .service
@@ -776,7 +776,19 @@ async fn assert_v3_marker_replays(marker: &str) {
 }
 
 #[tokio::test]
-async fn clearing_stored_dns_does_not_require_a_marker_or_kernel_capability() {
+async fn old_editor_cannot_silently_remove_saved_acl() {
+    assert_unproved_row_can_be_cleared(
+        capability::CONFIG_ACL,
+        NetworkSpec {
+            acl: Some(Default::default()),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn clearing_stored_dns_requires_a_marker_but_no_kernel_capability() {
     assert_unproved_row_can_be_cleared(
         capability::CONFIG_DNS,
         NetworkSpec {
@@ -791,7 +803,7 @@ async fn clearing_stored_dns_does_not_require_a_marker_or_kernel_capability() {
 }
 
 #[tokio::test]
-async fn clearing_stored_console_level_does_not_require_a_marker_or_kernel_capability() {
+async fn clearing_stored_console_level_requires_a_marker_but_no_kernel_capability() {
     assert_unproved_row_can_be_cleared(
         capability::CONFIG_CONSOLE_LOG_LEVEL,
         NetworkSpec {
@@ -830,7 +842,7 @@ async fn assert_unproved_row_can_be_cleared(row: &str, spec: NetworkSpec) {
         .unwrap()
         .revision;
     let plans = fixture.start_commands();
-    let clear = ApplyRequest {
+    let mut clear = ApplyRequest {
         header: Some(MutationHeader {
             request_id: "clear-row".into(),
             expected_revision: revision,
@@ -840,6 +852,20 @@ async fn assert_unproved_row_can_be_cleared(row: &str, spec: NetworkSpec) {
         desired: Desired::Stopped as i32,
         understood_config_capabilities: vec![],
     };
+    let refused = fixture
+        .service
+        .apply(request(clear.clone(), Role::Control))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(refused.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+    assert_eq!(detail.features, [row]);
+    assert_eq!(plans.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fixture.ledger.desired().await.unwrap(),
+        (revision, vec![saved])
+    );
+    clear.understood_config_capabilities.push(row.into());
     fixture
         .service
         .apply(request(clear, Role::Control))

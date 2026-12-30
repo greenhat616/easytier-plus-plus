@@ -658,13 +658,21 @@ impl ContractService {
             Ok(instance)
         };
         Ok(match m {
-            Mutation::Apply(id, spec, state) => {
+            Mutation::Apply(id, spec, state, understood) => {
                 let instance = instance_id(id)?;
                 let incoming = *spec
                     .clone()
                     .ok_or_else(|| invalid("Missing network specification"))?;
                 let old = find(id);
                 let stored = old.and_then(|v| v.spec.as_ref());
+                // An older editor can omit fields it never decoded. Check the
+                // saved rows under the mutation lock before replacing the spec.
+                if let Some(previous) = stored {
+                    let saved = etd_contract::configured_capabilities(previous)
+                        .into_iter()
+                        .collect();
+                    require_understood(&saved, understood)?;
+                }
                 let mut spec = crate::lifecycle::plan::merge_secret(incoming, stored)
                     .map_err(|error| invalid(&error.to_string()))?;
                 let active: BTreeSet<_> = etd_contract::configured_capabilities(&spec)
@@ -1264,7 +1272,7 @@ fn authorized_stream<T: Send + 'static>(
     ))
 }
 enum Mutation {
-    Apply(String, Option<Box<NetworkSpec>>, i32),
+    Apply(String, Option<Box<NetworkSpec>>, i32, Vec<String>),
     Desired(String, Desired),
     Remove(String),
     RetryReclaim(String),
@@ -1422,6 +1430,7 @@ impl HostService for ContractService {
             body.instance_id.clone(),
             body.spec.clone().map(Box::new),
             body.desired,
+            body.understood_config_capabilities.clone(),
         );
         let receipt = self.submit(request, "Apply", header, mutation).await?;
         Ok(Response::new(ApplyResponse {
