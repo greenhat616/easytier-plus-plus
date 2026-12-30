@@ -10,22 +10,23 @@ receipt=org.easytier.easytierpp.service
 
 fail() { echo "Easytier++: $*" >&2; exit 2; }
 present() { [[ -e $1 || -L $1 ]]; }
-trusted() {
+product_path() {
     local mode
     [[ ! -L $1 && $(stat -f %u "$1") == 0 ]] || fail "untrusted owner or link: $1"
     mode=$(stat -f %Lp "$1")
     (( (8#$mode & 022) == 0 )) || fail "writable by others: $1"
-    # A named allow ACL could bypass the POSIX mode.
+    # Named write grants on privileged payloads still matter. Read-only
+    # management and backup ACL entries do not authorize replacement.
     local acl
     acl=$(ls -lde "$1")
-    [[ $acl != *" allow "* ]] || fail "unexpected ACL: $1"
+    [[ ! $acl =~ " allow ".*(write|add_file|add_subdirectory|delete|append|chown) ]] ||
+        fail "writable product path: $1"
 }
-directory() { [[ -d $1 ]] || fail "missing directory: $1"; trusted "$1"; }
-regular() { [[ -f $1 && $(stat -f %l "$1") == 1 ]] || fail "expected regular file: $1"; trusted "$1"; }
+directory() { [[ -d $1 ]] || fail "missing directory: $1"; product_path "$1"; }
+regular() { [[ -f $1 && $(stat -f %l "$1") == 1 ]] || fail "expected regular file: $1"; product_path "$1"; }
 
 lock_package() {
     [[ $EUID == 0 ]] || fail "run as root"
-    for parent in /Library "$support" "$daemon"; do directory "$parent"; done
 
     # Installer serializes product transactions, but the standalone uninstaller
     # can run at any time. Hold the BSD flock via the shell's inherited fd 9.
@@ -145,31 +146,17 @@ verify_job() {
     fi
 }
 
-job_pid() {
-    local info
-    if info=$(job "$1"); then
-        awk '$1 == "pid" && $2 == "=" {print $3; exit}' <<< "$info"
-    else
-        [[ $? == 1 ]] || fail "cannot inspect $1"
-    fi
-}
-
 stop_job() {
     local label=$1 info pid end=$((SECONDS + 60))
     if info=$(job "$label"); then
         pid=$(awk '$1 == "pid" && $2 == "=" {print $3; exit}' <<< "$info")
         [[ -z $pid || $pid =~ ^[1-9][0-9]*$ ]] || fail "unknown PID for $label"
-        if [[ $# == 2 && $pid != "${2:-}" ]]; then fail "job changed during verification: $label"; fi
-        if [[ $# == 2 && -n $pid ]]; then
-            if [[ $label == edpp-host ]]; then live_image "$pid" "$host"
-            else live_image "$pid" "$legacy/etd-host"; fi
-        fi
         launchctl bootout "system/$label" || fail "bootout failed for $label"
         while job "$label" >/dev/null || { [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; }; do
             (( SECONDS < end )) || fail "timed out stopping $label"
             sleep 1
         done
     else
-        [[ $? == 1 && -z ${2:-} ]] || fail "job disappeared or cannot be inspected: $label"
+        [[ $? == 1 ]] || fail "job disappeared or cannot be inspected: $label"
     fi
 }

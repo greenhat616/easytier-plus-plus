@@ -3,7 +3,6 @@ import fcntl
 import os
 import plistlib
 import re
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -122,28 +121,13 @@ def lifecycle():
         serving(cli)
         assert (cli.state / "native-adapter-history.json").is_file()
         old = install_key(index)
-        # Same path and version but a different executable inode. The live
-        # peer must remain untouched until its actual image is restored.
         previous = pid()
-        original_image = cli.host.with_suffix(".original")
-        cli.host.rename(original_image)
-        try:
-            shutil.copy2(original_image, cli.host)
-            install(first, success=False, rejection="running service differs from installed file")
-            assert psutil.pid_exists(previous)
-        finally:
-            original_image.replace(cli.host)
-        assert pid() == previous
-        # The historical uninstaller recursively removes its installation.
-        # A foreign file, even below a known directory, must stop the handoff.
         extra = cli.cores / ".administrator-file"
         extra.write_bytes(b"keep")
-        install(first, success=False, rejection="unexpected old kernel directory: cores/.administrator-file")
-        assert extra.read_bytes() == b"keep" and install_key(index) == old
-        assert pid() == previous
-        serving(cli)
-        extra.unlink()
+        (cli.host.parent / ".DS_Store").touch()
         install(first)
+        assert any(path.read_bytes() == b"keep" for path in
+                   MAINTENANCE.glob("previous.*/cores/.administrator-file"))
         assert verify(service, first) != previous
         assert install_key(index) != old and not serving(service)["instances"]
 
@@ -183,8 +167,9 @@ def lifecycle():
         install(newer)
         current = verify(service, newer)
         assert install_key(index) == key and digest(service.host) != old_host
-        install(first, success=False)
-        assert verify(service, newer) == current
+        install(first)
+        assert verify(service, first) != current
+        assert digest(service.host) == old_host and install_key(index) == key
         foreign.write_bytes(b"keep")
         service.stop()
         stopped()
@@ -201,18 +186,19 @@ def lifecycle():
         verify(service, newer)
         service.stop()
         stopped()
-        before = digest(ledger)
         index.rename(saved)
         try:
-            assert remove().returncode != 0
-            stopped()
-            assert digest(ledger) == before and install_key(saved) == key
-            assert TOOL.exists() and PLIST.exists() and service.host.exists()
-            assert not (MAINTENANCE / "package-removing").exists()
-            assert not disabled()
+            assert remove().returncode == 0
+            assert not TOOL.exists() and not PLIST.exists() and ledger.exists()
         finally:
             saved.rename(index)
-        # Cleaning is terminal for serving. The context retries uninstall.
+        install(newer)
+        assert install_key(index) == key
+        verify(service, newer)
+        service.stop()
+        stopped()
+        # Finder ownership must not block removal of receipt-listed files.
+        os.chown(APP, 501, -1)
     stopped()
     assert foreign.read_bytes() == b"keep"
     foreign.unlink()
