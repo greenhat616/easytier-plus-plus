@@ -100,6 +100,81 @@ fn archive_ledger(path: &Path, version: u32, state: &LedgerState) -> Result<(), 
     Err(failure())
 }
 
+fn migrate(conn: &mut Connection, version: u32, empty: bool) -> Result<(), LedgerError> {
+    if version < VERSION {
+        let tx = conn.transaction().map_err(storage_error)?;
+        if empty {
+            tx.execute_batch(BASELINE).map_err(storage_error)?;
+        }
+        if version == 0 {
+            tx.execute_batch(SETTINGS).map_err(storage_error)?;
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("../../migrations/002_portals.sql"))
+                .map_err(storage_error)?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("../../migrations/003_runtime.sql"))
+                .map_err(storage_error)?;
+        }
+        tx.execute_batch(include_str!("../../migrations/004_kernel_namespaces.sql"))
+            .map_err(storage_error)?;
+        tx.commit().map_err(storage_error)?;
+    }
+    Ok(())
+}
+
+// A decoder may silently skip a future JSON field. Require an exact round
+// trip through the current writer before touching the original database.
+// Compare DDL too, including constraints and generated or hidden columns.
+fn lossless_rebuild(source: &Connection, state: &LedgerState) -> Result<bool, LedgerError> {
+    let mut rebuilt = Connection::open_in_memory().map_err(storage_error)?;
+    migrate(&mut rebuilt, 0, true)?;
+    let initial = load(&rebuilt, VERSION)?;
+    persist(&mut rebuilt, &initial, state, &|_| {})?;
+    let identical = |sql: &str| -> rusqlite::Result<bool> {
+        let mut left = source.prepare(sql)?;
+        let mut right = rebuilt.prepare(sql)?;
+        let columns = right.column_count();
+        let mut left = left.query([])?;
+        let mut right = right.query([])?;
+        loop {
+            match (left.next()?, right.next()?) {
+                (None, None) => return Ok(true),
+                (Some(a), Some(b)) => {
+                    for column in 0..columns {
+                        if a.get_ref(column)? != b.get_ref(column)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+    };
+    if !identical("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name")
+        .map_err(storage_error)?
+    {
+        return Ok(false);
+    }
+    // Names come exclusively from our migrations. Only generations has a
+    // composite primary key. Compare the stored bytes, including every BLOB.
+    let mut tables = rebuilt
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table'")
+        .map_err(storage_error)?;
+    for name in tables
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(storage_error)?
+    {
+        let name = name.map_err(storage_error)?;
+        let key = if name == "generations" { "1,2" } else { "1" };
+        if !identical(&format!("SELECT * FROM {name} ORDER BY {key}")).map_err(storage_error)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn open(
     path: &Path,
     options: &super::OpenOptions,
@@ -129,6 +204,7 @@ pub(super) fn open(
             .effects
             .values()
             .any(|effect| !effect.state.is_closed())
+            || !lossless_rebuild(&conn, &state)?
         {
             return Err(incompatible());
         }
@@ -180,26 +256,7 @@ pub(super) fn open(
     #[cfg(target_os = "macos")]
     conn.pragma_update(None, "fullfsync", true)
         .map_err(storage_error)?;
-    if version < VERSION {
-        let tx = conn.transaction().map_err(storage_error)?;
-        if empty {
-            tx.execute_batch(BASELINE).map_err(storage_error)?;
-        }
-        if version == 0 {
-            tx.execute_batch(SETTINGS).map_err(storage_error)?;
-        }
-        if version < 2 {
-            tx.execute_batch(include_str!("../../migrations/002_portals.sql"))
-                .map_err(storage_error)?;
-        }
-        if version < 3 {
-            tx.execute_batch(include_str!("../../migrations/003_runtime.sql"))
-                .map_err(storage_error)?;
-        }
-        tx.execute_batch(include_str!("../../migrations/004_kernel_namespaces.sql"))
-            .map_err(storage_error)?;
-        tx.commit().map_err(storage_error)?;
-    }
+    migrate(&mut conn, version, empty)?;
     if let Some(max) = options.max_page_count {
         conn.pragma_update(None, "max_page_count", max)
             .map_err(storage_error)?;
@@ -263,7 +320,7 @@ fn validate_schema(conn: &Connection, version: u32) -> Result<bool, LedgerError>
             return Err(unreadable());
         }
         let mut stmt = conn
-            .prepare(&format!("PRAGMA table_info({table})"))
+            .prepare(&format!("PRAGMA table_xinfo({table})"))
             .map_err(storage_error)?;
         let actual = stmt
             .query_map([], |row| row.get::<_, String>(1))

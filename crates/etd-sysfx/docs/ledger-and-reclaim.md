@@ -113,7 +113,8 @@ days.
   `TEXT`.
 - `PRAGMA user_version` is the schema version (currently 4). A newer version returns
   `SchemaTooNew` unless startup can decode the complete layout and all effects
-  are closed. The writer checkpoints and archives the original, then atomically
+  are closed. An in-memory rebuild must reproduce the schema definitions
+  and every stored value exactly, including JSON payload bytes. The writer checkpoints and archives the original, then atomically
   installs a re-encoded copy with its grants and high-water marks intact.
   Unreadable payloads still fail with `Unreadable`. Storage faults (disk full,
   read-only, locked, corrupt, I/O) are `Unavailable` and refuse new commits.

@@ -131,29 +131,44 @@ async fn newer_schema_archived_only_on_host_startup() {
 }
 
 #[tokio::test]
-async fn newer_unknown_ownership_table_is_not_replaced() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ledger.sqlite");
-    SqliteLedger::open(&path, BootId("boot".into()))
-        .await
-        .unwrap()
-        .close()
-        .await
-        .unwrap();
-    {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE future_effects(id INTEGER); PRAGMA user_version=99;")
+async fn newer_incompatible_schema_or_rows_are_not_replaced() {
+    for change in [
+        "CREATE TABLE future_effects(id INTEGER)",
+        "ALTER TABLE high_water ADD COLUMN future INTEGER GENERATED ALWAYS AS (length(id)) VIRTUAL",
+        r#"UPDATE meta SET revision='1';
+           INSERT INTO runtime_changes VALUES ('ticket-00000000000000000001',
+           CAST('{"instance":"fixture","caller":"fixture","revision":1,"epoch":1,"target":"NoChange","outcome":"Verified","equivalent_revision":null,"future":true}' AS BLOB))"#,
+        r#"INSERT INTO kernel_namespaces VALUES ('issued', CAST('[{"instance":"7a87f78d-799f-4e33-bc84-de496a2eb4e8","stream":"7a87f78d-799f-4e33-bc84-de496a2eb4e9","epoch":1,"future":true}]' AS BLOB))"#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite");
+        SqliteLedger::open(&path, BootId("boot".into()))
+            .await
+            .unwrap()
+            .close()
+            .await
             .unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(change).unwrap();
+            conn.execute_batch("PRAGMA user_version=99;").unwrap();
+        }
+        let options = sqlite::OpenOptions {
+            allow_downgrade: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            SqliteLedger::open_with_options(&path, BootId("boot".into()), options).await,
+            Err(LedgerError::SchemaTooNew { .. })
+        ));
+        assert!(!dir.path().join("ledger-v99-1.bak").exists());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+                .unwrap(),
+            99
+        );
     }
-    let options = sqlite::OpenOptions {
-        allow_downgrade: true,
-        ..Default::default()
-    };
-    assert!(matches!(
-        SqliteLedger::open_with_options(&path, BootId("boot".into()), options).await,
-        Err(LedgerError::SchemaTooNew { .. })
-    ));
-    assert!(!dir.path().join("ledger-v99-1.bak").exists());
 }
 
 #[tokio::test]
