@@ -10,7 +10,6 @@ use etd_core_api::CoreDriver;
 use etd_core_easytier::EasyTierDriver;
 use etd_host_core::{
     api::{HostDeps, HostDirs},
-    auth::allow_list::AllowListAuthorizer,
     core_store::manifest::ManifestCoreStore,
     reclaimers::host_reclaimers_with_identity,
 };
@@ -204,12 +203,6 @@ fn profile_env(profile: &std::path::Path) -> Vec<(std::ffi::OsString, std::ffi::
         ));
     }
     env
-}
-
-/// The account a host form serves and, for the elevated session, its
-/// Windows session (peers must share it).
-fn host_owner(mode: HostMode) -> Result<(Option<OsUserId>, Option<u32>)> {
-    serving::host_owner(mode).map_err(Into::into)
 }
 
 struct Dependencies {
@@ -450,8 +443,7 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
     } else {
         store
     });
-    let (owner, session) = host_owner(mode)?;
-    let authorizer = Arc::new(AllowListAuthorizer::new(mode, owner).with_session(session));
+    let authorizer = Arc::new(serving::host_authorizer(mode)?);
     authorizer.load(ledger.as_ref()).await?;
     let host = Arc::new(HostDeps {
         mode,

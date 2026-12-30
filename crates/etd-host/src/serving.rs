@@ -371,6 +371,15 @@ impl std::fmt::Display for EndpointUnavailable {
 /// The account a host form serves and, for the elevated session, its own
 /// Windows session (its peers must be in the same one). Without the
 /// session no peer is authorized.
+pub(crate) fn host_authorizer(mode: HostMode) -> io::Result<AllowListAuthorizer> {
+    let (owner, session) = host_owner(mode)?;
+    let auth = AllowListAuthorizer::new(mode, owner).with_session(session);
+    if mode == HostMode::ElevatedSession {
+        return Ok(auth.with_session_admin(platform::current_user()?));
+    }
+    Ok(auth)
+}
+
 pub(crate) fn host_owner(mode: HostMode) -> io::Result<(Option<OsUserId>, Option<u32>)> {
     Ok(match mode {
         HostMode::User => (Some(platform::current_user()?), None),
@@ -530,8 +539,7 @@ pub(crate) async fn serve_configured(
     // Load the exact durable settings before publishing the endpoint; no
     // mutation task exists until the new listener is bound with that policy.
     let entries = deps.ledger.settings().await?.allow_list;
-    let (owner, session) = host_owner(mode)?;
-    let auth = Arc::new(AllowListAuthorizer::new(mode, owner).with_session(session));
+    let auth = Arc::new(host_authorizer(mode)?);
     auth.load(deps.ledger.as_ref()).await?;
     let lease = LeaseRule::of(mode);
     let listener =

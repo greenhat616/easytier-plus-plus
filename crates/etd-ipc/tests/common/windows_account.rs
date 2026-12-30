@@ -1,6 +1,6 @@
 //! Elevated Windows test fixture. Keep the new account only long enough to
 //! obtain its logon token. The password never enters a file or command line.
-use etd_ipc::OsUserId;
+use super::OsUserId;
 use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},

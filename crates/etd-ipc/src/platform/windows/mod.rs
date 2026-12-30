@@ -65,7 +65,11 @@ fn client_mask() -> u32 {
 /// FILE_WRITE_ATTRIBUTES. No data access and no WRITE_DAC.
 const SESSION_HOST_EXTRA: u32 = 0x0000011c;
 
-fn descriptor(form: HostForm, policy: &ListenerPolicy) -> io::Result<identity::Allocation> {
+fn descriptor(
+    form: HostForm,
+    policy: &ListenerPolicy,
+    desktop: Option<&identity::SessionOwner>,
+) -> io::Result<identity::Allocation> {
     if policy.unix_group.is_some() {
         return Err(invalid("Unix group on a Windows pipe"));
     }
@@ -96,10 +100,13 @@ fn descriptor(form: HostForm, policy: &ListenerPolicy) -> io::Result<identity::A
             if !owner_only {
                 return Err(invalid("elevated session pipe policy must be owner-only"));
             }
-            let OsUserId::WindowsSid(desktop) = super::desktop_user()? else {
+            let OsUserId::WindowsSid(desktop) = desktop
+                .ok_or_else(|| denied("missing desktop account"))?
+                .user()
+            else {
                 unreachable!()
             };
-            if desktop != host {
+            if *desktop != host {
                 acl.push_str(&format!("(A;;0x{rw:x};;;{desktop})"));
             }
             // Only administrators can create additional pipe instances.
@@ -169,11 +176,16 @@ impl PolicyHandle {
     /// handles; per-RPC role checks observe the host's current allow list.
     pub fn update(&self, policy: &ListenerPolicy) -> io::Result<()> {
         let state = self.0.upgrade().ok_or(io::ErrorKind::NotConnected)?;
-        let sd = descriptor(self.1, policy)?;
         if self.1 == HostForm::ElevatedSession {
-            // Only the empty policy passes `descriptor`; the DACL is fixed.
+            if policy.unix_group.is_some()
+                || !policy.allow_users.is_empty()
+                || !policy.allow_groups.is_empty()
+            {
+                return Err(invalid("elevated session pipe policy must be owner-only"));
+            }
             return Ok(());
         }
+        let sd = descriptor(self.1, policy, None)?;
         let handle = state
             .lock()
             .map_err(|_| io::Error::other("pipe policy lock poisoned"))?;
@@ -238,12 +250,24 @@ impl LocalListener {
         endpoint: &Endpoint,
         policy: &ListenerPolicy,
     ) -> io::Result<Self> {
-        let name = pipe_name(endpoint)?;
-        let sd = descriptor(form, policy)?;
         let session_owner = match form {
             HostForm::ElevatedSession => Some(identity::desktop_owner()?),
             HostForm::Service | HostForm::User => None,
         };
+        Self::bind_for_owner(form, endpoint, policy, session_owner)
+    }
+
+    fn bind_for_owner(
+        form: HostForm,
+        endpoint: &Endpoint,
+        policy: &ListenerPolicy,
+        session_owner: Option<identity::SessionOwner>,
+    ) -> io::Result<Self> {
+        let name = pipe_name(endpoint)?;
+        let sd = descriptor(form, policy, session_owner.as_ref())?;
+        if let Some(owner) = &session_owner {
+            identity::allow_desktop_queries(owner)?;
+        }
         let mut attrs = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd.0.0,
@@ -471,8 +495,58 @@ pub(super) fn image_matches(image: &Path, host: &Path) -> io::Result<bool> {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/common/windows_account.rs"]
+mod windows_account;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Substitute only desktop discovery on a headless CI runner. Use a real
+    /// second account, both kernel DACLs and the production pipe handshake.
+    #[tokio::test]
+    #[ignore = "Windows administrator CI runner with ETD_IPC_CI_ACCOUNTS=1"]
+    async fn desktop_account_verifies_another_accounts_elevated_host() {
+        use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+        assert_eq!(std::env::var("ETD_IPC_CI_ACCOUNTS").as_deref(), Ok("1"));
+        let (token, desktop) = windows_account::logon();
+        let host = identity::current_user().unwrap();
+        assert_ne!(host, desktop);
+        let mut owner = identity::session_owner().unwrap();
+        owner.user = desktop.clone();
+        let ep = Endpoint::NamedPipe(format!(r"\\.\pipe\edpp-cross-{}", std::process::id()));
+        let mut listener = LocalListener::bind_for_owner(
+            HostForm::ElevatedSession,
+            &ep,
+            &ListenerPolicy::default(),
+            Some(owner),
+        )
+        .unwrap();
+        let image = std::env::current_exe().unwrap();
+        let expect = ServerExpectation {
+            exe_dir: image.parent().unwrap().into(),
+            requirement: crate::ServerRequirement::CurrentUserElevated,
+        };
+        let binary = image.file_stem().unwrap().to_str().unwrap();
+        // SAFETY: this current-thread test does not yield to a different
+        // runtime worker. Revert before the listener processes either client.
+        unsafe { ImpersonateLoggedOnUser(HANDLE(token.as_raw_handle())).unwrap() };
+        let result = connect_image(&ep, &expect, binary, None).await;
+        // SAFETY: undo this thread's impersonation before checking results.
+        if unsafe { RevertToSelf() }.is_err() {
+            std::process::abort();
+        }
+        let (_client, server) = result.unwrap();
+        assert_eq!(server.peer.user, host);
+        assert!(server.peer.elevated);
+        let (_, control) = listener.accept().await.unwrap();
+        assert_eq!(control.user, desktop);
+        assert!(!control.elevated);
+        let (_admin, _) = connect_image(&ep, &expect, binary, None).await.unwrap();
+        let (_, admin) = listener.accept().await.unwrap();
+        assert_eq!(admin.user, host);
+        assert!(admin.elevated);
+    }
 
     /// In-process pipe only: no second process, no network.
     #[tokio::test]

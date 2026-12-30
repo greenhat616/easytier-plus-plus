@@ -220,7 +220,7 @@ fn effectively_elevated(token_elevated: bool, integrity: u32) -> bool {
 /// host's, read once when the listener binds, or the connecting client's.
 #[derive(Debug, Clone)]
 pub(in crate::platform) struct SessionOwner {
-    user: OsUserId,
+    pub(super) user: OsUserId,
     session: u32,
 }
 
@@ -304,7 +304,86 @@ pub(in crate::platform) fn desktop_owner() -> io::Result<SessionOwner> {
     Ok(owner)
 }
 
-/// Admission to the elevated session pipe: the interactive account in the
+/// Grant only the two query rights used by server_identity. Do this before
+/// publishing a cross-account pipe. Existing deny ACEs remain in force.
+pub(super) fn allow_desktop_queries(owner: &SessionOwner) -> io::Result<()> {
+    use windows::Win32::Security::Authorization::*;
+    let OsUserId::WindowsSid(desktop) = owner.user() else {
+        return Err(denied("missing desktop SID"));
+    };
+    if current_user()? == owner.user {
+        return Ok(());
+    }
+    let mut sid = PSID::default();
+    // SAFETY: SID is allocated by Windows and stays live across both ACL merges.
+    unsafe { ConvertStringSidToSidW(&windows::core::HSTRING::from(desktop), &mut sid) }
+        .map_err(win_error)?;
+    let _sid = Allocation(HLOCAL(sid.0));
+    let grant = |object: HANDLE, rights: u32| -> io::Result<()> {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let mut acl = std::ptr::null_mut();
+        let mut updated = std::ptr::null_mut();
+        // SAFETY: object is a live kernel handle. The old ACL belongs to sd,
+        // the new ACL has its own LocalFree allocation. SetSecurityInfo copies it.
+        unsafe {
+            GetSecurityInfo(
+                object,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(&mut acl),
+                None,
+                Some(&mut sd),
+            )
+            .ok()
+            .map_err(win_error)?;
+            let _sd = Allocation(HLOCAL(sd.0));
+            if acl.is_null() {
+                return Err(denied("missing object DACL"));
+            }
+            let entry = EXPLICIT_ACCESS_W {
+                grfAccessPermissions: rights,
+                grfAccessMode: GRANT_ACCESS,
+                Trustee: TRUSTEE_W {
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_USER,
+                    ptstrName: PWSTR(sid.0.cast()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            SetEntriesInAclW(Some(&[entry]), Some(acl), &mut updated)
+                .ok()
+                .map_err(win_error)?;
+            let _acl = Allocation(HLOCAL(updated.cast()));
+            SetSecurityInfo(
+                object,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(updated),
+                None,
+            )
+            .ok()
+            .map_err(win_error)
+        }
+    };
+    // SAFETY: current process pseudo handle stays valid and the token handle
+    // is owned only after a successful open. READ_CONTROL | WRITE_DAC.
+    let process = unsafe { GetCurrentProcess() };
+    let mut token = HANDLE::default();
+    // SAFETY: process is live and token is a writable out parameter.
+    let token = unsafe {
+        OpenProcessToken(process, TOKEN_ACCESS_MASK(0x0006_0000), &mut token).map_err(win_error)?;
+        OwnedHandle::from_raw_handle(token.0)
+    };
+    grant(HANDLE(token.as_raw_handle()), TOKEN_QUERY.0)?;
+    grant(process, PROCESS_QUERY_LIMITED_INFORMATION.0)
+}
+
+/// Admission to the elevated session pipe: the desktop or elevated host account in the
 /// host's Windows session, at least Medium integrity, not an AppContainer.
 /// The returned identity reports `elevated` only for an elevated token at
 /// High integrity or above ([`effectively_elevated`]). Which role the client
@@ -314,6 +393,7 @@ fn admit_session_client(
     integrity: u32,
     app_container: bool,
     owner: &SessionOwner,
+    host: &OsUserId,
 ) -> io::Result<PeerIdentity> {
     if app_container {
         return Err(denied("AppContainer client refused"));
@@ -321,7 +401,9 @@ fn admit_session_client(
     if integrity < MEDIUM_INTEGRITY {
         return Err(denied("client integrity below Medium refused"));
     }
-    if peer.user != owner.user {
+    if peer.user != owner.user
+        && (&peer.user != host || !effectively_elevated(peer.elevated, integrity))
+    {
         return Err(denied("client is not the session host's account"));
     }
     if peer.session != Some(owner.session) {
@@ -348,7 +430,7 @@ pub(super) fn session_client_peer(
     let peer = token_peer(&token, pid)?;
     let integrity = token_integrity(&token)?;
     let app_container = token_dword(&token, TokenIsAppContainer)? != 0;
-    admit_session_client(peer, integrity, app_container, owner)
+    admit_session_client(peer, integrity, app_container, owner, &current_user()?)
 }
 
 /// Duplicate the pipe's effective thread token before restoring the host
@@ -679,7 +761,13 @@ mod tests {
             session: 1,
         };
         let admit = |client: &PeerIdentity, integrity, app_container| {
-            admit_session_client(client.clone(), integrity, app_container, &owner)
+            admit_session_client(
+                client.clone(),
+                integrity,
+                app_container,
+                &owner,
+                &OsUserId::WindowsSid(OTHER.into()),
+            )
         };
         let ok = peer(ME, 1, false);
         assert!(!admit(&ok, MEDIUM_INTEGRITY, false).unwrap().elevated);
@@ -688,6 +776,11 @@ mod tests {
         assert!(admit(&elevated, HIGH_INTEGRITY, false).unwrap().elevated);
         // An elevated token lowered to Medium is admitted, as not elevated.
         assert!(!admit(&elevated, MEDIUM_INTEGRITY, false).unwrap().elevated);
+        assert!(
+            admit(&peer(OTHER, 1, true), HIGH_INTEGRITY, false)
+                .unwrap()
+                .elevated
+        );
         let no_session = PeerIdentity {
             session: None,
             ..ok.clone()
@@ -698,6 +791,7 @@ mod tests {
             (&ok, MEDIUM_INTEGRITY, true),
             (&elevated, HIGH_INTEGRITY, true),
             (&peer(OTHER, 1, false), MEDIUM_INTEGRITY, false),
+            (&peer("S-1-5-18", 1, true), HIGH_INTEGRITY, false),
             (&peer(ME, 2, false), MEDIUM_INTEGRITY, false),
             (&no_session, MEDIUM_INTEGRITY, false),
         ];

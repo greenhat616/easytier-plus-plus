@@ -690,7 +690,8 @@ async fn session_service(
             HostMode::ElevatedSession,
             Some(etd_ipc::OsUserId::WindowsSid(SESSION_OWNER.into())),
         )
-        .with_session(Some(1)),
+        .with_session(Some(1))
+        .with_session_admin(etd_ipc::OsUserId::WindowsSid("S-1-5-21-1-2-3-1002".into())),
     );
     auth.load(ledger.as_ref()).await.unwrap();
     let (handle, _port) = orchestrator_channel(8, HostView::default());
@@ -732,7 +733,8 @@ async fn elevated_session_roles_follow_owner_session_and_elevation() {
             Some(Role::Control),
         ),
         (session_peer(other, Some(1), false), None),
-        (session_peer(other, Some(1), true), None),
+        (session_peer(other, Some(1), true), Some(Role::Admin)),
+        (session_peer(other, Some(2), true), None),
         (session_peer(SESSION_OWNER, Some(2), true), None),
         (session_peer(SESSION_OWNER, None, true), None),
         (session_peer("S-1-5-18", Some(1), true), None),

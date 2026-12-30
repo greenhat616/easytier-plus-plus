@@ -67,8 +67,11 @@ pub struct ElevatedSessionConfig {
 }
 
 impl ElevatedSessionConfig {
-    /// The current user's session endpoint. Windows only.
+    /// The interactive desktop's session endpoint. Windows only.
     pub fn standard(program: PathBuf) -> io::Result<Self> {
+        #[cfg(windows)]
+        let user = etd_ipc::platform::desktop_user()?;
+        #[cfg(not(windows))]
         let user = etd_ipc::platform::current_user()?;
         let endpoint = session_endpoint(&user)?;
         let expectation = ServerExpectation {
@@ -151,7 +154,7 @@ pub trait ElevationStarter: Send + Sync {
 
 /// Start `program` elevated the way the session host is started (doc#13
 /// #choose): one UAC prompt from an unelevated administrator, a direct start
-/// from an elevated UI, nothing for a standard account. Blocks while the
+/// from an elevated UI, a credential prompt for a standard account. Blocks while the
 /// prompt is shown; call it on a blocking worker.
 pub fn start_elevated(
     starter: &dyn ElevationStarter,
