@@ -10,20 +10,18 @@ use ::windows::{
             INetFwPolicy2, INetFwRule, INetFwRules, NET_FW_RULE_DIR_IN, NetFwPolicy2,
         },
         System::{
-            Com::{
-                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize,
-            },
+            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, IClassFactory},
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
             Ole::IEnumVARIANT,
             Registry::{HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ},
             Variant::{VARIANT, VT_DISPATCH},
         },
     },
-    core::{BSTR, Interface},
+    core::{BSTR, GUID, HRESULT, HSTRING, Interface, s},
 };
 use serde_json::{Value, json};
 use std::{
-    sync::{Condvar, Mutex, PoisonError, mpsc},
+    sync::{Condvar, Mutex, OnceLock, PoisonError, mpsc},
     time::{Duration, Instant},
 };
 use windows_service::{
@@ -195,26 +193,67 @@ fn stopped() -> bool {
         .is_ok_and(|s| s.current_state == ServiceState::Stopped)
 }
 
+/// Bypass per-user COM class registration in elevated hosts. Retain one
+/// loader reference for the process lifetime, including COM teardown.
+fn policy() -> Result<INetFwPolicy2, WinError> {
+    type GetClass =
+        unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut std::ffi::c_void) -> HRESULT;
+    static GET_CLASS: OnceLock<Result<GetClass, WinError>> = OnceLock::new();
+    let get_class = GET_CLASS
+        .get_or_init(|| {
+            let path = crate::windows::elevation::system_directory()
+                .map_err(|e| WinError::invalid(e.to_string()))?
+                .join("FirewallAPI.dll");
+            // SAFETY: absolute system path, dependencies limited to System32.
+            // DllGetClassObject has the documented COM server entry point ABI.
+            unsafe {
+                let module = LoadLibraryExW(
+                    &HSTRING::from(path.as_os_str()),
+                    None,
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+                .map_err(WinError::windows)?;
+                let entry = GetProcAddress(module, s!("DllGetClassObject"))
+                    .ok_or_else(|| WinError::invalid("missing firewall COM class factory"))?;
+                Ok(std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    GetClass,
+                >(entry))
+            }
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let mut object = std::ptr::null_mut();
+    // SAFETY: called inside the worker apartment. The successful result is
+    // one owned reference to precisely the requested IClassFactory interface.
+    unsafe {
+        get_class(&NetFwPolicy2, &IClassFactory::IID, &mut object)
+            .ok()
+            .map_err(WinError::windows)?;
+        if object.is_null() {
+            return Err(WinError::invalid("empty firewall COM class factory"));
+        }
+        let factory = IClassFactory::from_raw(object);
+        factory.CreateInstance(None).map_err(WinError::windows)
+    }
+}
+
 fn call<T: Send + 'static>(
-    disabled: T,
-    operation: impl FnOnce(&INetFwRules) -> Result<T, WinError> + Send + 'static,
+    operation: impl FnOnce(Option<&INetFwRules>) -> Result<T, WinError> + Send + 'static,
 ) -> Result<T, WinError> {
     worker().run(Duration::from_secs(15), move || {
         if stopped() {
-            return Ok(disabled);
+            return operation(None);
         }
         // SAFETY: COM stays initialized until all interfaces on this worker drop.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
             .map_err(WinError::windows)?;
         let _apartment = Apartment;
-        // SAFETY: system COM class, no aggregation, used on this thread only.
-        let policy: INetFwPolicy2 =
-            unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) }
-                .map_err(WinError::windows)?;
+        let policy = policy()?;
         // SAFETY: policy is live in the current apartment.
         let rules = unsafe { policy.Rules() }.map_err(WinError::windows)?;
-        operation(&rules)
+        operation(Some(&rules))
     })
 }
 
@@ -284,6 +323,9 @@ fn persistent(name: Option<&str>, recorded: Option<&str>) -> Result<Vec<Value>, 
         let text = text.trim_end_matches('\0');
         let field = |key: &str| text.split('|').find_map(|v| v.strip_prefix(key));
         let display = field("Name=").unwrap_or_default();
+        if tracked && name.is_some_and(|expected| !same(expected, display)) {
+            return Err(WinError::invalid("fw_rule_changed: recorded ID renamed"));
+        }
         let group = field("EmbedCtxt=");
         let requested = match name {
             Some(name) => same(display, name),
@@ -296,7 +338,7 @@ fn persistent(name: Option<&str>, recorded: Option<&str>) -> Result<Vec<Value>, 
             continue;
         }
         if field("AppPkgId=").is_some() || field("LUOwn=").is_some() || display.is_empty() {
-            if tracked {
+            if tracked || name.is_some() {
                 return Err(WinError::invalid(
                     "fw_rule_changed: incompatible recorded rule",
                 ));
@@ -315,25 +357,34 @@ fn persistent(name: Option<&str>, recorded: Option<&str>) -> Result<Vec<Value>, 
 }
 
 pub(super) fn rows(name: Option<String>, recorded: Option<String>) -> Result<Vec<Value>, WinError> {
-    call(vec![], move |rules| {
-        let mut rows = persistent(name.as_deref(), recorded.as_deref())?;
-        for row in &mut rows {
-            let display = row["name"].as_str().unwrap_or_default();
-            // SAFETY: live collection; Item only reads the rule.
-            let rule = unsafe { rules.Item(&BSTR::from(display)) }.map_err(WinError::windows)?;
-            // SAFETY: both calls borrow the live COM rule in its apartment.
-            let (group, app) = unsafe { (rule.Grouping(), rule.ApplicationName()) };
-            if let Ok(group) = group
-                && !group.is_empty()
-            {
-                row["group"] = json!(String::from_utf16_lossy(&group));
-            }
-            if !row["program"].is_null() {
-                row["program"] = json!(String::from_utf16_lossy(&app.map_err(WinError::windows)?));
-            }
-        }
-        Ok(rows)
+    // A stopped service leaves the local policy store intact. Preserve the
+    // pre-spawn baseline and the IDs needed for cleanup after it restarts.
+    call(move |rules| {
+        let rows = persistent(name.as_deref(), recorded.as_deref())?;
+        read_policy(rows, rules)
     })
+}
+
+fn read_policy(mut rows: Vec<Value>, rules: Option<&INetFwRules>) -> Result<Vec<Value>, WinError> {
+    let Some(rules) = rules else {
+        return Ok(rows);
+    };
+    for row in &mut rows {
+        let display = row["name"].as_str().unwrap_or_default();
+        // SAFETY: live collection; Item only reads the rule.
+        let rule = unsafe { rules.Item(&BSTR::from(display)) }.map_err(WinError::windows)?;
+        // SAFETY: both calls borrow the live COM rule in its apartment.
+        let (group, app) = unsafe { (rule.Grouping(), rule.ApplicationName()) };
+        if let Ok(group) = group
+            && !group.is_empty()
+        {
+            row["group"] = json!(String::from_utf16_lossy(&group));
+        }
+        if !row["program"].is_null() {
+            row["program"] = json!(String::from_utf16_lossy(&app.map_err(WinError::windows)?));
+        }
+    }
+    Ok(rows)
 }
 
 pub(super) struct Credential {
@@ -344,7 +395,8 @@ pub(super) struct Credential {
 }
 
 pub(super) fn delete(c: Credential) -> Result<&'static str, WinError> {
-    call("absent", move |rules| {
+    call(move |rules| {
+        let rules = writable_policy(rules)?;
         let changed = || WinError::invalid("fw_rule_changed: ambiguous or changed firewall rule");
         let matches = named(rules, &c.name)?;
         let [rule] = matches.as_slice() else {
@@ -353,15 +405,15 @@ pub(super) fn delete(c: Credential) -> Result<&'static str, WinError> {
         // SAFETY: only getters on the unique live rule in this apartment.
         let (group, app, dir) =
             unsafe { (rule.Grouping(), rule.ApplicationName(), rule.Direction()) };
-        if let Some(expected) = c.group.filter(|g| !g.is_empty())
+        if let Some(expected) = c.group.as_ref().filter(|g| !g.is_empty())
             && !same(
                 &String::from_utf16_lossy(&group.map_err(WinError::windows)?),
-                &expected,
+                expected,
             )
         {
             return Err(changed());
         }
-        if let Some((path, direction)) = c.program {
+        if let Some((path, direction)) = &c.program {
             let actual =
                 String::from_utf16_lossy(&app.map_err(WinError::windows)?).replace(r"\\?\", "");
             let dir = if dir.map_err(WinError::windows)? == NET_FW_RULE_DIR_IN {
@@ -369,7 +421,7 @@ pub(super) fn delete(c: Credential) -> Result<&'static str, WinError> {
             } else {
                 "Outbound"
             };
-            if !same(&actual, &path) || !same(dir, &direction) {
+            if !same(&actual, path) || !same(dir, direction) {
                 return Err(changed());
             }
         }
@@ -379,6 +431,18 @@ pub(super) fn delete(c: Credential) -> Result<&'static str, WinError> {
         };
         if !same(row["id"].as_str().unwrap_or_default(), &c.id)
             || !same(row["name"].as_str().unwrap_or_default(), &c.name)
+            || c.group
+                .as_ref()
+                .is_some_and(|group| !same(row["group"].as_str().unwrap_or_default(), group))
+            || c.program.as_ref().is_some_and(|(path, dir)| {
+                !same(
+                    row["program"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim_start_matches(r"\\?\"),
+                    path,
+                ) || !same(row["direction"].as_str().unwrap_or_default(), dir)
+            })
         {
             return Err(changed());
         }
@@ -389,4 +453,25 @@ pub(super) fn delete(c: Credential) -> Result<&'static str, WinError> {
         }
         Ok("removed")
     })
+}
+
+fn writable_policy(rules: Option<&INetFwRules>) -> Result<&INetFwRules, WinError> {
+    rules.ok_or_else(|| {
+        WinError::invalid("BUSY: firewall service stopped; retry removal after startup")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopped_firewall_preserves_the_baseline_and_defers_removal() {
+        let baseline = vec![json!({"id":"recorded", "name":"EasyTier test"})];
+        assert_eq!(read_policy(baseline.clone(), None).unwrap(), baseline);
+        assert!(matches!(
+            writable_policy(None).map_err(WinError::reclaim),
+            Err(etd_sysfx::ReclaimError::Busy(_))
+        ));
+    }
 }

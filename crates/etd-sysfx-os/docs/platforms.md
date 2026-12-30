@@ -23,7 +23,7 @@ ever executed as code.
 | Interface credential | adapter LUID + device instance id | interface index + boot id | interface index + boot id |
 | Fence container | WFP provider + sublayer `51e7d002-7bc3-43b9-a795-7b80c196382f` | one nftables table `inet etd_f_<id>_<port>` per fence | PF anchor `com.apple/easytier-desk` |
 | Fence identity rule | service: permit SYSTEM; elevated session: permit SYSTEM and enabled Administrators; block everyone else | reject unless socket uid is 0 | block unless user is 0 |
-| Dropped-privilege probe | service: process as `NT AUTHORITY\LocalService`; elevated session: restricted Medium copy of the host token | socket created with fsuid 65534 | `sudo -n -u nobody nc -z` |
+| Dropped-privilege probe | service: process as `NT AUTHORITY\LocalService`; elevated session: restricted Medium copy of the host token | socket created with fsuid 65534 | socket opened after dropping groups, gid and uid |
 | Boot id | UUID in a volatile registry key | `/proc/sys/kernel/random/boot_id` | `sysctl kern.bootsessionuuid` |
 | Magic DNS | one upstream recovery record, replayed once the host image and election checks are clear | per-link resolve1 settings reverted on the verified link | one record per predicted `/etc/resolver` file, removed only while marked and no Magic DNS server runs |
 | Fence available | always offered (installation needs SYSTEM) | always offered (installation needs root) | only when the host runs as root |
@@ -33,26 +33,21 @@ ever executed as code.
 The Windows Firewall COM API exposes display names. The adapter joins them to
 persistent rule IDs in the machine registry. Removal requires a unique name,
 the recorded ID and the expected group and application credentials. Ambiguous
-rules are left intact. A stopped firewall service needs no rule operations.
+rules are left intact. When the service stops, reads use the persistent store and removal waits for restart.
 
 **Host form.** Derived from the host's own token, never configured: a SYSTEM token is
 the system service; any other elevated token is the elevated session (doc#13), whose
 fence differs (below) and whose user profile, HKCU and environment are untrusted,
-because the same user's non-elevated processes can write them. An elevated process
-also follows COM class and proxy/stub registrations in that HKCU (shown on the CI
-runner, doc#17 v2), so no host form does COM activation or remoting: every query and
-deletion is an in-process native call, and DLLs are loaded from System32 only. The
-Windows native gate checks this under planted HKCU COM registrations with Process
-Monitor on every run. The one HKCU read left is combase's start-up feature-flag key
-(`HKCU\Software\Classes\Local Settings\Software\Microsoft\Ole\FeatureDevelopmentProperties`),
-present because the `windows` crate's error type imports oleaut32 and the WinRT error
-API set; it does no activation, and the gate shows junk there changes nothing.
+because the same user's non-elevated processes can write them. Firewall operations use the documented Windows Firewall COM
+interfaces on a dedicated worker. The worker obtains the NetFwPolicy2 factory
+directly from the System32 COM server and retains the module until process exit.
+No firewall object leaves that apartment.
 
 | Kind | Observed as | Reclaim |
 | --- | --- | --- |
-| `win.tun` | Adapter by name or derived GUID; present only with an IP interface or a live PnP devnode (phantom table rows ignored). Credential `WinAdapter { luid, device_instance_id }` | Never uninstalled: a live adapter with our credential answers `NotDeletable`, so the record is a candidate that closes once the adapter is gone (whether it can outlive its creator is spike S2) |
+| `win.tun` | Adapter by name or derived GUID; present only with an IP interface or a live PnP devnode (phantom table rows ignored). Credential `WinAdapter { luid, device_instance_id }` | Never uninstalled: a live adapter with our credential answers `NotDeletable`, so the record is archived for reuse |
 | `route` | Routes whose interface is the adapter | Verify only: `Busy` while any remain |
-| `win.firewall_rule` | Rule by exact display name and group; credential = rule id. A same-name rule in another group is reported as foreign | Delete by rule id, re-checked in the same script step |
+| `win.firewall_rule` | Rule by exact display name and group; credential = rule id. A same-name rule in another group is reported as foreign | Check ID and group again, then remove by unique COM name |
 | `win.program_firewall_rule` | Credential = rule id, name, program path, direction, group (core-binary scope) | Delete only if program, direction and group still match |
 | `win.registry_value` | Current value (no credential) | Restore-if-ours: put `original` back only while the value equals `ours` |
 | `win.nrpt_rule` | Rule key under `DnsPolicyConfig` | Delete by GUID if name and group match |
@@ -88,8 +83,7 @@ lists (each NRPT rule present, each saved `SearchList` different from its origin
 earlier replay interrupted part-way leaves the system short of that, so it must finish.
 The engine adds the durable half: it honours `HeldBy` only on the record's first attempt
 (an observation alone cannot tell a value changed and then restored by someone else).
-The record then becomes a conflict, left in place, and closes once the key is gone (the
-other EasyTier's own clean-up removes it). An unverified listener owner, a failed process or listener enumeration,
+The engine archives this first-attempt handoff and leaves the external record intact. An unverified listener owner, a failed process or listener enumeration,
 a changed record, a record whose entries are not all in place or
 cannot be read, or a holder that appears once this replay has changed something is
 `Busy`, and the engine retries towards quarantine. A

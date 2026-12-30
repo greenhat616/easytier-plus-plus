@@ -105,7 +105,7 @@ cargo test --doc -p etd-sysfx-os
 ```
 
 The unprivileged run covers the unit tests inside the platform modules (key and name
-grammar, listener parsing, credential matching, registry value semantics, FirewallAPI list handling (fake API), ACL checks,
+grammar, listener parsing, credential matching, registry value semantics, ACL checks,
 sweep error handling) for the system it runs on. Everything that touches real system
 objects is `#[ignore]`, guarded by CI-only environment variables, and runs only with
 `--profile privileged --run-ignored only` in the platform workflows
