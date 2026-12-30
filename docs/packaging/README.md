@@ -148,9 +148,11 @@ verified legacy CLI installation is removed with its own uninstaller, which
 clears its networks and grants. Save these before migration. No running
 service handshake or rollback policy is required for replacement.
 
-Choose a new dedicated directory. Before file changes the installer checks
-the costed target and its parents, creates a protected leaf for first install,
-and uses the registered machine path for repair and removal.
+Choose a new dedicated directory. Before removing an older product the
+installer checks the resolved target and its parents against the machine
+registration. It retains that result across removal and rechecks the paths
+before writing files. An unrelated file in the registered directory can stay
+through upgrades. First installation creates a protected leaf.
 
 The MSI adds the install directory to machine PATH and registers the CLI
 under App Paths. It checks the service registration, protects the payload
@@ -198,7 +200,8 @@ configures in postinst, RPM activates in posttrans, and Arch uses a
 pre-transaction hook and post_upgrade. A fresh Arch installation stays
 disabled. Upgrades respect disabled and masked units and local overrides.
 The hooks check the package marker and loaded vendor fragment before acting.
-A full replacement unit is left alone. Legacy migration remembers the previous enable and activity policy.
+An unmasked full replacement unit blocks configuration and is left alone
+on removal. Legacy migration remembers the previous enable and activity policy.
 
 Existing easytierpp groups are reused. Only successful creation records a
 GID for removal. The host gives the group control access, so administrators
