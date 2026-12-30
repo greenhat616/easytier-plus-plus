@@ -614,11 +614,8 @@ def second_account_connects(port, control):
     try:
         script = (SECOND_ACCOUNT.replace("__NAME__", name).replace("__PORT__", str(port))
                   .replace("__CONTROL__", str(control)))
-        # Windows PowerShell with its own module path, not pwsh 7's
-        # (inherited from the runner), so its cmdlets load.
-        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
         result = command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                         encoded(script), check=False, env=dict(env, ES5_PROBE_SECRET=password))
+                         encoded(script), check=False, env=dict(os.environ, ES5_PROBE_SECRET=password))
     finally:
         command("net", "user", name, "/delete", check=False)
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
