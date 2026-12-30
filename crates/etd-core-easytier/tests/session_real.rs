@@ -49,7 +49,8 @@ async fn launch_ready_query(secure: bool) {
         use easytier_core::config::normalize_secure_mode_config;
         use easytier_proto::common::SecureModeConfig;
         use etd_contract::v1::{
-            ManagedCredential, ManagedCredentials, OwnKeys, SecureMode, secure_mode::KeySource,
+            KernelLogLevel, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
+            secure_mode::KeySource,
         };
         // Fresh ephemeral test-only material; never print it or the generated TOML.
         let keys = || {
@@ -62,6 +63,7 @@ async fn launch_ready_query(secure: bool) {
         };
         let node = keys();
         let managed = keys();
+        spec.console_log_level = Some(KernelLogLevel::Debug as i32);
         spec.secure_mode = Some(SecureMode {
             key_source: Some(KeySource::OwnKeys(OwnKeys {
                 private_key: node.local_private_key,
@@ -86,48 +88,21 @@ async fn launch_ready_query(secure: bool) {
     ctx.inputs.core.version = descriptor.version.clone();
     ctx.inputs.core.proto_revision = descriptor.proto_revision.clone();
     ctx.inputs.core.profile = Some(profile.id);
-    let plan = if secure {
-        // Test the native parser/runtime without advertising a key-bearing
-        // capability in the actual production planner. This is a test-only
-        // fixture, not proof of the real host publication path.
-        assert!(matches!(
-            driver.plan_launch(&ctx),
-            Err(etd_core_api::CoreError::FeatureRejected { .. })
-        ));
-        let settings =
-            etd_core_easytier::plan::spec::Settings::from_spec(&ctx.inputs.spec).unwrap();
-        let text = etd_core_easytier::plan::spec::render_toml(
-            &settings,
-            &ctx.instance,
-            etd_core_easytier::plan::Platform::current(),
-            &ctx.inputs.interface_name,
-        )
-        .unwrap();
-        ctx.inputs.spec.secure_mode = None;
-        ctx.inputs.spec.managed_credentials = None;
-        let mut plan = driver.plan_launch(&ctx).unwrap();
-        plan.files[0].contents = text.into_bytes();
-        plan.command
-            .args
-            .extend(["--file-log-level".into(), "off".into()]);
-        plan
-    } else {
-        driver.plan_launch(&ctx).unwrap()
-    };
+    let plan = driver.plan_launch(&ctx).expect("profiled user launch");
+    if secure {
+        assert!(
+            plan.command
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "--file-log-level" && pair[1] == "off")
+        );
+    }
     for file in plan.files {
         std::fs::write(file.path, file.contents).unwrap();
     }
-    let mut args = plan.command.args;
-    if secure {
-        let level = args
-            .iter()
-            .position(|arg| arg == "--console-log-level")
-            .unwrap();
-        args[level + 1] = "debug".into();
-    }
     let mut command = Command::new(plan.command.executable);
     command
-        .args(args)
+        .args(plan.command.args)
         .current_dir(temp.path())
         .env_clear()
         .envs(plan.command.env)
