@@ -30,6 +30,9 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           tools: cargo-deny cargo-nextest python
+      - name: Check legacy cleanup projections
+        shell: powershell
+        run: ./.github/scripts/test-setup-diagnostics.ps1
       - name: Check standalone Setup
         working-directory: tools/msi-bootstrapper
         run: |

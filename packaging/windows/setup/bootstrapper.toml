@@ -13,8 +13,8 @@ light = 0xB8465B
 dark = 0xF77D8F
 license = "https://github.com/greenhat616/easytier-plus-plus/blob/main/LICENSE"
 tagline = { zh = "桌面客户端与后台服务 · Program Files\\Easytier++", en = "Desktop client and service · Program Files\\Easytier++" }
-blocked = { zh = "旧版清理受阻。服务可能已停用，待确认规则数", en = "Old service may be stopped. Pending rules" }
-advice = { zh = "所有权记录已保留。请在高级防火墙核对应用、方向和来源，切勿只按名称删除。无法确认时请保留并复制详情求助。处理后重试。MSI 回滚不保证服务恢复。", en = "Ownership records retained. Verify app, direction and source in Windows Firewall. Never delete by name alone. If unsure, keep rules and copy details for support. Retry once resolved. Rollback cannot ensure service recovery." }
+blocked = { zh = "旧版服务可能已停用。已识别的防火墙候选", en = "Service may be stopped. Identified firewall candidates" }
+advice = { zh = "在高级防火墙核对应用、方向和来源，勿按名称删除。存疑请保留并复制详情求助。回滚不保证服务恢复。", en = "Check app, direction and source in Firewall. Never delete by name alone. If unsure, keep rules and share details. Rollback may not restore service." }
 
 [stages]
 PrepareService = { zh = "正在检查并清理旧版服务", en = "Checking and cleaning up the previous service" }

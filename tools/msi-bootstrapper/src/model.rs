@@ -175,6 +175,7 @@ pub(crate) enum Event {
     Stage(String),
     Percent(u32),
     Detail(String),
+    Summary(crate::diagnostic::Summary),
     Error(u32),
     Cancel(bool),
     Finished(u32),

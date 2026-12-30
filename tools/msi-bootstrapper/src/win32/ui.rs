@@ -117,8 +117,7 @@ struct Window {
     details: bool,
     allowed: bool,
     log: String,
-    candidates: usize,
-    blocked: bool,
+    summary: crate::diagnostic::Summary,
     stage: String,
     error: Option<u32>,
     fonts: Vec<HFONT>,
@@ -265,13 +264,10 @@ impl Window {
                 1641 => self.t("系统正在重新启动。", "Restart initiated.").into(),
                 _ => format!("{} {}  {}", self.title(), b.name, self.m.display),
             },
-            Page::Failed if self.blocked => format!(
-                "{} {}\r\n{}",
-                b.blocked.get(self.zh),
-                self.candidates,
-                b.advice.get(self.zh)
-            ),
-            Page::Failed => self.failure().into(),
+            Page::Failed => self
+                .summary
+                .message(self.zh, b.blocked.get(self.zh), b.advice.get(self.zh))
+                .unwrap_or_else(|| self.failure().into()),
         }
     }
     fn failure(&self) -> &str {
@@ -720,13 +716,20 @@ impl Window {
                     label(self.c(STAGE), &format!("{}    {n}%", self.stage));
                     return;
                 }
+                Event::Summary(summary) => {
+                    self.summary = summary;
+                    return;
+                }
                 Event::Detail(s) => {
-                    if s.contains("· candidate ") {
-                        self.candidates += 1;
-                        self.blocked = true
-                    }
-                    self.blocked |= s == "disabled" || s == "generation";
                     let text = match s.as_str() {
+                        "untracked" => self.t(
+                            "待核实的候选项，没有记录号",
+                            "Candidate without a record ID",
+                        ),
+                        "sweep" => {
+                            self.t("扫查失败，结果不完整", "Sweep failed, results incomplete")
+                        }
+                        "conflict" => self.t("对象归属冲突", "Ownership conflict"),
                         "incomplete" => {
                             self.t("部分记录缺失或已隐藏", "Some records missing or withheld")
                         }
@@ -868,9 +871,8 @@ impl Window {
                 self.page = Page::Running;
                 self.allowed = false;
                 self.details = false;
-                self.blocked = false;
+                self.summary = Default::default();
                 self.error = None;
-                self.candidates = 0;
                 self.stage.clear();
                 self.follow = true;
                 self.code = 1602;
@@ -1007,8 +1009,7 @@ pub(super) fn show(m: Manifest, zh: bool, remove: bool) -> Result<u32> {
             details: action.is_err(),
             allowed: false,
             log: String::new(),
-            candidates: 0,
-            blocked: false,
+            summary: Default::default(),
             stage: String::new(),
             error: None,
             fonts: vec![],

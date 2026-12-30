@@ -264,6 +264,23 @@ jobs:
           $env:ETD_BUILD_VERSION = $env:NEXT
           cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
           cargo run --locked -p xtask -- dist --with-setup --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
+      # Outside the signing session, use the existing next-version binaries
+      # and WiX tools. Only this disposable package contains the gated child.
+      - name: Build the blocking diagnostic fixture
+        shell: pwsh
+        env:
+          ETD_G2_CI: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $script = 'packaging/windows/service.ps1'
+          $original = [IO.File]::ReadAllBytes($script)
+          try {
+            ./.github/scripts/setup-block.ps1
+            cargo run --locked -p xtask -- dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'block') --sign-hook none
+          } finally {
+            [IO.File]::WriteAllBytes($script, $original)
+          }
       # Every PE file in the MSI and the MSI itself verify, timestamped;
       # the files we signed carry exactly the pinned certificate, the others
       # keep their vendors' signatures.
@@ -316,6 +333,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'embedded MSI or Binary table mismatch' }
           & $python -I .github/scripts/check-pe-imports.py --setup ($msi.Replace('.msi','-setup.exe'))
           if ($LASTEXITCODE -ne 0) { throw 'invalid Setup image' }
+          & $python -I .github/scripts/check-pe-loadflags.py ($msi.Replace('.msi','-setup.exe'))
+          if ($LASTEXITCODE -ne 0) { throw 'Setup DLL search is not restricted to System32' }
           & $python -I .github/scripts/check-pe-imports.py $extract
           if ($LASTEXITCODE -ne 0) { throw 'a shipped binary imports a C runtime the MSI does not ship' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -331,6 +350,13 @@ jobs:
           path: |
             ${{ runner.temp }}/next/x86_64-pc-windows-msvc/easytierpp-${{ env.NEXT }}-x86_64.msi
             ${{ runner.temp }}/next/x86_64-pc-windows-msvc/easytierpp-${{ env.NEXT }}-x86_64-setup.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-setup-block
+          path: ${{ runner.temp }}/block/x86_64-pc-windows-msvc/*.msi
+          retention-days: 1
           if-no-files-found: error
 
   package-macos:
@@ -611,6 +637,10 @@ jobs:
         with:
           name: smoke-windows
           path: ${{ runner.temp }}/next
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smoke-setup-block
+          path: ${{ runner.temp }}/block
       - name: Exercise Setup on a clean machine with signed inputs
         shell: pwsh
         run: |
@@ -621,6 +651,7 @@ jobs:
           cargo build --locked --release --manifest-path tools/msi-bootstrapper/Cargo.toml --target-dir target
           $env:ETD_MSI_A = (Get-Item "$env:RUNNER_TEMP/release/*.msi").FullName
           $env:ETD_MSI_B = (Get-Item "$env:RUNNER_TEMP/next/*.msi").FullName
+          $env:ETD_MSI_BLOCK = (Get-Item "$env:RUNNER_TEMP/block/*.msi" -ErrorAction Stop).FullName
           ./.github/scripts/setup-fixtures.ps1
           & $python -B -u crates/etd-testkit/tests/tier3/setup.py release
 
@@ -786,6 +817,7 @@ jobs:
     needs: [version, package-windows, package-linux, package-macos, smoke-macos, smoke-windows, smoke-setup, smoke-windows-clean, smoke-linux, smoke-rpm, smoke-arch]
     if: >-
       !cancelled() && !failure() &&
+      needs.smoke-setup.result == 'success' &&
       (needs.version.outputs.macos == 'omit' || needs.smoke-macos.result == 'success')
     runs-on: ubuntu-26.04
     timeout-minutes: 15

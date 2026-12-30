@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
+
+import psutil
 
 from package import PAYLOAD, products, machine_path_has_payload, service_registered
 from service import eventually, require_runner
@@ -33,7 +34,7 @@ def blocked():
         parts = pieces.setdefault((call, seq, stream), [None] * int(total))
         parts[int(part)-1] = data
     records = [json.loads(base64.b64decode(b"".join(parts))) for parts in pieces.values()]
-    assert {int(r["record"]) for r in records if r["kind"] == "candidate"} == {777, 778}
+    assert {int(r["record"]) for r in records if r["kind"] == "firewall"} == {777, 778}
     assert any(r["kind"] == "end" and r["code"] == 9 for r in records)
     assert not products()
     # Require the first frame to reach the GUI before the controlled child exits.
@@ -64,11 +65,14 @@ def blocked():
             click(10)
             eventually("live candidate", lambda: text(18), lambda t: "00777" in t)
             assert "00778" not in text(18) and "Result" not in text(18)
+            # Hosted runners are already elevated. There must be no second Setup.
+            assert not any(p.name() == Path(child.args[0]).name for p in psutil.Process(child.pid).children())
             assert kernel.SetEvent(ctypes.c_void_p(gate))
             eventually("failed attempt", lambda: text(10), lambda t: t == "Retry")
+            assert "exit 11" in text(18), "fixture did not wait for the GUI acknowledgement"
             assert "00778" in text(18) and "1603" in text(18)
             assert user.IsWindowVisible(user.GetDlgItem(hwnd, 18))
-            assert "Pending rules 2" in text(21)
+            assert "Identified firewall candidates 2" in text(21)
             click(10)
             eventually("same-window retry", lambda: text(10), lambda t: t == "Finish", 300)
             click(10)
@@ -83,8 +87,8 @@ def blocked():
 def lifecycle():
     require_runner()
     assert not products()
-    if sys.argv[1] == "fixture":
-        blocked()
+    # Required for release and privileged jobs alike. Fail closed without BLOCK.
+    blocked()
     setup("A", "/qn", "--lang", "zh-CN")
     first = products()
     assert len(first) == 1 and service_registered() and machine_path_has_payload()

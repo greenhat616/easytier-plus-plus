@@ -309,9 +309,12 @@ impl MsiEngine for Engine<'_> {
             }
             task.join().unwrap_or(1603)
         });
-        if frames.incomplete() || tail.used >= 64 * 1024 * 1024 {
+        let mut summary = frames.summary();
+        summary.incomplete |= tail.used >= 64 * 1024 * 1024;
+        if summary.incomplete {
             out(Event::Detail("incomplete".into()))
         }
+        out(Event::Summary(summary));
         drop(tail);
         if success(code) && self.log.is_none() {
             let _ = fs::remove_file(default);

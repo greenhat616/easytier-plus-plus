@@ -1,4 +1,4 @@
-# Called only in the isolated setup job, before the BLOCK fixture is built.
+# Only for disposable BLOCK builds outside the signing session.
 # No runtime property or replacement binary is accepted by a release MSI.
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:ETD_G2_CI -ne '1') { throw 'hosted CI only' }
 $child = @'
@@ -9,6 +9,8 @@ if ($gate -and $gate.WaitOne(0)) { exit 0 }
 [Console]::Out.Flush()
 if ($gate -and !$gate.WaitOne(90000)) { exit 8 }
 [Console]::Error.WriteLine('blocking: candidate win.firewall_rule firewall rule EasyTier etd-403c2d4b - TCP Protocol (Outbound); recorded as 00000000000000000778, present without a matching identity')
+# Prove this attempt actually opened and passed the GUI gate.
+if ($gate) { exit 11 }
 exit 9
 '@
 $fixture = @'

@@ -114,11 +114,19 @@ function Send-Line($State, $Source, $Line) {
     if ($State.seq -ge 1024) { $State.lost = $true; return }
     $event = @{ kind='omitted' }
     if ($Line -cmatch '^blocking: candidate win\.firewall_rule firewall rule (EasyTier etd-[a-f0-9]{8} - (?:TCP|UDP) Protocol \((?:Inbound|Outbound)\)); recorded as ([0-9]{20}),') {
-        $event = @{ kind='candidate'; label=$Matches[1]; record=$Matches[2] }
-    } elseif ($Line -cmatch '^blocking: candidate .*; recorded as ([0-9]{20}),') {
-        $event = @{ kind='candidate'; record=$Matches[1] }
-    } elseif ($Line -cmatch '^blocking: open record ([0-9]{20}) ') {
-        $event = @{ kind='open'; record=$Matches[1] }
+        $event = @{ kind='firewall'; label=$Matches[1]; record=$Matches[2] }
+    } elseif ($Line -cmatch '^blocking: candidate (win\.firewall_rule|[^ ]+) .*; recorded as ([0-9]{1,20})(?:,|$)') {
+        $event = @{ kind='candidate'; record=$Matches[2].PadLeft(20,'0') }
+        if ($Matches[1] -ceq 'win.firewall_rule') { $event.kind='firewall' }
+    } elseif ($Line -cmatch '^blocking: candidate ') {
+        $event = @{ kind='untracked' }
+    } elseif ($Line -cmatch '^blocking: conflict ') {
+        $event = @{ kind='conflict' }
+        if ($Line -cmatch '\(record ([0-9]{1,20})\)$') { $event.record=$Matches[1].PadLeft(20,'0') }
+    } elseif ($Line -cmatch '^blocking: sweep failed:') {
+        $event = @{ kind='sweep' }
+    } elseif ($Line -cmatch '^blocking: open record ([0-9]{1,20}) ') {
+        $event = @{ kind='open'; record=$Matches[1].PadLeft(20,'0') }
         if ($Line -cmatch 'easytier-core\.exe \((Inbound|Outbound)\)') { $event.label = 'easytier-core.exe ' + $Matches[1] }
     } elseif ($Line -cmatch '^product record ([0-9]{20}) \(driver Service \{ name: "(WinDivert|wintun)"') {
         $event = @{ kind='driver'; record=$Matches[1]; label=$Matches[2] }
