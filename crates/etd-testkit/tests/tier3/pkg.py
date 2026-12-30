@@ -3,6 +3,7 @@ import fcntl
 import os
 import plistlib
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -186,12 +187,18 @@ def lifecycle():
         verify(service, newer)
         service.stop()
         stopped()
+        # Even a byte-identical replacement has a different bundle identity.
+        APP.rename(moved)
+        shutil.copytree(moved, APP)
         index.rename(saved)
         try:
             assert remove().returncode == 0
+            assert (APP / "Contents/MacOS/edpp-ui").is_file()
             assert not TOOL.exists() and not PLIST.exists() and ledger.exists()
         finally:
             saved.rename(index)
+            shutil.rmtree(APP)
+            moved.rename(APP)
         install(newer)
         assert install_key(index) == key
         verify(service, newer)
@@ -203,7 +210,8 @@ def lifecycle():
     assert foreign.read_bytes() == b"keep"
     foreign.unlink()
     ROOT.rmdir()
-    assert not PLIST.exists() and not APP.exists()
+    assert not PLIST.exists() and (APP / "Contents/MacOS/edpp-ui").is_file()
+    shutil.rmtree(APP)  # The disposable fixture owns this preserved copy.
     assert command("dscl", ".", "-read", "/Groups/easytierpp", check=False).returncode != 0
     for receipt in RECEIPTS:
         assert command("pkgutil", "--pkg-info", receipt, check=False).returncode != 0

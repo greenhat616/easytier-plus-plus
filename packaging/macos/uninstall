@@ -38,16 +38,19 @@ if files=$(pkgutil --files "$gui" 2>/dev/null); then
     if [[ -d $app && ! -L $app ]]; then
         (
             cd -P "$app" || exit 1
-            [[ $PWD == "$app" && ! -L Contents ]] || exit 1
+            [[ $PWD == "$app" ]] || exit 1
+            regular "$maintenance/gui-identity"
+            current=$(gui_identity) || exit 1
+            [[ $current == "$(cat "$maintenance/gui-identity")" ]] || exit 1
             for file in Contents/{MacOS/edpp-ui,Resources/app.icns,Info.plist,_CodeSignature/CodeResources}; do
                 if owned "Easytier++.app/$file" && [[ ! -L ${file%/*} && -f $file && ! -L $file ]]; then
                     rm -f "$file" || :
                 fi
             done
             rmdir Contents/{MacOS,Resources,_CodeSignature} Contents 2>/dev/null || :
-        ) || :
-        rmdir "$app" 2>/dev/null || :
+        ) && rmdir "$app" 2>/dev/null || echo "Easytier++: leaving changed application in place" >&2
     fi
+    rm -f "$maintenance/gui-identity" || :
     pkgutil --forget "$gui" || :
 fi
 rmdir "$root" 2>/dev/null || true

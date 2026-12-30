@@ -160,3 +160,21 @@ stop_job() {
         [[ $? == 1 ]] || fail "job disappeared or cannot be inspected: $label"
     fi
 }
+
+# Work relative to a pinned root-owned bundle. Bind both directory and
+# file identities, including the bytes of files overwritten in place.
+gui_identity() {
+    local path
+    directory .
+    for path in Contents Contents/{MacOS,Resources,_CodeSignature}; do
+        if present "$path"; then directory "$path"; fi
+    done
+    stat -f '%d:%i:%B' . || return 1
+    for path in Contents/{MacOS/edpp-ui,Resources/app.icns,Info.plist,_CodeSignature/CodeResources}; do
+        if present "$path"; then
+            regular "$path"
+            stat -f '%d:%i:%B' "$path" || return 1
+            shasum -a 256 "$path" || return 1
+        fi
+    done
+}

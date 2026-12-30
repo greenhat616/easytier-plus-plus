@@ -19,6 +19,7 @@ fn render(root: &Path, payload: &Payload, stage: &Path) -> Result<()> {
         &app.join("MacOS"),
         &app.join("Resources"),
         &scripts,
+        &stage.join("gui-scripts"),
     ] {
         fs::create_dir_all(dir)?;
     }
@@ -47,6 +48,7 @@ fn render(root: &Path, payload: &Payload, stage: &Path) -> Result<()> {
         ("Info.plist", app.join("Info.plist")),
         ("preinstall", scripts.join("preinstall")),
         ("postinstall", scripts.join("postinstall")),
+        ("gui-postinstall", stage.join("gui-scripts/postinstall")),
         ("uninstall", stage.join("uninstall")),
     ] {
         let rendered = fs::read_to_string(source.join(name))?
