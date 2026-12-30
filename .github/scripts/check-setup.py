@@ -1,6 +1,4 @@
-"""Independently verify final RCDATA and compare the signed preflight in Binary."""
-import ctypes
-from ctypes import byref, c_uint
+"""Independently verify the final Setup RCDATA and embedded MSI."""
 import hashlib
 import json
 from pathlib import Path
@@ -47,29 +45,6 @@ def resources(data):
         yield data[base + pos - rva:base + pos - rva + n]
 
 
-def binary(path):
-    msi = ctypes.WinDLL("msi")
-    database, view, row = c_uint(), c_uint(), c_uint()
-    try:
-        assert msi.MsiOpenDatabaseW(str(path), None, byref(database)) == 0
-        sql = "SELECT `Data` FROM `Binary` WHERE `Name` = 'MsiPreflight'"
-        assert msi.MsiDatabaseOpenViewW(database, sql, byref(view)) == 0
-        assert msi.MsiViewExecute(view, 0) == 0
-        assert msi.MsiViewFetch(view, byref(row)) == 0
-        buf = ctypes.create_string_buffer(65536)
-        result = bytearray()
-        while True:
-            n = c_uint(len(buf))
-            assert msi.MsiRecordReadStream(row, 1, buf, byref(n)) == 0
-            if not n.value:
-                return result
-            result.extend(buf.raw[:n.value])
-    finally:
-        for handle in (row, view, database):
-            if handle.value:
-                msi.MsiCloseHandle(handle)
-
-
 if __name__ == "__main__":
     source = Path(sys.argv[1])
     setup = source.with_name(source.stem + "-setup.exe")
@@ -77,7 +52,6 @@ if __name__ == "__main__":
     meta = json.loads(manifest)
     assert payload == source.read_bytes() and len(payload) == meta["length"]
     assert hashlib.sha256(payload).hexdigest() == meta["hash"]
-    assert binary(source) == source.with_name("edpp-msi-check.exe").read_bytes()
     overhead = setup.stat().st_size - len(payload)
-    print("Verified preflight, embedded MSI and Setup overhead", meta["hash"], overhead)
+    print("Verified embedded MSI and Setup overhead", meta["hash"], overhead)
     assert overhead < 3 * 1024 * 1024

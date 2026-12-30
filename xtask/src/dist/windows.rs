@@ -40,7 +40,7 @@ const EMBED_SCRIPT: &str = "packaging/windows/embed-language.ps1";
 /// 256 and build below 65536. A beta N adds a fourth field N, a release
 /// candidate N adds 100+N. Windows Installer ignores the fourth field when
 /// comparing versions, so every build of one release is the same version
-/// to it and upgrades through `AllowSameVersionUpgrades`; the field only
+/// to it and upgrades through `AllowDowngrades`; the field only
 /// makes each build's ProductVersion unique.
 fn msi_version(version: &str) -> Result<String> {
     let super::Version {
@@ -138,7 +138,6 @@ fn render(
     let values = [
         ("@VERSION@", escape(&msi_version(&payload.version)?)),
         ("@RANK@", service_rank(&payload.version)?),
-        ("@SEMVER@", payload.version.clone()),
         ("@PAYLOAD@", escape(payload_dir)),
         ("@CORE_VERSION@", escape(&payload.core_version)),
         ("@CORE_COMPONENTS@", components.trim_end().to_owned()),
@@ -179,36 +178,6 @@ fn subsystem_offset(image: &[u8]) -> Result<usize> {
 }
 
 const GUI_SUBSYSTEM: u16 = 2;
-
-const PREFLIGHT: &str = "edpp-msi-check.exe";
-
-/// MSI runs a Binary-table executable directly without CREATE_NO_WINDOW.
-/// Keep the CLI entry point but make its installer-only copy a GUI image
-/// before signing. The console CLI itself is never modified.
-pub(super) fn stage_preflight(dir: &Path) -> Result<()> {
-    let mut image = fs::read(dir.join("edpp-ctl.exe"))?;
-    make_windowless(&mut image)?;
-    fs::write(dir.join(PREFLIGHT), image)?;
-    Ok(())
-}
-
-fn make_windowless(image: &mut [u8]) -> Result<()> {
-    let offset = subsystem_offset(image)?;
-    let optional = offset - 68;
-    // PE32+ only (x64 and arm64). Do not invalidate an existing signature.
-    ensure!(
-        image[optional..optional + 2] == [0x0b, 0x02],
-        "expected PE32+"
-    );
-    let certificates = optional + 112 + 4 * 8;
-    ensure!(
-        image.get(certificates..certificates + 8) == Some(&[0; 8]),
-        "stage an unsigned edpp-ctl before signing the MSI"
-    );
-    image[offset - 4..offset].fill(0); // CheckSum, recalculated by signtool
-    image[offset..offset + 2].copy_from_slice(&GUI_SUBSYSTEM.to_le_bytes());
-    Ok(())
-}
 
 fn wix(args: &[&str]) -> Command {
     let mut command = Command::new("wix");
@@ -303,8 +272,6 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
     }
     let skills = skills.to_str().context("skills path is not UTF-8")?;
     let template = fs::read_to_string(root.join(TEMPLATE)).context(TEMPLATE)?;
-    // It is carried only in the MSI Binary table, never installed.
-    fs::rename(payload.dir.join(PREFLIGHT), payload.out.join(PREFLIGHT))?;
     fs::write(payload.dir.join("package-managed-service"), [])?;
     let source = payload.out.join("Product.wxs");
     fs::write(&source, render(&template, payload, dir, icon, skills)?)?;
@@ -319,8 +286,6 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
     check_wix()?;
     let mut build_actions = powershell_script(root, "packaging/windows/build-actions.ps1")?;
     let status = build_actions
-        .arg("-Version")
-        .arg(&payload.version)
         .arg("-OutputFile")
         .arg(payload.out.join("ServiceActions.wxi"))
         .status()
@@ -532,21 +497,13 @@ mod tests {
             r#"Action="VerifyServing" After="StartServices""#,
             r#"Action="RestoreStart" Before="StartServices""#,
             r#"Remove="uninstall" Wait="yes""#,
-            r#"Condition="NOT RollbackDisabled AND NOT DISABLEROLLBACK""#,
-            r#"Id="RequireRollback" Execute="immediate" Error="25171""#,
-            r#"<Error Id="25171" Message="!(loc.RollbackRequired)""#,
-            r#"Action="RequireRollback" Before="CheckRoots""#,
-            r#"Action="CheckRoots" Before="ClearEvidence""#,
-            r#"Action="ClearEvidence" Before="WaitForDeletion""#,
-            r#"Action="CheckVersions" Before="RollbackAuto""#,
             r#"Action="RollbackManual" Before="PrepareService""#,
             r#"Action="PrepareService" Before="StopPackage""#,
-            r#"Action="CheckDrivers" Before="CleanupRuntime""#,
             r#"Action="StopPackage" Before="StopServices""#,
             r#"Action="CleanupRuntime" Before="DeleteServices""#,
             r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE""#,
             r#"Action="ProtectPayload" Before="InstallServices""#,
-            r#"AllowSameVersionUpgrades="yes""#,
+            r#"AllowDowngrades="yes""#,
             r#"IgnoreLanguage="yes""#,
             r#"Scope="perMachine""#,
             "package-managed-service",
@@ -554,6 +511,9 @@ mod tests {
             assert!(text.contains(required), "{required}");
         }
         for retired in [
+            "RequireRollback",
+            "MsiPreflight",
+            "CheckInstalledRank",
             "ETD_SERVICE_PRESENT",
             "install --owner",
             "--only-owner",
@@ -567,10 +527,11 @@ mod tests {
             if definition.contains("Execute=\"immediate\"") {
                 continue;
             }
-            assert!(definition.contains(r#"Impersonate="no" Return="check""#));
-            assert!(
-                definition.contains(r#"DllEntry="WixQuietExec""#)
-                    || definition.contains(r#"BinaryRef="MsiPreflight" ExeCommand="--msi-check "#)
+            assert!(definition.contains(r#"Impersonate="no""#));
+            assert!(definition.contains(r#"DllEntry="WixQuietExec""#));
+            assert_eq!(
+                definition.contains(r#"Return="ignore""#),
+                definition.contains(r#"Id="CleanupRuntime""#)
             );
         }
         assert_eq!(text.matches("[ETD_ALLOW_USER]").count(), 1);
@@ -595,10 +556,8 @@ mod tests {
         assert!(service_rank("0.2.0-preview.1").is_err());
     }
 
-    /// The wizard has no folder page and no way to move the install folder,
-    /// and launches the app only as an unelevated client (topic#142).
     #[test]
-    fn the_wizard_keeps_the_folder_fixed_and_launches_unelevated() {
+    fn the_wizard_respects_the_admin_folder_and_launches_unelevated() {
         let text = template();
         for dialog in [
             "InstallDirDlg",
@@ -611,12 +570,9 @@ mod tests {
             assert!(!text.contains(&format!("[{dialog}]")), "{dialog}");
         }
         assert!(text.contains(r#"<UIRef Id="WixUI_Common" />"#));
-        // One line at a time: a Windows checkout may end lines with CRLF.
-        assert!(text.contains(
-            r#"<SetDirectory Id="INSTALLFOLDER" Action="SetInstallFolder" Sequence="both""#
-        ));
-        assert!(text.contains(r#"Value="[ProgramFiles64Folder]Easytier++\" />"#));
-        assert_eq!(text.matches("<SetDirectory ").count(), 1);
+        assert!(!text.contains("<SetDirectory "));
+        assert!(text.contains(r#"Name="InstallDir" Type="string" Value="[INSTALLFOLDER]""#));
+        assert!(text.contains("ETD_PREVIOUS_FOLDER AND (Installed OR NOT INSTALLFOLDER)"));
         assert!(!text.contains("Secure=\"yes\""));
         // The checkbox exists only for an unelevated client, and Finish
         // launches only then, only on a first install or upgrade.
@@ -735,25 +691,6 @@ mod tests {
         assert_eq!(pe_subsystem(&image).unwrap(), 3);
         assert!(pe_subsystem(&image[..0x90]).is_err());
         assert!(pe_subsystem(b"not a program").is_err());
-    }
-
-    #[test]
-    fn preflight_keeps_the_entry_point_and_refuses_signed_input() {
-        let mut image = vec![0u8; 512];
-        image[..2].copy_from_slice(b"MZ");
-        image[60..64].copy_from_slice(&128u32.to_le_bytes());
-        image[128..132].copy_from_slice(b"PE\0\0");
-        let header = 128 + 24;
-        image[header..header + 2].copy_from_slice(&[11, 2]);
-        image[header + 16] = 99;
-        image[header + 64..header + 68].fill(42);
-        image[header + 68] = 3;
-        make_windowless(&mut image).unwrap();
-        assert_eq!(image[header + 16], 99);
-        assert_eq!(image[header + 64..header + 68], [0; 4]);
-        assert_eq!(pe_subsystem(&image).unwrap(), GUI_SUBSYSTEM);
-        image[header + 144] = 1;
-        assert!(make_windowless(&mut image).is_err());
     }
 
     #[test]

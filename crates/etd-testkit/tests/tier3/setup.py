@@ -102,7 +102,10 @@ def lifecycle():
         assert products() != first and len(products()) == 1
     setup("B", "/quiet", "--lang", "en-US")
     assert service_registered() and len(products()) == 1 and products() != first
-    setup("A", "/qn", code=1638)
+    setup("A", "/qn")
+    assert products() == first and service_registered()
+    setup("B", "/uninstall", "/quiet", code=1638)
+    setup("B", "/qn")
     setup("B", "/uninstall", "/quiet")
     assert not products() and not service_registered() and not ui.exists()
 

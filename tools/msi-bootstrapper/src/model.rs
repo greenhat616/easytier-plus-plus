@@ -127,7 +127,7 @@ pub(crate) fn select(
             Action::Repair
         });
     }
-    if old.rank > id.rank || old.product == id.product || old.package == id.package || remove {
+    if old.product == id.product || old.package == id.package || remove {
         return Err(1638);
     }
     Ok(Action::Upgrade)
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(p.update([2, i32::MAX, 0, 0]), Some(99));
     }
     #[test]
-    fn downgrade_and_different_package_removal_are_refused() {
+    fn downgrade_replaces_but_cannot_remove_a_different_package() {
         let mut old = Identity {
             product: "{11111111-1111-1111-1111-111111111111}".into(),
             package: "{22222222-2222-2222-2222-222222222222}".into(),
@@ -341,7 +341,7 @@ mod tests {
         id.package = id.package.replace('2', "5");
         assert_eq!(select(&id, Some(&old), true), Err(1638));
         old.rank = "v00100200004200".into();
-        assert_eq!(select(&id, Some(&old), false), Err(1638));
+        assert_eq!(select(&id, Some(&old), false), Ok(Action::Upgrade));
         assert_eq!(select(&id, None, true), Err(1605));
     }
     #[test]
