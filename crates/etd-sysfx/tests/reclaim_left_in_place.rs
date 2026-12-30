@@ -1,12 +1,7 @@
-//! A reclaimer's answer that an object stays where it is, without a failure:
-//! `HeldBy` (proven held by another owner) makes the record a conflict,
-//! `NotDeletable` (ours, never deleted by that reclaimer) a candidate. Both
-//! close by themselves once the object is gone, never count towards
-//! quarantine, and keep the generation open exactly as any other conflict or
-//! candidate does (topic#59 msg#1766, msg#1768).
+//! Archive confirmed handoffs and reusable adapters without deleting them.
 mod reclaim_support;
 
-use etd_contract::{CandidateDecision, InstanceId, v1::CandidateAction};
+use etd_contract::InstanceId;
 use etd_sysfx::*;
 use etd_testkit::fakes::system::{Fault, Step};
 use reclaim_support::{Fate, World};
@@ -61,9 +56,9 @@ async fn record(w: &World, e: &Effect) -> Effect {
 }
 
 #[tokio::test]
-async fn held_by_is_a_conflict_that_closes_once_the_object_is_gone() {
+async fn held_by_archives_the_record_immediately() {
     let w = World::new();
-    let e = applied(
+    applied(
         &w,
         EffectKind::WinMagicDnsRecovery,
         magic_dns_key(),
@@ -78,12 +73,9 @@ async fn held_by_is_a_conflict_that_closes_once_the_object_is_gone() {
             )),
     );
     let engine = w.engine();
-    let a = InstanceId::from("a");
     let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    // Left in place and reported with its holder; the generation stays open
-    // as for any conflict.
     assert_eq!(w.sys.ours().len(), 1);
-    assert_eq!(report.conflicts.len(), 1, "{report:?}");
+    assert!(report.conflicts.is_empty());
     assert!(
         report
             .notes
@@ -92,40 +84,12 @@ async fn held_by_is_a_conflict_that_closes_once_the_object_is_gone() {
         "{:?}",
         report.notes
     );
-    assert!(matches!(
-        report.generations[0].outcome,
-        GenerationOutcome::Quarantined(ref why) if why.contains("conflict")
-    ));
-    let held = record(&w, &e).await;
-    assert_eq!(held.state, EffectState::Conflict);
-    assert_eq!(held.failures, 0);
-
-    // Re-probed on every run, never handed to the reclaimer again, never
-    // counted.
-    let writes = w.sys.stats().write_calls;
-    for _ in 0..=QUARANTINE_AFTER {
-        engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    }
-    assert_eq!(w.sys.stats().write_calls, writes);
-    let held = record(&w, &e).await;
-    assert_eq!(held.state, EffectState::Conflict);
-    assert_eq!(held.failures, 0);
-
-    // The holder cleaned the key: the record closes by itself.
-    assert!(
-        w.sys
-            .vanish(EffectKind::WinMagicDnsRecovery, &magic_dns_key())
-    );
-    let report = engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    assert_eq!(report.outcome, GenerationOutcome::Closed);
+    assert_eq!(report.generations[0].outcome, GenerationOutcome::Closed);
     assert!(w.open().await.is_empty());
 }
 
-/// Once an attempt began, the ledger cannot prove the object unchanged,
-/// whatever the reclaimer observes now (a value changed, then restored by
-/// someone else, looks untouched): HeldBy then counts as a failure.
 #[tokio::test]
-async fn held_by_after_an_earlier_attempt_is_a_failure() {
+async fn held_by_after_an_earlier_attempt_also_archives() {
     let w = World::new();
     let e = applied(
         &w,
@@ -151,24 +115,15 @@ async fn held_by_after_an_earlier_attempt_is_a_failure() {
             .kind(EffectKind::WinMagicDnsRecovery)
             .fail(ReclaimError::HeldBy("easytier-core.exe pid=7".into())),
     );
-    for _ in 1..QUARANTINE_AFTER {
-        engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    }
-    let held = record(&w, &e).await;
-    assert_eq!(held.state, EffectState::Quarantined);
-    assert_eq!(held.failures, QUARANTINE_AFTER);
-    assert!(
-        held.last_error
-            .as_deref()
-            .is_some_and(|m| m.contains("an earlier attempt may have changed it")),
-        "{held:?}"
-    );
+    engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
+    assert!(w.open().await.is_empty());
+    assert_eq!(w.sys.ours().len(), 1);
 }
 
 #[tokio::test]
-async fn not_deletable_is_a_candidate_never_retried_towards_quarantine() {
+async fn reusable_adapter_is_left_intact() {
     let w = World::new();
-    let e = applied(
+    applied(
         &w,
         EffectKind::WinTunAdapter,
         tun_key(&w),
@@ -181,63 +136,10 @@ async fn not_deletable_is_a_candidate_never_retried_towards_quarantine() {
             .fail(ReclaimError::NotDeletable("live adapter".into())),
     );
     let engine = w.engine();
-    let a = InstanceId::from("a");
     let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    assert_eq!(w.sys.ours().len(), 1);
-    assert!(report.conflicts.is_empty(), "{report:?}");
-    assert_eq!(report.candidates.len(), 1, "{report:?}");
-    assert!(
-        report
-            .notes
-            .iter()
-            .any(|n| n.contains("not deleted (live adapter)")),
-        "{:?}",
-        report.notes
-    );
-    assert!(matches!(
-        report.generations[0].outcome,
-        GenerationOutcome::Quarantined(ref why) if why.contains("candidate")
-    ));
-    let held = record(&w, &e).await;
-    assert_eq!(held.state, EffectState::Candidate);
-    assert_eq!(held.failures, 0);
-    // Our credential stays out of the record's authority: only the detail
-    // carries it, for an administrator's decision.
-    assert!(held.observation.as_ref().unwrap().credential.is_none());
-
-    let writes = w.sys.stats().write_calls;
-    for _ in 0..=QUARANTINE_AFTER {
-        engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    }
-    assert_eq!(w.sys.stats().write_calls, writes);
-    assert_eq!(record(&w, &e).await.state, EffectState::Candidate);
-
-    // An administrator's DELETE meets the same answer: the record stays a
-    // candidate, with a note and without a failure.
-    let delete = CandidateDecision {
-        candidate_id: report.candidates[0].id.clone(),
-        action: CandidateAction::Delete as i32,
-    };
-    let report = engine.resolve(&[delete]).await.unwrap();
-    assert!(
-        report
-            .notes
-            .iter()
-            .any(|n| n.contains("delete refused, not deletable: live adapter")),
-        "{:?}",
-        report.notes
-    );
-    assert_eq!(w.sys.ours().len(), 1);
-    let held = record(&w, &e).await;
-    assert_eq!(held.state, EffectState::Candidate);
-    assert_eq!(held.failures, 0);
-    assert_eq!(report.candidates.len(), 1, "{report:?}");
-
-    // Gone: the record closes by itself.
-    assert!(w.sys.vanish(EffectKind::WinTunAdapter, &tun_key(&w)));
-    let report = engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    assert_eq!(report.outcome, GenerationOutcome::Closed);
+    assert_eq!(report.generations[0].outcome, GenerationOutcome::Closed);
     assert!(w.open().await.is_empty());
+    assert_eq!(w.sys.ours().len(), 1);
 }
 
 #[tokio::test]

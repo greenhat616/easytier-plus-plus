@@ -1042,6 +1042,21 @@ impl Supervisor {
                 return Flow::Continue;
             }
         };
+        // The last pass may have left locked files or a delayed interface.
+        // Retry before reserving the successor so an old cleanup cannot
+        // race its new process. The ledger still enforces process exclusion.
+        if epoch.0 > 1
+            && let Ok(open) = ledger
+                .open_effects(&ScopeFilter::instance(self.id.clone()))
+                .await
+            && !open.is_empty()
+            && !open.iter().any(|e| e.kind == EffectKind::Process)
+        {
+            match self.ctx.deps.reclaim.retry(&self.id).await {
+                Ok(report) => self.report(Report::Reclaimed(report)),
+                Err(error) => tracing::warn!(instance=%self.id,%error,"deferred cleanup failed"),
+            }
+        }
         // The revision that committed this configuration (begin_epoch
         // requires it to match).
         let revision = match ledger.spec_revision(&self.id).await {
@@ -1289,6 +1304,10 @@ impl Supervisor {
             };
             match deps.observer.interface(&key).await {
                 Ok(None) => {}
+                Ok(Some(found)) if matches!(found.credential, Credential::WinAdapter { .. })
+                    && plan.effects.iter().any(|e| {
+ e.kind == EffectKind::WinTunAdapter && matches!(&e.key, ObjectKey::Interface { name: Some(n), .. } if n == &name)
+ }) => {}
                 Ok(Some(found)) => {
                     return Err(LaunchFail::Taken(format!(
                         "interface name {name} is held by another object ({:?})",
@@ -2351,6 +2370,13 @@ impl Supervisor {
             }
             match deps.observer.observe(e.kind, &e.key).await {
                 Ok(None) => pending.push(e.clone()),
+                Ok(Some(found))
+                    if e.kind == EffectKind::WinTunAdapter
+                        && matches!(found.credential, Some(Credential::WinAdapter { .. })) =>
+                {
+                    // The adapter verifies the deterministic name/GUID and device identity.
+                    pending.push(e.clone());
+                }
                 Ok(Some(found)) => {
                     let message = format!(
                         "{} {} already exists before the kernel starts; left for an administrator",
@@ -2655,9 +2681,7 @@ impl Supervisor {
     }
 
     /// The kernel's process tree could not be confirmed empty: never
-    /// restart, never reclaim on our own. The process record is quarantined
-    /// in the ledger so a host restart keeps it so; only a reclaim retry
-    /// (`RetryReclaim`) leaves this state.
+    /// restart until an explicit start or cleanup retry rechecks the tree.
     async fn quarantine_uncertain(&mut self, epoch: Epoch, reason: String) {
         let reason = format!(
             "process cleanup uncertain ({reason}). Epoch config cleanup awaits verified exit."
@@ -2987,6 +3011,16 @@ impl Supervisor {
         }
         Ok(())
     }
+    async fn retry_cleanup(&mut self, epoch: Epoch) -> Flow {
+        if let Err(why) = self.kill_instance_orphans().await {
+            self.notice(NoticeLevel::Error, "reclaim.orphan", why);
+            return Flow::Continue;
+        }
+        self.ctx.readmit(&self.id);
+        self.set_state(InstanceState::Reclaiming, "retrying reclaim");
+        self.reclaim(epoch, Then::Settle, true).await
+    }
+
     async fn reclaim(&mut self, epoch: Epoch, then: Then, retry: bool) -> Flow {
         let engine = self.ctx.deps.reclaim.clone();
         let result = if retry {
@@ -3010,6 +3044,24 @@ impl Supervisor {
         self.status.open_residues = u32::try_from(report.residues.len()).unwrap_or(u32::MAX);
         if self.post_mortem.as_ref().is_some_and(|p| p.epoch == epoch) {
             self.post_mortem_rules().await;
+        }
+        // Keep residues in the ledger for later passes. Never infer a dead
+        // process from an empty residue list: it omits unresolved candidates.
+        if self.wants_running() && report.outcome != GenerationOutcome::Closed {
+            let filter = ScopeFilter {
+                kinds: vec![EffectKind::Process],
+                ..ScopeFilter::instance(self.id.clone())
+            };
+            if self
+                .ctx
+                .deps
+                .ledger
+                .open_effects(&filter)
+                .await
+                .is_ok_and(|open| open.is_empty())
+            {
+                return self.closed(epoch, then);
+            }
         }
         match report.outcome {
             GenerationOutcome::Closed => self.closed(epoch, then),
@@ -3076,20 +3128,7 @@ impl Supervisor {
             } => self.on_desire(desired, launch, retry_start).await,
             SupCmd::RetryReclaim => {
                 match &self.phase {
-                    Phase::Quarantined { epoch } => {
-                        let epoch = *epoch;
-                        // Kernels of this instance outside any record
-                        // (orphans) must go first.
-                        if let Err(why) = self.kill_instance_orphans().await {
-                            self.notice(NoticeLevel::Error, "reclaim.orphan", why);
-                            return Flow::Continue;
-                        }
-                        // No kernel of this instance is alive outside a
-                        // record: automatic reclaim may include it again.
-                        self.ctx.readmit(&self.id);
-                        self.set_state(InstanceState::Reclaiming, "retrying reclaim");
-                        return self.reclaim(epoch, Then::Settle, true).await;
-                    }
+                    Phase::Quarantined { epoch } => return self.retry_cleanup(*epoch).await,
                     Phase::Reclaim { epoch, then, .. } => {
                         self.phase = Phase::Reclaim {
                             epoch: *epoch,
@@ -3385,6 +3424,9 @@ impl Supervisor {
             }
             Phase::Quarantined { epoch } => {
                 self.phase = Phase::Quarantined { epoch };
+                if running {
+                    return self.retry_cleanup(epoch).await;
+                }
                 Flow::Continue
             }
             Phase::Cut { epoch } => {

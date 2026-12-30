@@ -48,7 +48,7 @@ pub(super) enum RecordOutcome {
     Closed,
     /// Ours, still there or unknown; will be retried.
     Pending,
-    /// Quarantined (five failures or uncertain process liveness).
+    /// Quarantined after repeated failures.
     Quarantined,
     /// Not ours to delete: candidate or conflict, awaiting a decision.
     Held,
@@ -172,9 +172,31 @@ impl Ctx<'_> {
             // Volatile and the machine rebooted: gone with the reboot.
             _ if self.rebooted(e) && e.persistence.closes_on_reboot() => self.close(e).await,
             EffectState::Quarantined => Ok(RecordOutcome::Quarantined),
+            EffectState::Conflict
+                if e.scope.generation().is_some() && e.kind != EffectKind::Process =>
+            {
+                self.archive(e).await
+            }
+            EffectState::Candidate
+                if e.kind == EffectKind::WinTunAdapter
+                    && e.observation
+                        .as_ref()
+                        .is_some_and(|o| o.credential.is_some()) =>
+            {
+                self.archive(e).await
+            }
             EffectState::Candidate | EffectState::Conflict => self.recheck_held(e).await,
             _ => self.reclaim(e).await,
         }
+    }
+
+    async fn archive(&mut self, e: &Effect) -> Result<RecordOutcome, LedgerError> {
+        self.notes.push(format!(
+            "{} {:?}: left in place without deletion",
+            e.kind,
+            report::lookup_key(e)
+        ));
+        self.close(e).await
     }
 
     async fn close_record_only(&mut self, e: &Effect) -> Result<RecordOutcome, LedgerError> {
@@ -219,14 +241,6 @@ impl Ctx<'_> {
             Probe::Absent => return self.close(e).await,
             Probe::Indeterminate(m) => {
                 let error = format!("{INDETERMINATE}{m}");
-                if e.kind == EffectKind::Process {
-                    // Liveness uncertain: never treated as dead.
-                    self.ledger.record_failure(&e.id, &error).await?;
-                    self.ledger
-                        .transition(&e.id, EffectState::Quarantined, None)
-                        .await?;
-                    return Ok(RecordOutcome::Quarantined);
-                }
                 return self.fail(e, &error).await;
             }
             Probe::Present(found) => found,
@@ -245,20 +259,12 @@ impl Ctx<'_> {
             Authority::Delete | Authority::Restore | Authority::ByReclaimer => {
                 match r.reclaim(e).await {
                     Err(ReclaimError::CredentialMismatch) => self.conflict(e, &found).await,
-                    // Left in place without a failure: re-probed by
-                    // `recheck_held` on every run, closed once gone. Only on
-                    // the record's first attempt: `e` is the state read at
-                    // the start of this run, and `reclaiming` above has
-                    // durably marked the attempt before the reclaimer ran,
-                    // so `Reclaiming` here means an earlier run (perhaps one
-                    // that crashed) may have changed the object part-way.
-                    Err(ReclaimError::HeldBy(holder)) if e.state != EffectState::Reclaiming => {
-                        self.notes.push(format!(
-                            "{} {:?}: held by {holder}; left in place",
-                            e.kind,
-                            report::lookup_key(e)
-                        ));
+                    Err(ReclaimError::HeldBy(holder)) => {
+                        self.notes.push(format!("{} held by {holder}", e.kind));
                         self.conflict(e, &found).await
+                    }
+                    Err(ReclaimError::NotDeletable(_)) if e.kind == EffectKind::WinTunAdapter => {
+                        self.archive(e).await
                     }
                     Err(ReclaimError::NotDeletable(why)) => {
                         self.notes.push(format!(
@@ -267,15 +273,6 @@ impl Ctx<'_> {
                             report::lookup_key(e)
                         ));
                         self.candidate(e, &found).await
-                    }
-                    Err(ReclaimError::HeldBy(holder)) => {
-                        self.fail(
-                            e,
-                            &format!(
-                                "held by {holder}, but an earlier attempt may have changed it; retrying"
-                            ),
-                        )
-                        .await
                     }
                     Err(err) => self.fail(e, &err.to_string()).await,
                     Ok(done) => self.verify(e, r.as_ref(), done).await,
@@ -306,6 +303,9 @@ impl Ctx<'_> {
         e: &Effect,
         found: &Observation,
     ) -> Result<RecordOutcome, LedgerError> {
+        if e.scope.generation().is_some() && e.kind != EffectKind::Process {
+            return self.archive(e).await;
+        }
         let expected = e.observation.as_ref().and_then(|o| o.credential.clone());
         self.ledger
             .transition(

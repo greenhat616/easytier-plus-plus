@@ -2,9 +2,7 @@
 //! is never deleted and is reported, in all three cases: ledger record with
 //! the credential read back, ledger record still planned, ledger lost.
 //!
-//! With a credential on record, a different identity is a conflict (doc#2
-//! v7: "名字相同但身份不符，记为冲突并报告"; F0's `EffectState::Conflict`); the
-//! other two cases are candidates.
+//! Mismatched credentials are archived without acting on the replacement.
 mod reclaim_support;
 
 use etd_contract::{CandidateDecision, InstanceId, v1::CandidateAction};
@@ -45,33 +43,10 @@ async fn recorded_credential_mismatch_is_a_conflict() {
     let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
     assert!(w.sys.foreign_deleted().is_empty());
     assert_eq!(w.sys.foreign().len(), 1);
-    assert_eq!(report.conflicts.len(), 1);
-    let conflict = &report.conflicts[0];
-    assert!(conflict.expected.is_some());
-    assert!(conflict.found.is_some());
-    assert_ne!(conflict.expected, conflict.found);
-    assert!(matches!(
-        report.generations[0].outcome,
-        GenerationOutcome::Quarantined(_)
-    ));
-    // The swept view does not list it a second time.
-    assert!(report.candidates.is_empty());
-
-    // A conflict can only be kept; KEEP releases the record.
-    let delete = CandidateDecision {
-        candidate_id: conflict.id.clone(),
-        action: CandidateAction::Delete as i32,
-    };
-    engine.resolve(&[delete]).await.unwrap();
-    assert_eq!(w.sys.foreign().len(), 1);
-    assert_eq!(w.open().await.len(), 1);
-    let keep = CandidateDecision {
-        candidate_id: conflict.id.clone(),
-        action: CandidateAction::Keep as i32,
-    };
-    engine.resolve(&[keep]).await.unwrap();
+    assert!(report.conflicts.is_empty());
+    assert!(report.notes.iter().any(|n| n.contains("left in place")));
+    assert_eq!(report.generations[0].outcome, GenerationOutcome::Closed);
     assert!(w.open().await.is_empty());
-    assert_eq!(w.sys.foreign().len(), 1);
 }
 
 #[tokio::test]
@@ -104,22 +79,8 @@ async fn a_foreign_utun_at_the_old_name_survives_reclaim_and_the_next_epoch() {
 
     let engine = w.engine();
     let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    let [conflict] = report.conflicts.as_slice() else {
-        panic!(
-            "expected one interface identity conflict: {:?}",
-            report.conflicts
-        );
-    };
-    assert_eq!(conflict.expected, original.credential);
-    assert_eq!(conflict.found, foreign.credential);
+    assert!(report.conflicts.is_empty());
     assert_eq!(w.sys.objects().as_slice(), std::slice::from_ref(&foreign));
-    engine
-        .resolve(&[CandidateDecision {
-            candidate_id: conflict.id.clone(),
-            action: CandidateAction::Keep as i32,
-        }])
-        .await
-        .unwrap();
     assert!(w.open().await.is_empty());
 
     let second = w.begin("a", vec![utun(2)]).await;

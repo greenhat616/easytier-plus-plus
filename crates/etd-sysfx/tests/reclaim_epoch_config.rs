@@ -10,7 +10,7 @@ use etd_testkit::fakes::system::{Fault, Step};
 use reclaim_support::World;
 
 #[tokio::test]
-async fn config_cleanup_rechecks_a_quarantined_process_without_releasing_the_epoch() {
+async fn config_cleanup_rechecks_an_uncertain_process() {
     let w = World::new();
     let effects = w.running("a").await;
     let process = effects
@@ -22,7 +22,7 @@ async fn config_cleanup_rechecks_a_quarantined_process_without_releasing_the_epo
     std::fs::write(&config, b"fixture").unwrap();
     let target = config.clone();
     let engine = w.engine().with_epoch_config_cleanup(move |_, mode| {
-        assert_eq!(mode, etd_sysfx::engine::ConfigCleanup::RetainedDirectory);
+        assert_eq!(mode, etd_sysfx::engine::ConfigCleanup::WholeDirectory);
         std::fs::remove_file(&target)
     });
     w.sys
@@ -42,17 +42,9 @@ async fn config_cleanup_rechecks_a_quarantined_process_without_releasing_the_epo
     w.sys.clear_faults();
     assert!(w.sys.vanish(EffectKind::Process, &process.key));
     let second = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    assert!(matches!(
-        second.generations[0].outcome,
-        GenerationOutcome::Quarantined(_)
-    ));
+    assert_eq!(second.generations[0].outcome, GenerationOutcome::Closed);
     assert!(!config.exists());
-    assert!(
-        w.open()
-            .await
-            .iter()
-            .any(|e| e.kind == EffectKind::RuntimeDir)
-    );
+    assert!(w.open().await.is_empty());
 }
 
 #[tokio::test]

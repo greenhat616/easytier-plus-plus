@@ -1,6 +1,4 @@
-//! Generations never overlap: a generation that is not closed blocks the
-//! next one, and after a crash the old generation is reclaimed before the
-//! restart delay even starts.
+//! Process lifetimes never overlap. Delayed cleanup may outlive a generation.
 mod lifecycle_common;
 
 use etd_contract::{Desired, InstanceState as S};
@@ -33,8 +31,9 @@ async fn system_hosts_require_windows_magic_dns_policy_probe() {
 }
 
 #[tokio::test]
-async fn an_open_generation_blocks_the_next() {
+async fn a_stopped_kernel_can_restart_with_interface_cleanup_pending() {
     let world = World::new();
+    world.driver.set_interface_kind(EffectKind::WinTunAdapter);
     let mut h = world.start();
     h.wait_serving().await;
     h.apply("a", spec("net"), Desired::Running).await;
@@ -43,7 +42,7 @@ async fn an_open_generation_blocks_the_next() {
     // The interface cannot be deleted for now: epoch 1 stays open.
     world.sys.inject(
         Fault::on(Step::Reclaim)
-            .kind(EffectKind::LinuxTun)
+            .kind(EffectKind::WinTunAdapter)
             .times(3)
             .fail(ReclaimError::Busy("in use".into())),
     );
@@ -56,14 +55,12 @@ async fn an_open_generation_blocks_the_next() {
     // A start committed meanwhile carries no generation of its own ...
     let planned = h.plan("a", None, true).await.unwrap();
     assert!(planned.generation.is_none(), "epoch 1 is still open");
-    // ... and the ledger refuses one anyway.
+    // The supervisor schedules the next generation after a cleanup pass.
     let next = world.ledger.inner.next_epoch(&"a".into()).await.unwrap();
     assert_eq!(next, Epoch(2));
     h.set_desired("a", Desired::Running).await.unwrap();
-    h.settle().await;
-    assert_eq!(world.spawned().len(), 1, "no kernel while epoch 1 is open");
 
-    // Once the interface goes, epoch 1 closes and epoch 2 starts.
+    // Non-process residues cannot hold the restart.
     h.until("epoch 2 ready", |h| {
         h.status("a")
             .is_some_and(|s| s.epoch == 2 && s.state() == S::ReadyFull)
@@ -145,15 +142,16 @@ async fn crash_reclaims_before_the_backoff_starts() {
 }
 
 #[tokio::test]
-async fn reclaim_retries_until_closed_before_restarting() {
+async fn a_busy_non_process_record_does_not_block_restart() {
     let world = World::new();
+    world.driver.set_interface_kind(EffectKind::WinTunAdapter);
     let mut h = world.start();
     h.wait_serving().await;
     h.apply("a", spec("net"), Desired::Running).await;
     h.wait_state("a", S::ReadyFull).await;
     world.sys.inject(
         Fault::on(Step::Reclaim)
-            .kind(EffectKind::LinuxTun)
+            .kind(EffectKind::WinTunAdapter)
             .times(2)
             .fail(ReclaimError::Busy("in use".into())),
     );
@@ -163,13 +161,23 @@ async fn reclaim_retries_until_closed_before_restarting() {
             .is_some_and(|s| s.epoch == 2 && s.state() == S::ReadyFull)
     })
     .await;
-    // Epoch 2's kernel was spawned only after epoch 1's interface was gone.
-    let seen = world.kernel.objects_at_spawn.lock().unwrap().clone();
-    let iface = world.interface_key("a");
+    let old = world
+        .ledger
+        .inner
+        .generation(&"a".into(), Epoch(1))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
-        !seen[1].iter().any(|o| o.kind == EffectKind::LinuxTun
-            && etd_testkit::fakes::system::locates(&iface, &o.key)),
-        "the old interface was still there when epoch 2 spawned"
+        old.effects
+            .iter()
+            .filter(|e| e.kind == EffectKind::Process)
+            .all(|e| e.state.is_closed())
+    );
+    assert!(
+        old.effects
+            .iter()
+            .any(|e| e.kind == EffectKind::WinTunAdapter && !e.state.is_closed())
     );
 }
 

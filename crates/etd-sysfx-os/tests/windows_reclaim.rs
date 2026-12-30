@@ -609,7 +609,13 @@ async fn reclaim_and_conflict() {
         repair_index: Arc::new(Index),
     });
     let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    assert_eq!(report.conflicts.len(), 1, "{report:?}");
+    assert!(report.conflicts.is_empty(), "{report:?}");
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("left in place"))
+    );
     assert_eq!(
         os.observer
             .observe(EffectKind::WinFirewallRule, &key)

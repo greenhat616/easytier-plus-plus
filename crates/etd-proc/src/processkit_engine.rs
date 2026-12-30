@@ -1013,7 +1013,25 @@ impl ProcessEngine for ProcessKitEngine {
         Ok(Box::new(handle))
     }
     async fn liveness(&self, id: &ProcessIdentity) -> Liveness {
-        if matches!(registry_entry(id), Some(RegistryEntry::Quarantined(_))) {
+        if let Some(RegistryEntry::Quarantined(group)) = registry_entry(id) {
+            // Liveness is read-only. A worker may have timed out just before
+            // the last child exited. Require both independent exit proofs.
+            let check = group.clone();
+            let query = id.clone();
+            let gone = tokio::task::spawn_blocking(move || {
+                check.members().is_ok_and(|members| members.is_empty())
+                    && matches!(liveness(&query), Liveness::Gone | Liveness::Reused)
+            })
+            .await
+            .unwrap_or(false);
+            if gone {
+                let mut registry = registry().lock().unwrap();
+                if matches!(registry.containment.get(id), Some(RegistryEntry::Quarantined(current)) if Arc::ptr_eq(current, &group))
+                {
+                    registry.containment.remove(id);
+                    return Liveness::Gone;
+                }
+            }
             return Liveness::Uncertain;
         }
         let query = id.clone();
@@ -1879,8 +1897,6 @@ ctypes.CDLL(None).syscall(nr, 0)\n";
         drop(group);
         let engine = ProcessKitEngine::new();
         assert!(weak.upgrade().is_some());
-        assert_eq!(engine.liveness(&id).await, Liveness::Uncertain);
-        assert_eq!(engine.kill_verified(&id).await.unwrap(), KillOutcome::Gone);
         assert_eq!(engine.liveness(&id).await, Liveness::Gone);
         // Confirmation is delivered to H1 for durable closure; the old
         // process-local tombstone is not retained indefinitely.

@@ -145,6 +145,16 @@ impl LedgerState {
             .any(|e| e.scope.generation() == Some((instance, epoch)) && !e.state.is_closed())
     }
 
+    /// Planned and indeterminate processes count as live. Other residues
+    /// stay durable for cleanup but cannot retain a generation's resources.
+    pub(super) fn process_open(&self, instance: &InstanceId, epoch: Epoch) -> bool {
+        self.effects.values().any(|e| {
+            e.kind == EffectKind::Process
+                && !e.state.is_closed()
+                && e.scope.generation() == Some((instance, epoch))
+        })
+    }
+
     pub fn claims(&self) -> Vec<ClaimHold> {
         let mut claims = self.forward_claims();
         for (instance, (desired, resources)) in &self.instances {
@@ -157,7 +167,7 @@ impl LedgerState {
             }
         }
         for ((instance, epoch), entry) in &self.generations {
-            if self.open_generation(instance, *epoch) {
+            if self.process_open(instance, *epoch) {
                 claims.extend(entry.claims.iter().map(|resource| ClaimHold {
                     resource: resource.clone(),
                     instance: instance.clone(),
@@ -426,7 +436,16 @@ impl LedgerState {
             .get(&plan.instance)
             .ok_or_else(|| LedgerError::UnknownInstance(plan.instance.clone()))?;
         self.reject_pending_removal(&plan.instance)?;
-        self.ensure_closed(&plan.instance)?;
+        if let Some((_, epoch)) = self
+            .generations
+            .keys()
+            .find(|(i, e)| i == &plan.instance && self.process_open(i, *e))
+        {
+            return Err(LedgerError::EpochOpen {
+                instance: plan.instance,
+                open: *epoch,
+            });
+        }
         if desired.desired() != Desired::Running {
             return Err(LedgerError::InvalidPlan {
                 instance: plan.instance,
