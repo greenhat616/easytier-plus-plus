@@ -90,7 +90,7 @@ EasyTier options that need contract extensions.
 | Kernel port fence | WFP | nftables, by uid | PF, by user |
 | Magic DNS | One instance at a time | systemd-resolved | Disabled in the first release |
 | Elevated session host | Planned | No | No |
-| Installer package | MSI | deb, rpm, Arch | Not planned yet |
+| Installer package | Setup EXE and MSI | deb, rpm, Arch | Not planned yet |
 
 Privileged behaviour on each platform is covered by CI jobs on disposable runners; see
 [Testing](docs/testing/README.md).

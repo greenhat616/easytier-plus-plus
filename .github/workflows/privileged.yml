@@ -17,6 +17,7 @@ on:
     paths:
       - 'crates/**'
       - 'xtask/**'
+      - 'tools/msi-bootstrapper/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.gitmodules'
@@ -34,6 +35,7 @@ on:
     paths:
       - 'crates/**'
       - 'xtask/**'
+      - 'tools/msi-bootstrapper/**'
       - 'packaging/**'
       - 'Cargo.*'
       - '.gitmodules'
@@ -96,6 +98,8 @@ jobs:
             suite: upgrade
           - os: windows-2025
             suite: msi
+          - os: windows-2025
+            suite: setup
           - os: ubuntu-26.04
             suite: deb
             root_filter: test(=deb_package_lifecycle)
@@ -150,7 +154,7 @@ jobs:
           @'
 
           [[profile.privileged.overrides]]
-          filter = 'test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_uninstall_restores_machine) | test(=service_stop_with_a_running_network_is_bounded) | test(=msi_installs_upgrades_rolls_back_and_uninstalls) | test(=msi_wizard_keeps_the_folder_and_speaks_both_languages) | test(/^session_/)'
+          filter = 'test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_uninstall_restores_machine) | test(=service_stop_with_a_running_network_is_bounded) | test(=setup_lifecycle) | test(=msi_installs_upgrades_rolls_back_and_uninstalls) | test(=msi_wizard_keeps_the_folder_and_speaks_both_languages) | test(/^session_/)'
           slow-timeout = { period = "120s", terminate-after = 15 }
           '@ | Add-Content -LiteralPath .config/nextest.toml
       - name: Allow for Linux package transactions
@@ -189,7 +193,7 @@ jobs:
           cargo build --locked -p etd-host -p etd-ctl
           $digest = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
           $bin = "$env:GITHUB_WORKSPACE/target/debug"
-          if ($env:ETD_G2_SUITE -in 'msi', 'deb', 'rpm', 'arch', 'pkg') {
+          if ($env:ETD_G2_SUITE -in 'msi', 'setup', 'deb', 'rpm', 'arch', 'pkg') {
             # The package build below replaces target/debug/edpp-host with
             # a fault-enabled build. Keep regular CLI installations separate.
             $cli = Join-Path $env:RUNNER_TEMP 'cli-payload'
@@ -216,14 +220,16 @@ jobs:
             echo "ETD_PKG_${pair%:*}=${packages[0]}" >> "$GITHUB_ENV"
           done
       - name: Setup .NET 11 SDK for WiX
-        if: matrix.suite == 'msi'
+        if: matrix.suite == 'msi' || matrix.suite == 'setup'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 11.0.x
       # Test packages only: their etd-host carries the CI upgrade fault, which
       # release packages never do (PK5 checks release artifacts).
       - name: Build the test MSIs (WiX 7.0.1, OSMF EULA accepted)
-        if: matrix.suite == 'msi'
+        env:
+          SETUP_SUITE: ${{ matrix.suite }}
+        if: matrix.suite == 'msi' || matrix.suite == 'setup'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -246,8 +252,14 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           if ($code -eq 0 -or $refused -notmatch 'built with ci-test-fixtures') { throw "dist did not refuse the ci-test-fixtures etd-host (exit $code): $refused" }
           Write-Output "dist refused the ci-test-fixtures etd-host without --allow-test-fixtures"
-          foreach ($package in @(@('A', '0.1.0'), @('A2', '0.1.0'), @('B', '0.1.1'), @('C', '0.1.2'), @('D', '0.2.0'), @('RC', '0.2.0-rc.1'))) {
+          $packages = @(@('A', '0.1.0'), @('A2', '0.1.0'), @('B', '0.1.1'), @('C', '0.1.2'), @('D', '0.2.0'), @('RC', '0.2.0-rc.1'))
+          if ($env:SETUP_SUITE -eq 'setup') {
+            cargo build --locked --release --manifest-path tools/msi-bootstrapper/Cargo.toml --target-dir target
+            $packages = @(@('A','0.1.0'), @('A2','0.1.0'), @('B','0.1.1'), @('BLOCK','0.1.2'))
+          }
+          foreach ($package in $packages) {
             $name, $version = $package
+            if ($name -eq 'BLOCK') { ./.github/scripts/setup-block.ps1 }
             # The running Host must report the version being replaced.
             $env:ETD_BUILD_VERSION = $version
             cargo build --locked -p etd-host --features etd-sysfx-os/ci-test-fixtures
@@ -261,6 +273,12 @@ jobs:
             cargo xtask dist --bin-dir $bin --cores target/debug/cores/2.7.1 --out $out --package-version $version --allow-test-fixtures
             "ETD_MSI_$name=$out/x86_64-pc-windows-msvc/easytierpp-$version-x86_64.msi" >> $env:GITHUB_ENV
           }
+      - name: Sign isolated Setup test copies
+        if: matrix.suite == 'setup'
+        run: ./.github/scripts/setup-fixtures.ps1
+      - name: Windows Setup lifecycle and live failure diagnostics
+        if: matrix.suite == 'setup'
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=setup_lifecycle)' --success-output immediate
       # The real 0.1.21 release (release-package run 47635289055), which the
       # human upgraded from on Chinese Windows (msg#5469); pinned by SHA-256.
       # The artifact expires on 2027-03-06.

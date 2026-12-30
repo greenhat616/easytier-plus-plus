@@ -235,6 +235,49 @@ fn check_wix() -> Result<()> {
     Ok(())
 }
 
+/// Embed only after the MSI sign hook. Verify again after the EXE sign hook.
+pub(super) fn setup(
+    root: &Path,
+    target: &Path,
+    payload: &Payload,
+    msi: &Path,
+    hook: super::sign::SignHook,
+) -> Result<()> {
+    let tools = target.join("release");
+    let exe = payload
+        .out
+        .join(format!("easytierpp-{}-x86_64-setup.exe", payload.version));
+    let run = |stub: &Path| -> Result<()> {
+        let mut cmd = Command::new(tools.join("pack.exe"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let status = cmd
+            .arg(stub)
+            .arg(msi)
+            .arg(&exe)
+            .arg(root.join("packaging/windows/setup/bootstrapper.toml"))
+            .arg(&payload.version)
+            .arg(msi_version(&payload.version)?)
+            .arg(service_rank(&payload.version)?)
+            .status()
+            .context("build tools/msi-bootstrapper into the same target directory first")?;
+        ensure!(status.success(), "Setup resource check failed: {status}");
+        Ok(())
+    };
+    run(&tools.join("stub.exe"))?;
+    super::sign::run(hook, &exe)?;
+    run(Path::new(if hook == super::sign::SignHook::Signtool {
+        "--verify-signed"
+    } else {
+        "--verify"
+    }))?;
+    println!("package: {}", exe.display());
+    Ok(())
+}
+
 /// Render the package definition and, unless `dry_run`, build the MSI.
 pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<Option<PathBuf>> {
     let (file_arch, wix_arch) = arch(&payload.triple)?;
