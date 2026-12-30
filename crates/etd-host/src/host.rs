@@ -262,7 +262,7 @@ async fn reclaim_existing_ledger(
         storage::ledger_exists(&layout.state)?,
         "ownership ledger missing; refusing unverified reclaim"
     );
-    let parts = ledger_parts(layout, helper, None).await?;
+    let parts = ledger_parts(layout, helper, false).await?;
     let result = reclaim_with(
         parts.ledger.as_ref(),
         parts.reclaim.as_ref(),
@@ -309,7 +309,7 @@ struct LedgerParts {
 async fn ledger_parts(
     layout: &HostLayout,
     helper: std::path::PathBuf,
-    startup: Option<HostMode>,
+    startup: bool,
 ) -> Result<LedgerParts> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let mut engine = ProcessKitEngine::with_console_helper(helper);
@@ -345,25 +345,17 @@ async fn ledger_parts(
         os.boot_id.current()?
     };
     let install_key = index.initialize(ledger_exists)?;
-    let path = layout.state.join(LEDGER);
-    let sqlite = Arc::new(match SqliteLedger::open(&path, boot.clone()).await {
-        Err(etd_sysfx::LedgerError::SchemaTooNew { .. }) if startup.is_some() => {
-            let mut defaults = etd_sysfx::HostSettings::default();
-            if startup == Some(HostMode::Service) {
-                defaults.allow_list = seed_entries(Vec::new())?;
-            }
-            SqliteLedger::open_with_options(
-                &path,
-                boot,
-                LedgerOptions {
-                    downgrade_defaults: Some(defaults),
-                    ..Default::default()
-                },
-            )
-            .await?
-        }
-        result => result?,
-    });
+    let sqlite = Arc::new(
+        SqliteLedger::open_with_options(
+            layout.state.join(LEDGER),
+            boot,
+            LedgerOptions {
+                allow_downgrade: startup,
+                ..Default::default()
+            },
+        )
+        .await?,
+    );
     let ledger: Arc<dyn Ledger> = if missing.is_some() {
         Arc::new(NoNewEffects(sqlite.clone()))
     } else {
@@ -425,7 +417,7 @@ async fn build_dependencies(
         boot_id,
         observer,
         fence,
-    } = ledger_parts(layout, layout.executable.clone(), startup.then_some(mode)).await?;
+    } = ledger_parts(layout, layout.executable.clone(), startup).await?;
     if mode == HostMode::User {
         storage::cleanup_user_core_orphans(&layout.cores)?;
     }

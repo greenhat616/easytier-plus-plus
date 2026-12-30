@@ -112,9 +112,9 @@ days.
   2 s busy timeout. Payloads are versioned JSON in typed rows; counters are decimal
   `TEXT`.
 - `PRAGMA user_version` is the schema version (currently 4). A newer version returns
-  `SchemaTooNew` unless the host explicitly requests a startup reset. On reset
-  the writer checkpoints the original, archives it in the private state tree
-  and atomically replaces it with a fresh database seeded with local defaults.
+  `SchemaTooNew` unless startup can decode the complete layout and all effects
+  are closed. The writer checkpoints and archives the original, then atomically
+  installs a re-encoded copy with its grants and high-water marks intact.
   Unreadable payloads still fail with `Unreadable`. Storage faults (disk full,
   read-only, locked, corrupt, I/O) are `Unavailable` and refuse new commits.
 - Completed tickets are scrubbed of their changes on open (they may contain old

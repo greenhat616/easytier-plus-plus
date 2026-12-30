@@ -48,7 +48,35 @@ async fn newer_schema_archived_only_on_host_startup() {
     let path = dir.path().join("ledger.sqlite");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE new_data (payload TEXT); INSERT INTO new_data VALUES ('fixture'); PRAGMA user_version=99;").unwrap();
+        conn.execute_batch(include_str!("../migrations/000_baseline.sql"))
+            .unwrap();
+        conn.execute_batch(FIXTURE).unwrap();
+    }
+    let ledger = SqliteLedger::open(&path, BootId("boot".into()))
+        .await
+        .unwrap();
+    ledger.close().await.unwrap();
+    let options = || sqlite::OpenOptions {
+        allow_downgrade: true,
+        ..Default::default()
+    };
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA user_version=99").unwrap();
+    }
+    assert!(matches!(
+        SqliteLedger::open_with_options(&path, BootId("boot".into()), options()).await,
+        Err(LedgerError::SchemaTooNew { .. })
+    ));
+    assert!(!dir.path().join("ledger-v99-1.bak").exists());
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM effects", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        conn.execute_batch("DELETE FROM effects").unwrap();
     }
     let before = std::fs::read(&path).unwrap();
     assert!(matches!(
@@ -72,40 +100,81 @@ async fn newer_schema_archived_only_on_host_startup() {
         SqliteLedger::open(&path, BootId("boot".into())).await,
         Err(LedgerError::SchemaTooNew { .. })
     ));
-    let defaults = HostSettings {
-        selected_core: Some("fixture".into()),
-        ..Default::default()
-    };
-    let ledger = SqliteLedger::open_with_options(
-        &path,
-        BootId("boot".into()),
-        sqlite::OpenOptions {
-            downgrade_defaults: Some(defaults.clone()),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(ledger.settings().await.unwrap(), defaults);
+    let ledger = SqliteLedger::open_with_options(&path, BootId("boot".into()), options())
+        .await
+        .unwrap();
+    assert!(ledger.settings().await.unwrap().allow_list.is_empty());
+    assert_eq!(
+        ledger.next_epoch(&"old-instance".into()).await.unwrap(),
+        Epoch(18)
+    );
     ledger.close().await.unwrap();
     let backup = dir.path().join("ledger-v99-2.bak/ledger.sqlite");
-    assert_eq!(std::fs::read(backup).unwrap(), before);
-    assert_ne!(std::fs::read(path).unwrap(), before);
+    // Checkpointing changes the SQLite journal header, not the archived rows.
+    let archived =
+        rusqlite::Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(
+        archived
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+            .unwrap(),
+        99
+    );
+    assert_eq!(
+        archived
+            .query_row("SELECT epoch FROM high_water", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "17"
+    );
+    assert!(std::fs::read(path).unwrap() != before);
+}
+
+#[tokio::test]
+async fn newer_unknown_ownership_table_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.sqlite");
+    SqliteLedger::open(&path, BootId("boot".into()))
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE future_effects(id INTEGER); PRAGMA user_version=99;")
+            .unwrap();
+    }
+    let options = sqlite::OpenOptions {
+        allow_downgrade: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        SqliteLedger::open_with_options(&path, BootId("boot".into()), options).await,
+        Err(LedgerError::SchemaTooNew { .. })
+    ));
+    assert!(!dir.path().join("ledger-v99-1.bak").exists());
 }
 
 #[tokio::test]
 async fn newer_schema_with_pinned_wal_is_not_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.sqlite");
+    SqliteLedger::open(&path, BootId("boot".into()))
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA user_version=99;
-        CREATE TABLE future(value INTEGER); INSERT INTO future VALUES(17);
-        BEGIN; SELECT * FROM future;",
+        INSERT INTO high_water VALUES('fixture','17');
+        BEGIN; SELECT * FROM high_water;",
     )
     .unwrap();
     let options = || sqlite::OpenOptions {
-        downgrade_defaults: Some(HostSettings::default()),
+        allow_downgrade: true,
         ..Default::default()
     };
     assert!(matches!(
@@ -122,7 +191,9 @@ async fn newer_schema_with_pinned_wal_is_not_replaced() {
         rusqlite::Connection::open(dir.path().join("ledger-v99-1.bak/ledger.sqlite")).unwrap();
     assert_eq!(
         backup
-            .query_row("SELECT value FROM future", [], |row| row.get::<_, i64>(0))
+            .query_row("SELECT CAST(epoch AS INTEGER) FROM high_water", [], |row| {
+                row.get::<_, i64>(0)
+            })
             .unwrap(),
         17
     );

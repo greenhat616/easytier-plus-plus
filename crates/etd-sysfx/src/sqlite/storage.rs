@@ -55,7 +55,7 @@ fn unreadable() -> LedgerError {
 
 // Reserve a new directory under the same private state root. A repeated
 // downgrade must never replace a previous backup, even after a crash.
-fn archive_ledger(path: &Path, version: u32, defaults: &HostSettings) -> Result<(), LedgerError> {
+fn archive_ledger(path: &Path, version: u32, state: &LedgerState) -> Result<(), LedgerError> {
     let failure =
         || LedgerError::Unavailable(StorageFault::Io("cannot archive newer ledger".into()));
     let name = path.file_name().ok_or_else(failure)?;
@@ -80,17 +80,17 @@ fn archive_ledger(path: &Path, version: u32, defaults: &HostSettings) -> Result<
                 }
                 let fresh = dir.join("replacement.tmp");
                 let (mut conn, original) = open(&fresh, &super::OpenOptions::default())?;
-                let mut state = original.clone();
-                state.settings = defaults.clone();
-                persist(&mut conn, &original, &state, &|_| {})?;
+                persist(&mut conn, &original, state, &|_| {})?;
                 checkpoint_truncate(&conn)?;
                 conn.close().map_err(|(_, error)| storage_error(error))?;
                 std::fs::rename(fresh, path).map_err(|_| failure())?;
-                tracing::warn!(
-                    version,
-                    index,
-                    "archived newer ledger and reset local state"
-                );
+                #[cfg(unix)]
+                for parent in [path.parent().ok_or_else(failure)?, &dir] {
+                    std::fs::File::open(parent)
+                        .and_then(|file| file.sync_all())
+                        .map_err(|_| failure())?;
+                }
+                tracing::warn!(version, index, "rebuilt compatible newer ledger");
                 return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -116,10 +116,22 @@ pub(super) fn open(
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(storage_error)?;
-    if version > VERSION
-        && !options.read_only
-        && let Some(defaults) = &options.downgrade_defaults
-    {
+    if version > VERSION && !options.read_only && options.allow_downgrade {
+        // Never turn unknown ownership, a pending effect or a revoked
+        // grant into an empty healthy ledger. Re-encode only known rows.
+        let incompatible = || LedgerError::SchemaTooNew {
+            found: version,
+            supported: VERSION,
+        };
+        validate_schema(&conn, VERSION).map_err(|_| incompatible())?;
+        let state = load(&conn, VERSION).map_err(|_| incompatible())?;
+        if state
+            .effects
+            .values()
+            .any(|effect| !effect.state.is_closed())
+        {
+            return Err(incompatible());
+        }
         // The host owns the writer lock. Fold committed WAL pages into the
         // main file and refuse to rotate while another connection holds it.
         checkpoint_truncate(&conn)?;
@@ -130,7 +142,7 @@ pub(super) fn open(
             return Err(LedgerError::Unavailable(StorageFault::Locked));
         }
         conn.close().map_err(|(_, error)| storage_error(error))?;
-        archive_ledger(path, version, defaults)?;
+        archive_ledger(path, version, &state)?;
         return open(path, options);
     }
     if version > VERSION {
