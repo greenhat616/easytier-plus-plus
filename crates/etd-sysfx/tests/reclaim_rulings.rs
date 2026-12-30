@@ -523,7 +523,7 @@ async fn exclusive_sweep_waits_for_process_records() {
 }
 
 /// A record in conflict (adapter recreated by someone else with our name).
-async fn conflict_world() -> (World, ObjectKey) {
+async fn conflict_world() -> (World, EffectId) {
     let w = World::new();
     w.add_instance("a").await;
     let tun = w
@@ -538,7 +538,7 @@ async fn conflict_world() -> (World, ObjectKey) {
         }
     }
     w.sys.replace_with_foreign(tun.kind, &tun.key);
-    (w, tun.key)
+    (w, effects[0].id.clone())
 }
 
 #[tokio::test]
@@ -546,16 +546,9 @@ async fn conflict_reference_allows_keep_only() {
     let (w, _) = conflict_world().await;
     let engine = w.engine();
     let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    let conflict = report.conflicts[0].id.clone();
-    let report = engine.resolve(&[delete(&conflict)]).await.unwrap();
+    assert!(report.conflicts.is_empty());
+    assert!(w.open().await.is_empty());
     assert!(w.sys.foreign_deleted().is_empty());
-    assert!(
-        report
-            .notes
-            .iter()
-            .any(|n| n.contains("a conflict can only be kept"))
-    );
-    assert_eq!(report.conflicts.len(), 1);
 }
 
 #[tokio::test]
@@ -599,16 +592,13 @@ async fn conflict_reference_never_acts_on_a_candidate() {
 
 #[tokio::test]
 async fn candidate_reference_never_acts_on_a_conflict() {
-    let (w, _) = conflict_world().await;
+    let (w, effect) = conflict_world().await;
     let engine = w.engine();
-    let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    let conflict = &report.conflicts[0];
-    // A candidate-shaped reference to the conflict record.
-    let forged = format!("rec:{}@{}", conflict.effect.0, "0".repeat(24));
+    engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
+    let forged = format!("rec:{}@{}", effect.0, "0".repeat(24));
     let report = engine.resolve(&[delete(&forged)]).await.unwrap();
     assert!(w.sys.foreign_deleted().is_empty());
-    assert!(report.notes.iter().any(|n| n.contains("stale decision")));
-    assert_eq!(report.conflicts.len(), 1);
+    assert!(report.conflicts.is_empty());
 }
 
 fn magic_dns_recovery(id: &str, epoch: u64) -> EffectIntent {

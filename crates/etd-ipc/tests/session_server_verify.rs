@@ -1,5 +1,5 @@
 //! The UI side of the elevated session pipe: `CurrentUserElevated` accepts
-//! only the current user's elevated etd-host and writes nothing to anything
+//! only a verified elevated etd-host in the client's session and writes nothing to anything
 //! else (ES1). The unreadable-token case is a unit test of the seam
 //! `elevated_session_peer` in `platform::windows::identity`.
 #![cfg(windows)]

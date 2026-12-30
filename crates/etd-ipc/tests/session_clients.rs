@@ -8,7 +8,7 @@ mod session_support;
 mod windows_account;
 use common::*;
 use etd_ipc::{
-    HostForm, Listener, ListenerPolicy,
+    HostForm, Listener, ListenerPolicy, OsUserId,
     platform::{LocalListener, current_user},
 };
 use session_support::*;

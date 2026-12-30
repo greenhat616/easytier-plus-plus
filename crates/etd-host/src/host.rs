@@ -1,6 +1,6 @@
 //! Composition root: all OS work is performed by the adapters it assembles.
 use crate::storage::{self, FileIndex};
-use crate::unavailable::{BlockedDriver, FirewallGated, MissingNative, NoNewEffects};
+use crate::unavailable::{BlockedDriver, MissingNative, NoNewEffects};
 use anyhow::{Context, Result, bail, ensure};
 use etd_contract::{
     AllowEntry, HostMode, Role,
@@ -10,7 +10,6 @@ use etd_core_api::CoreDriver;
 use etd_core_easytier::EasyTierDriver;
 use etd_host_core::{
     api::{HostDeps, HostDirs},
-    auth::allow_list::AllowListAuthorizer,
     core_store::manifest::ManifestCoreStore,
     reclaimers::host_reclaimers_with_identity,
 };
@@ -94,12 +93,12 @@ fn layout(mode: HostMode) -> Result<HostLayout> {
             Ok(NativeHostFilesystem.user_layout(None, runtime.as_deref())?)
         }
         // Only an elevated administrator's token gets a layout: the
-        // directories come from ProgramData and the token's own SID.
+        // directories come from ProgramData and the interactive account SID.
         HostMode::ElevatedSession => {
             #[cfg(windows)]
             {
-                let token = etd_sysfx_os::service::elevated_session_token()?;
-                Ok(NativeHostFilesystem.session_layout(&token.sid)?)
+                etd_sysfx_os::service::elevated_session_token()?;
+                Ok(NativeHostFilesystem.session_layout(&desktop_sid()?)?)
             }
             #[cfg(unix)]
             bail!("the elevated session host is Windows-only")
@@ -118,6 +117,14 @@ fn host_form(mode: HostMode) -> Result<HostForm> {
     })
 }
 
+#[cfg(windows)]
+fn desktop_sid() -> Result<String> {
+    match platform::desktop_user()? {
+        OsUserId::WindowsSid(sid) => Ok(sid),
+        _ => bail!("Windows session SID unavailable"),
+    }
+}
+
 fn endpoint(mode: HostMode, layout: &HostLayout) -> Result<Endpoint> {
     #[cfg(windows)]
     {
@@ -130,7 +137,7 @@ fn endpoint(mode: HostMode, layout: &HostLayout) -> Result<Endpoint> {
             HostMode::Service => Ok(Endpoint::NamedPipe(etd_ipc::SERVICE_PIPE_NAME.into())),
             HostMode::User => Ok(Endpoint::NamedPipe(etd_ipc::user_pipe_name(&user_sid()?))),
             HostMode::ElevatedSession => {
-                Ok(Endpoint::NamedPipe(session::endpoint_name(&user_sid()?)))
+                Ok(Endpoint::NamedPipe(session::endpoint_name(&desktop_sid()?)))
             }
             HostMode::Unspecified => bail!("unsupported host mode"),
         }
@@ -162,6 +169,7 @@ fn os_config(layout: &HostLayout) -> OsConfig {
 fn prepare(mode: HostMode, layout: &HostLayout) -> Result<()> {
     match mode {
         HostMode::User => {
+            #[cfg(unix)]
             ensure!(
                 !NativeServiceManager.entry_is_elevated()?,
                 "an elevated token cannot operate a user host; use the installed system service instead"
@@ -195,12 +203,6 @@ fn profile_env(profile: &std::path::Path) -> Vec<(std::ffi::OsString, std::ffi::
         ));
     }
     env
-}
-
-/// The account a host form serves and, for the elevated session, its
-/// Windows session (peers must share it).
-fn host_owner(mode: HostMode) -> Result<(Option<OsUserId>, Option<u32>)> {
-    serving::host_owner(mode).map_err(Into::into)
 }
 
 struct Dependencies {
@@ -415,13 +417,6 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
     }
     let driver: Arc<dyn CoreDriver> = match &missing {
         Some(reason) => Arc::new(BlockedDriver(reason.clone())),
-        // Only privileged hosts own firewall rule records.
-        None if matches!(mode, HostMode::Service | HostMode::ElevatedSession) => {
-            Arc::new(FirewallGated {
-                inner: EasyTierDriver,
-                supported: firewall_cleanup_supported,
-            })
-        }
         None => Arc::new(EasyTierDriver),
     };
     let trusted = storage::trusted_cores(&layout.cores)?;
@@ -448,8 +443,7 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
     } else {
         store
     });
-    let (owner, session) = host_owner(mode)?;
-    let authorizer = Arc::new(AllowListAuthorizer::new(mode, owner).with_session(session));
+    let authorizer = Arc::new(serving::host_authorizer(mode)?);
     authorizer.load(ledger.as_ref()).await?;
     let host = Arc::new(HostDeps {
         mode,
@@ -515,115 +509,6 @@ impl HostExit {
             release(lock, quiescent);
         }
         self.result
-    }
-}
-
-/// Whether this host can clean up firewall rules (Windows: a listed build
-/// or a passed self-check; elsewhere there are none to clean up). `Err`:
-/// what the user is told when a network with firewall rules is not started;
-/// the technical reason goes to the log.
-fn firewall_cleanup_supported() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        etd_sysfx_os::windows::firewall_cleanup_supported()
-            .map(|_| ())
-            .map_err(|error| {
-                tracing::warn!(stage = "firewall.launch_refused", %error, "a launch with firewall rules is refused");
-                match error {
-                    etd_sysfx_os::OsError::Os { message, .. } => firewall_refusal(&message),
-                    other => other.to_string(),
-                }
-            })
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(())
-    }
-}
-
-/// The cause a firewall error's message starts with and the Windows build
-/// it names: `fw_<reason> build=<digits> ...: <details>` (etd-sysfx-os,
-/// `windows::firewall_cleanup_supported`).
-#[cfg_attr(not(windows), allow(dead_code))]
-fn firewall_cause(message: &str) -> Option<(&str, Option<&str>)> {
-    fn word(w: &str) -> &str {
-        w.trim_end_matches(':')
-    }
-    let reason = message
-        .split_whitespace()
-        .map(word)
-        .find(|w| w.starts_with("fw_"))
-        .filter(|w| w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))?;
-    let build = message
-        .split_whitespace()
-        .find_map(|w| word(w).strip_prefix("build="))
-        .filter(|b| !b.is_empty() && b.bytes().all(|b| b.is_ascii_digit()));
-    Some((reason, build))
-}
-
-/// What a firewall error says after its reason code, `build=` and
-/// `rule="…"`: the first line of `<details>` in
-/// `fw_<reason> build=<n> rule="<name>": <details>`. The same matching as
-/// etd-app `cleanup_report::firewall_details` (no crate both may share; each
-/// side has its test).
-#[cfg_attr(not(windows), allow(dead_code))]
-fn firewall_details<'a>(message: &'a str, reason: &str) -> Option<&'a str> {
-    let rest = &message[message.find(reason)? + reason.len()..];
-    // A rule name is quoted and may hold ": ".
-    let rest = match rest.find("rule=\"") {
-        Some(at) => {
-            let name = &rest[at + "rule=\"".len()..];
-            &name[name.find('"')? + 1..]
-        }
-        None => rest,
-    };
-    let details = rest.split_once(": ")?.1.lines().next()?.trim();
-    (!details.is_empty()).then_some(details)
-}
-
-/// Why a network that needs firewall rules was not started, for the user
-/// (doc#27 section 8). An error without a known cause is shown as it is.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn firewall_refusal(message: &str) -> String {
-    match firewall_cause(message) {
-        Some(("fw_unavailable", build)) => format!(
-            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
-             this Windows version{}, so it wasn't started.",
-            build.map(|b| format!(" (build {b})")).unwrap_or_default()
-        ),
-        Some(("fw_service_stopped", _)) => "The Windows Defender Firewall service isn't running, \
-             so this network's firewall rules can't be managed. Start that service and try again."
-            .into(),
-        Some(("fw_check_interrupted", _)) => {
-            "The check of Windows Firewall was interrupted. Try again.".into()
-        }
-        // In the PowerShell fallback a request may have been carried out
-        // before the time ran out: say what is not known.
-        Some(("fw_timeout", _))
-            if firewall_details(message, "fw_timeout")
-                .is_some_and(|d| d.contains("PowerShell")) =>
-        {
-            "PowerShell didn't finish managing firewall rules in time, so it isn't known whether \
-             they were changed. Try again; the next attempt checks again."
-                .into()
-        }
-        Some(("fw_timeout", _)) => "Windows Firewall didn't answer in time. Try again.".into(),
-        Some(("fw_powershell_failed", _)) => {
-            let details = firewall_details(message, "fw_powershell_failed").unwrap_or_default();
-            if details.contains("the host ended PowerShell") {
-                "PowerShell was stopped while it was managing firewall rules, so it isn't known \
-                 whether they were changed. Try again."
-                    .into()
-            } else if let Some((_, why)) = details.split_once(" is not started: ") {
-                format!(
-                    "PowerShell wasn't used to manage firewall rules because it failed \
-                     Easytier++'s safety check of its files: {why}."
-                )
-            } else {
-                format!("Firewall rules couldn't be managed through PowerShell: {details}")
-            }
-        }
-        _ => message.to_owned(),
     }
 }
 
@@ -1001,8 +886,6 @@ fn logging(layout: &HostLayout) -> Result<tracing_appender::non_blocking::Worker
 pub fn doctor() -> Result<()> {
     println!("Easytier++ host {}", VERSION);
     for mode in [HostMode::User, HostMode::Service] {
-        // An elevated doctor gets no user layout: the user folder is never
-        // resolved for an elevated token.
         let layout = match layout(mode) {
             Ok(layout) => layout,
             Err(error) => {
@@ -1020,44 +903,9 @@ pub fn doctor() -> Result<()> {
             Err(error) => println!("  platform adapters unavailable: {error}"),
         }
     }
-    // The first call may take a few seconds: an unlisted build is
-    // self-checked (read-only) in a child process.
     #[cfg(windows)]
-    println!(
-        "{}",
-        firewall_cleanup_line(etd_sysfx_os::windows::firewall_cleanup_supported())
-    );
+    println!("Firewall cleanup: Windows Firewall COM");
     Ok(())
-}
-
-/// Doctor's firewall cleanup line (doc#27 section 8): supported, as a listed
-/// build or by the self-check with its counts; the PowerShell fallback,
-/// with the shell and the reason the native path is not used, and its risk
-/// on a second line; not available, when the rule layout does not read
-/// this build and there is no fallback; or undetermined, when the question
-/// could not be answered this time (a stopped service, an interrupted
-/// check). The self-check is read-only and needs no administrator rights.
-#[cfg(windows)]
-fn firewall_cleanup_line(support: Result<String, etd_sysfx_os::OsError>) -> String {
-    use etd_sysfx_os::OsError;
-    match support {
-        Ok(accepted_by)
-            if accepted_by.starts_with(etd_sysfx_os::windows::FIREWALL_FALLBACK_PREFIX) =>
-        {
-            format!(
-                "Firewall cleanup: {accepted_by}
-{FIREWALL_FALLBACK_RISK}"
-            )
-        }
-        Ok(accepted_by) => format!("Firewall cleanup: supported ({accepted_by})"),
-        Err(OsError::Os { message, .. })
-            if matches!(firewall_cause(&message), Some(("fw_unavailable", _))) =>
-        {
-            format!("Firewall cleanup: not available: {message}")
-        }
-        Err(OsError::Os { message, .. }) => format!("Firewall cleanup: undetermined: {message}"),
-        Err(error) => format!("Firewall cleanup: undetermined: {error}"),
-    }
 }
 
 fn entry(id: Id, role: Role) -> AllowEntry {
@@ -1559,7 +1407,7 @@ enum Standing {
     /// A shared driver service that already existed or belongs to other
     /// software (a purge).
     PreexistingDriver,
-    /// Swept outside a purge by our product prefix or a shared name only:
+    /// Swept by our product prefix or a shared name only:
     /// possibly another installation's or other software's.
     NotProvenOurs,
 }
@@ -1573,17 +1421,6 @@ enum Standing {
 fn not_proven_ours(candidate: &Candidate) -> bool {
     candidate.source == CandidateSource::Swept(etd_sysfx::FoundBy::PrefixOnly)
         && candidate.kind != EffectKind::WinProgramFirewallRule
-}
-
-/// Upstream EasyTier's MagicDNS recovery key, found by the sweep with no
-/// record of ours naming it (an open record would have located it). Like a
-/// swept shared driver, a purge lists it and leaves it in place: we never
-/// delete it, so waiting on it could never end (topic#51 msg#2306). Our own
-/// MagicDNS record (a planned record) is handled as before.
-fn swept_magic_dns(candidate: &Candidate) -> bool {
-    candidate.kind == EffectKind::WinMagicDnsRecovery
-        && candidate.scope.is_none()
-        && matches!(candidate.source, CandidateSource::Swept(_))
 }
 
 /// How a candidate was found, as a person reads it.
@@ -1685,7 +1522,7 @@ const IMAGE_LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::from_sec
 /// services (Product scope): we never delete one, so a candidate (ruling
 /// topic#40 msg#1279) and a conflict, a driver that already existed or
 /// belongs to other software (msg#1453), are listed and their records
-/// closed. Outside a purge only what this ledger owns or can prove is judged
+/// closed. Only what this ledger owns or can prove is judged
 /// (the ES ownership rule, topic#51 msg#2302): a swept object
 /// [`not_proven_ours`] is listed and left in place, and stays in the Reclaim
 /// Report for an administrator. Any other candidate, any other conflict, any
@@ -1700,13 +1537,8 @@ fn reclaim_outcome(
     let (shared, candidates): (Vec<_>, Vec<_>) = report.candidates.iter().partition(|c| {
         purge && (shared_driver(c.kind, c.scope.as_ref()) || swept_shared_driver(c))
     });
-    let (unproven, candidates): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|c| {
-        if purge {
-            swept_magic_dns(c)
-        } else {
-            not_proven_ours(c)
-        }
-    });
+    let (unproven, candidates): (Vec<_>, Vec<_>) =
+        candidates.into_iter().partition(|c| not_proven_ours(c));
     let (preexisting, conflicts): (Vec<_>, Vec<_>) = report.conflicts.iter().partition(|c| {
         purge
             && record(&c.effect).is_some_and(|e| {
@@ -1851,27 +1683,7 @@ fn print_report(report: &ReclaimReport) {
     for note in &report.notes {
         println!("  {note}");
     }
-    #[cfg(windows)]
-    if let Some(fallback) = etd_sysfx_os::windows::firewall_fallback_active() {
-        println!("  {}", firewall_fallback_note(&fallback));
-    }
 }
-
-/// What a reclaim says when firewall rules went through the PowerShell
-/// fallback (doc#27 section 8): which shell, and why not the native path.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn firewall_fallback_note(fallback: &str) -> String {
-    format!("Firewall rules were handled through PowerShell on this Windows version: {fallback}")
-}
-
-/// What the PowerShell fallback means, for whoever reads doctor (doc#27
-/// section 5.3, human ruling msg#2390; the full text, and why the elevated
-/// session host does not use it, is in etd-sysfx-os/docs/platforms.md).
-#[cfg_attr(not(windows), allow(dead_code))]
-const FIREWALL_FALLBACK_RISK: &str = "  Windows Firewall rules are listed and removed through PowerShell on this Windows \
-     version, in the system service only. PowerShell then runs as SYSTEM: whoever can change \
-     PowerShell's own files or the machine-wide settings it reads, which takes an \
-     administrator, decides what it does.";
 
 pub async fn reclaim(mode: HostMode, _all: bool, purge: bool, all_users: bool) -> Result<()> {
     ensure!(
@@ -2339,173 +2151,6 @@ mod packaged_runtime_tests {
 }
 
 #[cfg(test)]
-mod firewall_text_tests {
-    use super::*;
-
-    #[test]
-    fn a_firewall_error_names_its_cause_and_build() {
-        assert_eq!(
-            firewall_cause("fw_unavailable build=26300: the rules cannot be read"),
-            Some(("fw_unavailable", Some("26300")))
-        );
-        // As a sweep reports it, behind other words.
-        assert_eq!(
-            firewall_cause(
-                "Windows sweep class firewall failed: Windows error -1: fw_rule_damaged \
-                 rule=\"EasyTier build=7\": status"
-            ),
-            Some(("fw_rule_damaged", None))
-        );
-        assert_eq!(
-            firewall_cause("fw_timeout: a firewall call exceeded 10s"),
-            Some(("fw_timeout", None))
-        );
-        for none in ["", "FWOpenPolicyStore failed", "fw_Bad: x", "fw_1: x"] {
-            assert_eq!(firewall_cause(none), None, "{none}");
-        }
-    }
-
-    /// doc#27 section 8: what a refused launch says.
-    #[test]
-    fn a_refused_launch_says_what_the_user_can_do() {
-        assert_eq!(
-            firewall_refusal("fw_unavailable build=26300: T=400 X=90"),
-            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
-             this Windows version (build 26300), so it wasn't started."
-        );
-        assert_eq!(
-            firewall_refusal("fw_unavailable: FirewallAPI.dll lacks FWEnumFirewallRules"),
-            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
-             this Windows version, so it wasn't started."
-        );
-        assert_eq!(
-            firewall_refusal("fw_powershell_failed build=26300: the shell ended (exit 1)"),
-            "Firewall rules couldn't be managed through PowerShell: the shell ended (exit 1)"
-        );
-        assert_eq!(
-            firewall_refusal("fw_service_stopped: FWOpenPolicyStore failed (status 1722)"),
-            "The Windows Defender Firewall service isn't running, so this network's firewall \
-             rules can't be managed. Start that service and try again."
-        );
-        assert_eq!(
-            firewall_refusal("fw_check_interrupted build=26300: the check did not finish"),
-            "The check of Windows Firewall was interrupted. Try again."
-        );
-        assert_eq!(
-            firewall_refusal("fw_timeout: a firewall call exceeded 20s"),
-            "Windows Firewall didn't answer in time. Try again."
-        );
-        // The PowerShell fallback: what happened, in plain words.
-        assert_eq!(
-            firewall_refusal(
-                "fw_timeout: the time for this firewall operation was used up; nothing more was asked of PowerShell"
-            ),
-            "PowerShell didn't finish managing firewall rules in time, so it isn't known whether \
-             they were changed. Try again; the next attempt checks again."
-        );
-        assert_eq!(
-            firewall_refusal(
-                "fw_powershell_failed rule=\"EasyTier a: b\": the host ended PowerShell while this firewall operation ran; nothing more was asked of it"
-            ),
-            "PowerShell was stopped while it was managing firewall rules, so it isn't known \
-             whether they were changed. Try again."
-        );
-        assert_eq!(
-            firewall_refusal(
-                r"fw_powershell_failed: C:\Program Files\PowerShell\7\pwsh.exe is not started: C:\Program Files\PowerShell\7 is not protected from non-administrators: Users may write"
-            ),
-            "PowerShell wasn't used to manage firewall rules because it failed Easytier++'s safety \
-             check of its files: C:\\Program Files\\PowerShell\\7 is not protected from \
-             non-administrators: Users may write."
-        );
-        assert_eq!(
-            firewall_details(
-                "fw_rule_changed rule=\"x: y\": name differs\nmore",
-                "fw_rule_changed"
-            ),
-            Some("name differs")
-        );
-        // No technical detail in any of them.
-        for message in [
-            "fw_unavailable build=26300: status 0xc0000005",
-            "fw_service_stopped: status 1722",
-            "fw_check_interrupted build=1: status 0x1",
-            "fw_timeout: 10s",
-        ] {
-            let text = firewall_refusal(message);
-            assert!(!text.contains("status") && !text.contains("fw_"), "{text}");
-        }
-        // An unknown cause is shown as it is.
-        assert_eq!(
-            firewall_refusal("the firewall thread is shut down"),
-            "the firewall thread is shut down"
-        );
-    }
-}
-
-#[cfg(all(test, windows))]
-mod doctor_tests {
-    use super::*;
-    use etd_sysfx_os::OsError;
-
-    #[test]
-    fn the_firewall_cleanup_line_says_how_the_build_was_accepted_or_why_not() {
-        let failed = |message: &str| {
-            Err(OsError::Os {
-                code: -1,
-                message: message.into(),
-            })
-        };
-        assert_eq!(
-            firewall_cleanup_line(Ok("listed".into())),
-            "Firewall cleanup: supported (listed)"
-        );
-        assert_eq!(
-            firewall_cleanup_line(Ok("self-checked: T=412 X=0 U=410 R=410 C=398 A=398".into())),
-            "Firewall cleanup: supported (self-checked: T=412 X=0 U=410 R=410 C=398 A=398)"
-        );
-        // The fallback is named with its shell and its reason, and the risk
-        // follows on a line of its own.
-        let fallback = r"PowerShell fallback (pwsh 7.5.2, C:\Program Files\PowerShell\pwsh.exe): the firewall rules of this Windows build cannot be read reliably: too few";
-        let line = firewall_cleanup_line(Ok(fallback.into()));
-        let mut lines = line.lines();
-        assert_eq!(
-            lines.next(),
-            Some(format!("Firewall cleanup: {fallback}").as_str())
-        );
-        let risk = lines.next().unwrap();
-        assert!(
-            risk.starts_with("  ") && risk.contains("runs as SYSTEM"),
-            "{risk}"
-        );
-        assert_eq!(lines.next(), None);
-        assert_eq!(
-            firewall_fallback_note(fallback),
-            format!(
-                "Firewall rules were handled through PowerShell on this Windows version: {fallback}"
-            )
-        );
-        let unreadable = "fw_unavailable build=26300: the rules read disagree with the registry";
-        assert_eq!(
-            firewall_cleanup_line(failed(unreadable)),
-            format!("Firewall cleanup: not available: {unreadable}")
-        );
-        // What may pass is undetermined, never "not available".
-        for passing in [
-            "fw_service_stopped: FWOpenPolicyStore failed (status 1722)",
-            "fw_check_interrupted build=26300: the check did not finish within 10 s",
-            "fw_timeout: a firewall call exceeded 20s; its outcome is indeterminate",
-            "the firewall thread is shut down",
-        ] {
-            assert_eq!(
-                firewall_cleanup_line(failed(passing)),
-                format!("Firewall cleanup: undetermined: {passing}")
-            );
-        }
-    }
-}
-
-#[cfg(test)]
 mod resume_owned_tests {
     use super::*;
 
@@ -2918,8 +2563,8 @@ mod reclaim_outcome_tests {
         let left = reclaim_outcome(&both, std::slice::from_ref(&held), true).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].record.as_deref(), Some("c7"));
-        // Only the shared names, in a purge.
-        assert!(reclaim_outcome(&report(vec![swept("tap0901")]), &[], true).is_err());
+        // A prefix alone cannot prove ownership.
+        assert!(reclaim_outcome(&report(vec![swept("tap0901")]), &[], true).is_ok());
     }
 
     fn swept_by(origin: etd_sysfx::FoundBy, kind: EffectKind, key: ObjectKey) -> Candidate {
@@ -2945,7 +2590,7 @@ mod reclaim_outcome_tests {
     /// MagicDNS key. Outside a purge, what only our prefix or a shared name
     /// points at is listed, left in place and does not block (msg#2302).
     #[tokio::test]
-    async fn outside_a_purge_objects_not_proven_ours_are_listed_and_do_not_block() {
+    async fn objects_not_proven_ours_are_listed_and_do_not_block() {
         use etd_sysfx::FoundBy;
         let prefixed_rule = ObjectKey::Rule {
             name: "EasyTier etd0a1b2c3d - Inbound".into(),
@@ -2988,8 +2633,7 @@ mod reclaim_outcome_tests {
             "{magic}"
         );
 
-        // A purge stays strict: a non-driver object found by prefix blocks.
-        assert!(reclaim_outcome(&found, &[], true).is_err());
+        assert_eq!(reclaim_outcome(&found, &[], true).unwrap().len(), 3);
     }
 
     #[test]
@@ -3035,10 +2679,9 @@ mod reclaim_outcome_tests {
     /// A purge (the MSI uninstall, a service install draining session
     /// roots) on the smoke machine: upstream EasyTier's MagicDNS key, with no
     /// record of ours, is listed and left in place like a swept shared
-    /// driver; a same-prefix interface (tier3's fixture tunnel) and our own
-    /// recorded MagicDNS key still block (topic#51 msg#2306).
+    /// driver or prefix-only interface. Recorded objects still block.
     #[test]
-    fn a_purge_leaves_an_unrecorded_magic_dns_key_but_not_a_prefixed_interface() {
+    fn purge_leaves_unrecorded_objects_in_place() {
         use etd_sysfx::FoundBy;
         let magic = swept_by(
             FoundBy::PrefixOnly,
@@ -3060,18 +2703,12 @@ mod reclaim_outcome_tests {
                 guid: None,
             },
         );
-        let error = reclaim_outcome(&report(vec![magic, tunnel]), &[], true)
-            .unwrap_err()
-            .to_string();
-        assert!(error.starts_with("reclaim incomplete"), "{error}");
-        assert!(
-            error.contains(&format!(
-                "blocking: candidate {} interface etd-fixture; found by the product prefix",
-                EffectKind::WinTunAdapter
-            )),
-            "{error}"
+        assert_eq!(
+            reclaim_outcome(&report(vec![magic, tunnel]), &[], true)
+                .unwrap()
+                .len(),
+            2
         );
-        assert!(!error.contains("MagicDNS"), "{error}");
 
         // Our own MagicDNS record, present without its identity.
         let scope = EffectScope::Instance {
@@ -3244,8 +2881,8 @@ mod epoch_config_tests {
             .await
             .unwrap();
         if replaced {
-            assert!(matches!(report.outcome, GenerationOutcome::Quarantined(_)));
-            assert_eq!(engine.report().await.unwrap().conflicts.len(), 1);
+            assert_eq!(report.outcome, GenerationOutcome::Closed);
+            assert!(engine.report().await.unwrap().conflicts.is_empty());
             assert_eq!(
                 std::fs::read(dir.join("config.toml")).unwrap(),
                 b"another epoch"
@@ -3528,7 +3165,7 @@ mod purge_flow_tests {
     }
 
     #[tokio::test]
-    async fn any_other_leftover_still_blocks_the_purge() {
+    async fn foreign_prefix_does_not_block_purge() {
         let m = Machine::new();
         m.created("wintun").await;
         // A non-shared object the sweep reports, with no record.
@@ -3539,7 +3176,7 @@ mod purge_flow_tests {
                 guid: None,
             },
         );
-        assert!(m.purge().await.is_err());
+        m.purge().await.unwrap();
         m.untouched(&["wintun"]);
     }
 }

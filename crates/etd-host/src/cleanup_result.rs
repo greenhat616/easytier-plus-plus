@@ -325,14 +325,7 @@ pub fn publish(nonce: &str, result: &anyhow::Result<()>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
-    let document = render(
-        nonce,
-        exit_code,
-        causes(result),
-        left,
-        etd_sysfx_os::windows::firewall_fallback_active(),
-        RESULT_LIMIT,
-    );
+    let document = render(nonce, exit_code, causes(result), left, None, RESULT_LIMIT);
     if let Err(error) = NativeHostFilesystem.write_cleanup_result(&document) {
         eprintln!("edpp-host: the clean-up result for the app was not written: {error}");
     }

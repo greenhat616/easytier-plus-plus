@@ -188,7 +188,27 @@ jobs:
         if: runner.os == 'Windows'
         env:
           ETD_IPC_CI_ACCOUNTS: '1'
-        run: cargo nextest run --locked --profile privileged -p etd-ipc --run-ignored only --test session_pipe_acl --test session_clients --test session_server_verify --test single_instance_elevated --no-fail-fast --success-output immediate
+        run: cargo nextest run --locked --profile privileged -p etd-ipc --run-ignored only --lib --test session_pipe_acl --test session_clients --test session_server_verify --test single_instance_elevated --no-fail-fast --success-output immediate
+      - name: Verify the firewall adapter with invalid user COM registrations
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = [guid]::NewGuid().ToString('N')
+          $env:ETD_GATE_PROGRAM = "C:\etd-gate-$tag\core.exe"
+          $env:ETD_GATE_NAME = "EasyTier $env:ETD_GATE_PROGRAM (Inbound)"
+          $env:ETD_GATE_RULE = "etd-gate-$tag"
+          New-NetFirewallRule -Name $env:ETD_GATE_RULE -DisplayName $env:ETD_GATE_NAME -Direction Inbound -Program $env:ETD_GATE_PROGRAM -Action Allow | Out-Null
+          try {
+            & .github/scripts/es2n-plant.ps1 -Com
+            try {
+              cargo nextest run --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_native_parity -E 'test(=native_under_plants)'
+              if ($LASTEXITCODE -ne 0) { throw 'Firewall COM regression' }
+            } finally {
+              & .github/scripts/es2n-plant.ps1 -Remove
+            }
+          } finally {
+            Remove-NetFirewallRule -Name $env:ETD_GATE_RULE -ErrorAction SilentlyContinue
+          }
       - name: Elevated session fence on Windows (administrator runner)
         if: runner.os == 'Windows'
         run: cargo nextest run --locked --profile privileged -p etd-sysfx-os --run-ignored only --test windows_fence -E 'test(session_fence)' --no-fail-fast --success-output immediate
@@ -200,12 +220,6 @@ jobs:
       - name: Elevated session host on Windows (administrator runner)
         if: runner.os == 'Windows'
         run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test session_e2e --success-output immediate
-      # doc#27: the self-check of an unlisted Windows build with the real
-      # FirewallAPI.dll: its child process, the image pin and the job.
-      # Read-only; the build is treated as unlisted by a fixture knob.
-      - name: Firewall self-check on Windows
-        if: runner.os == 'Windows'
-        run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck --no-fail-fast --success-output immediate
       # ES4: the UI's direct start from an elevated UI (the runner's token is
       # elevated); the test runs target\debug\edpp-host.exe, built above.
       - name: Elevated session started by an elevated UI on Windows (administrator runner)

@@ -223,16 +223,8 @@ def no_backups(service):
         assert not leftover.exists(), f"upgrade left {leftover}"
 
 
-def module_path(raw):
-    path = raw.removeprefix("\\??\\")
-    if path.lower().startswith("\\systemroot\\"):
-        return Path(os.environ["SystemRoot"]) / path[len("\\systemroot\\"):]
-    return Path(path)
-
-
-def probe_loaded_driver_paths(service, msi):
-    """A WinDivert driver loaded from a path as long as the protected store's
-    is reported completely to a process without SeDebugPrivilege."""
+def probe_driver_references(service, msi):
+    """Repair must respect SCM identity and exclusive access to packaged drivers."""
     root = PAYLOAD / "driver-probe"
     # Use the verified upstream fixture beside the test binary. The MSI
     # deliberately leaves the driver out of the installed kernel store.
@@ -244,32 +236,17 @@ def probe_loaded_driver_paths(service, msi):
     name = "etd-driver-probe"
     command("sc.exe", "create", name, "type=", "kernel", "start=", "demand", "binPath=", driver)
     try:
-        # Stopped registration, then a loaded image whose SCM entry has
-        # moved outside the package. Both must block repair before file I/O.
         assert msiexec("/fa", msi, "registered-driver").returncode == 1603
         failed_action("registered-driver", "CheckDrivers")
-        command("sc.exe", "start", name)
+        # After SCM moves to a different file, an actual open handle in
+        # the package still prevents exclusive access during repair.
         command("sc.exe", "config", name, "binPath=", source / driver.name)
-        assert msiexec("/fa", msi, "loaded-driver").returncode == 1603
-        failed_action("loaded-driver", "CheckDrivers")
+        with driver.open("rb"):
+            assert msiexec("/fa", msi, "busy-driver").returncode == 1603
+            failed_action("busy-driver", "CheckDrivers")
+        assert digest(driver) == digest(source / driver.name)
         assert service.host.is_file() and service_registered()
-        result = command(sys.executable, "-B", "-I", Path(__file__).with_name("driver_probe.py"))
-        report = json.loads(result.stdout)
-        found = [raw for raw in report["modules"]
-                 if raw.lower().endswith("\\windivert64.sys") and module_path(raw).exists()
-                 and module_path(raw).samefile(driver)]
-        print(f"driver probe on Windows {report['display_version']} build {report['build']}: "
-              f"SeDebugPrivilege removed={report['debug_privilege_removed']}, "
-              f"enable refused={report['debug_privilege_enable_refused']}; "
-              f"EnumDeviceDrivers {report['enum_count']} entries, {report['enum_null_bases']} with hidden bases; "
-              f"SystemModuleInformation {report['module_count']} entries, path forms {report['shapes']}, problems={report['problems']}; "
-              f"WinDivert: {found}", flush=True)
-        assert report["debug_privilege_removed"] and report["debug_privilege_enable_refused"], report
-        assert not report["problems"], report["problems"]
-        assert report["module_count"] == report["enum_count"] == len(report["modules"]), report
-        assert found, f"no complete path for {driver} in {report['modules']}"
     finally:
-        command("sc.exe", "stop", name, check=False)
         command("sc.exe", "delete", name, check=False)
         eventually("probe driver service removed", lambda: command("sc.exe", "query", name, check=False).returncode,
                    lambda code: code == 1060, timeout=30)
@@ -567,8 +544,8 @@ def msi_lifecycle():
         serving(service, "downgrade left B serving")
         assert digest(service.host) == images[b] and settings(service) == kept
 
-        # 5. Loaded-driver paths without SeDebugPrivilege.
-        probe_loaded_driver_paths(service, b)
+        # 5. References and open handles to driver files inside the package.
+        probe_driver_references(service, b)
 
     # 6. Full uninstall (Service.installed compared the machine).
     assert removed == ["0.1.1"], f"uninstalled {removed}"

@@ -21,30 +21,111 @@ const LEGACY_UNIT: &str = "/Library/LaunchDaemons/easytier-desk-host.plist";
 #[cfg(target_os = "macos")]
 const UNIT_CONTENT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>edpp-host</string><key>ProgramArguments</key><array><string>/Library/Application Support/easytierpp/edpp-host</string><string>run</string><string>--mode</string><string>service</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n";
 
-/// Registrations earlier builds installed. A build that changes
-/// `UNIT_CONTENT` moves the previous content here, so its upgrade can stop
-/// the old service and a rollback can start it again with its own unit.
-const PREVIOUS_UNIT_CONTENTS: &[&str] = &[];
+#[cfg(target_os = "linux")]
+const PROGRAM: &str = "/usr/local/lib/easytierpp/edpp-host";
 
-/// Whether `content` is a registration this build recognises as its own.
+/// Check the main file even if an override currently hides its command.
+#[cfg(target_os = "linux")]
 fn accepted_unit(content: &str) -> bool {
-    content == UNIT_CONTENT
-        || PREVIOUS_UNIT_CONTENTS.contains(&content)
-        || ci_previous_unit().is_some_and(|previous| content == previous)
+    let mut service = false;
+    let mut found = false;
+    for line in content.lines().map(str::trim) {
+        if line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.ends_with('\\') {
+            return false;
+        }
+        if line.starts_with('[') {
+            service = line == "[Service]";
+        } else if service
+            && let Some((key, command)) = line.split_once('=')
+            && key.trim() == "ExecStart"
+        {
+            if found || command.split_whitespace().next() != Some(PROGRAM) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
 }
 
-/// The CI upgrade tests stand in a "previous build's" registration: this
-/// build's with a marker. Compiled only with `ci-test-fixtures`.
-#[cfg(feature = "ci-test-fixtures")]
-fn ci_previous_unit() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    return Some(format!("{UNIT_CONTENT}# etd-upgrade-ci\n"));
-    #[cfg(target_os = "macos")]
-    return Some(UNIT_CONTENT.replacen("<plist", "<!-- etd-upgrade-ci -->\n<plist", 1));
+/// Check what PID 1 loaded after merging all drop-ins. A command list,
+/// alias, different fragment or unrecognised manager output is not ours.
+#[cfg(target_os = "linux")]
+fn effective_unit(properties: &str) -> io::Result<bool> {
+    let property = |key: &str| {
+        let mut values = properties.lines().filter_map(|line| line.strip_prefix(key));
+        let first = values.next().ok_or_else(denied)?;
+        if values.next().is_some() {
+            return Err(denied());
+        }
+        Ok(first)
+    };
+    let start = property("ExecStart=")?;
+    if property("Id=")? != "edpp-host.service"
+        || property("LoadState=")? != "loaded"
+        || property("FragmentPath=")? != UNIT
+        || !start.starts_with(&format!("{{ path={PROGRAM} ; argv[]="))
+        || start.matches("{ path=").count() != 1
+    {
+        return Err(denied());
+    }
+    match property("NeedDaemonReload=")? {
+        "no" => Ok(false),
+        "yes" => Ok(true),
+        _ => Err(denied()),
+    }
 }
-#[cfg(not(feature = "ci-test-fixtures"))]
-fn ci_previous_unit() -> Option<String> {
-    None
+
+#[cfg(target_os = "linux")]
+fn check_manager() -> io::Result<()> {
+    let inspect = || {
+        let output = Command::new("/usr/bin/systemctl")
+            .args([
+                "show",
+                "--no-pager",
+                "--full",
+                "--property=Id,LoadState,FragmentPath,ExecStart,NeedDaemonReload",
+                "edpp-host.service",
+            ])
+            .env_clear()
+            .output()?;
+        if !output.status.success() {
+            return Err(other(format!("systemctl show failed: {}", output.status)));
+        }
+        effective_unit(std::str::from_utf8(&output.stdout).map_err(other)?)
+    };
+    if inspect()? {
+        // A pending edit may change the executable. Verify both sides of
+        // the reload before enabling, stopping or removing this service.
+        invoke("/usr/bin/systemctl", &["daemon-reload"])?;
+        if inspect()? {
+            return Err(denied());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn launchd_identity(plist: &serde_json::Value) -> bool {
+    const PROGRAM: &str = "/Library/Application Support/easytierpp/edpp-host";
+    plist["Label"] == "edpp-host"
+        && plist.get("Program").is_none_or(|p| p == PROGRAM)
+        && plist["ProgramArguments"][0] == PROGRAM
+}
+
+#[cfg(target_os = "macos")]
+fn accepted_unit(path: &Path) -> io::Result<bool> {
+    // The system parser understands both binary and XML registrations.
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-", "--"])
+        .arg(path)
+        .env_clear()
+        .output()?;
+    Ok(output.status.success()
+        && launchd_identity(&serde_json::from_slice(&output.stdout).map_err(other)?))
 }
 
 fn denied() -> io::Error {
@@ -95,13 +176,48 @@ fn check(path: &Path, directory: bool) -> io::Result<()> {
     }
     Ok(())
 }
-fn verify_parent(path: &Path) -> io::Result<()> {
-    let parent = path.parent().ok_or_else(denied)?.canonicalize()?;
-    for ancestor in parent.ancestors() {
-        check(ancestor, true)?;
+/// Resolve each link before moving to the next component. Checking just
+/// the final path would miss replaceable directories between two links.
+fn service_directory(path: &Path, links: &mut u8) -> io::Result<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return Err(denied());
     }
-    Ok(())
+    let mut dir = PathBuf::from("/");
+    for part in path.components() {
+        match part {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir => {
+                dir.pop();
+                continue;
+            }
+            Component::Normal(name) => dir.push(name),
+            Component::Prefix(_) => return Err(denied()),
+        }
+        let meta = fs::symlink_metadata(&dir)?;
+        if meta.uid() != 0 {
+            return Err(denied());
+        }
+        if meta.is_symlink() {
+            *links = links.checked_sub(1).ok_or_else(denied)?;
+            let target = fs::read_link(&dir)?;
+            dir.pop();
+            dir = service_directory(&dir.join(target), links)?;
+            continue;
+        }
+        let admin = meta.gid() == 0 || (cfg!(target_os = "macos") && meta.gid() == 80);
+        if !meta.is_dir() || meta.mode() & 0o002 != 0 || (meta.mode() & 0o020 != 0 && !admin) {
+            return Err(denied());
+        }
+    }
+    Ok(dir)
 }
+
+fn verify_parent(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or_else(denied)?;
+    service_directory(parent, &mut 40).map(|_| ())
+}
+
 fn make(path: &Path, mode: u32) -> io::Result<()> {
     verify_parent(path)?;
     let mut builder = fs::DirBuilder::new();
@@ -315,7 +431,7 @@ pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     }
     verify_parent(&layout.maintenance)?;
     check(&layout.maintenance, true)?;
-    if fs::symlink_metadata(&layout.maintenance)?.mode() & 0o7777 != 0o700 {
+    if fs::symlink_metadata(&layout.maintenance)?.mode() & 0o077 != 0 {
         return Err(denied());
     }
     Ok(())
@@ -434,9 +550,8 @@ pub(super) fn validate_service(layout: &HostLayout) -> io::Result<()> {
 
 pub(super) fn validate_packaged_image(layout: &HostLayout) -> io::Result<()> {
     let install = layout.executable.parent().ok_or_else(denied)?;
-    for directory in install.ancestors() {
-        check(directory, true)?;
-    }
+    verify_parent(install)?;
+    check(install, true)?;
     check(&layout.executable, false)?;
     let marker = install.join(super::PACKAGE_SERVICE_MARKER);
     check(&marker, false)?;
@@ -452,7 +567,7 @@ pub(super) fn validate_packaged_cores(layout: &HostLayout) -> io::Result<()> {
 
 pub(super) fn validate_packaged_state(layout: &HostLayout) -> io::Result<()> {
     verify_parent(&layout.state)?;
-    if fs::symlink_metadata(&layout.state)?.mode() & 0o7777 != 0o700 {
+    if fs::symlink_metadata(&layout.state)?.mode() & 0o077 != 0 {
         return Err(denied());
     }
     verify_tree(&layout.state)
@@ -506,14 +621,22 @@ pub(super) fn prepare_packaged_state(layout: &HostLayout, initializing: bool) ->
     Ok(())
 }
 
-fn verify_unit(partial_install: bool) -> io::Result<()> {
+fn check_registration(partial_install: bool) -> io::Result<bool> {
     let path = Path::new(UNIT);
+    verify_parent(path)?;
     check(path, false)?;
-    let content = fs::read_to_string(path)?;
-    if !accepted_unit(&content) && !(partial_install && UNIT_CONTENT.starts_with(&content)) {
+    #[cfg(target_os = "linux")]
+    let accepted = accepted_unit(&fs::read_to_string(path)?);
+    #[cfg(target_os = "macos")]
+    let accepted = accepted_unit(path)?;
+    if !accepted && !(partial_install && UNIT_CONTENT.as_bytes().starts_with(&fs::read(path)?)) {
         return Err(denied());
     }
-    Ok(())
+    #[cfg(target_os = "linux")]
+    if accepted {
+        check_manager()?;
+    }
+    Ok(accepted)
 }
 
 pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
@@ -531,6 +654,7 @@ pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         invoke("/usr/bin/systemctl", &["daemon-reload"])?;
+        check_registration(false)?;
         invoke("/usr/bin/systemctl", &["enable", "edpp-host.service"])
     }
     #[cfg(target_os = "macos")]
@@ -574,7 +698,7 @@ fn service_loaded() -> io::Result<bool> {
 
 pub(super) fn start(layout: &HostLayout) -> io::Result<()> {
     validate_service(layout)?;
-    verify_unit(false)?;
+    check_registration(false)?;
     #[cfg(target_os = "linux")]
     {
         // A host that kept failing (a new image rolled back by upgrade)
@@ -607,7 +731,7 @@ pub(super) fn stop_and_disable(_: &HostLayout) -> io::Result<()> {
             Ok(())
         };
     }
-    verify_unit(false)?;
+    check_registration(false)?;
     #[cfg(target_os = "linux")]
     {
         invoke(
@@ -630,8 +754,7 @@ pub(super) fn unregister(layout: &HostLayout, partial_install: bool) -> io::Resu
         return Err(denied());
     }
     if Path::new(UNIT).try_exists()? {
-        verify_unit(partial_install)?;
-        if accepted_unit(&fs::read_to_string(UNIT)?) {
+        if check_registration(partial_install)? {
             stop_and_disable(layout)?;
         }
         #[cfg(target_os = "macos")]
@@ -784,42 +907,14 @@ fn hex_sha256(data: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
-/// The installed unit is ours: the maintenance journal records the
-/// installation and `verify_unit` recognises it. Replace it only if this
-/// build's content differs. The installed one is first saved (temporary
-/// file, sync, rename, sync the directory) and bound to this upgrade by its
-/// digest in the journal; a backup without that binding is stale.
+/// Upgrading the executable preserves the administrator's service settings.
+/// Older interrupted upgrades may still have a journaled backup to restore.
 pub(super) fn refresh_registration(
     layout: &HostLayout,
-    journal: &mut LifecycleJournal,
+    _: &mut LifecycleJournal,
 ) -> io::Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
     validate_service(layout)?;
-    verify_unit(false)?;
-    let installed = fs::read(UNIT)?;
-    if installed == UNIT_CONTENT.as_bytes() {
-        return Ok(());
-    }
-    let saved = registration_backup(layout)?;
-    let temporary = saved.with_extension("tmp");
-    for stale in [&saved, &temporary] {
-        if fs::symlink_metadata(stale).is_ok() {
-            check(stale, false)?;
-            fs::remove_file(stale)?;
-        }
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.write_all(&installed)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, &saved)?;
-    File::open(&layout.maintenance)?.sync_all()?;
-    journal.set_registration_backup(hex_sha256(&installed))?;
-    write_unit(UNIT_CONTENT.as_bytes())
+    check_registration(false).map(|_| ())
 }
 /// Put back the registration this upgrade saved; `Ok(false)` if it saved
 /// none. A backup whose digest is not the journal's is never restored.
@@ -859,24 +954,49 @@ pub(super) fn deferred_worker_alive(_: u32) -> io::Result<bool> {
 }
 
 #[cfg(test)]
-mod unit_content_tests {
-    /// A change to the registration this build installs must keep earlier
-    /// installs upgradable: move the old content into
-    /// `PREVIOUS_UNIT_CONTENTS`, then update this digest.
+mod registration_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
     #[test]
-    fn the_registration_content_is_pinned() {
-        use sha2::{Digest, Sha256};
-        #[cfg(target_os = "linux")]
-        let pinned = "62600aeaf084b37b9e84072137817b9ba114c487373d1a12d5fd5eff09007992";
-        #[cfg(target_os = "macos")]
-        let pinned = "51a5f902f12accc3a0e2c6dc5fcf664322d75d197252d2b319b3e40ba3bd432b";
-        let actual: String = Sha256::digest(super::UNIT_CONTENT.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(
-            actual, pinned,
-            "UNIT_CONTENT changed: add the previous content to PREVIOUS_UNIT_CONTENTS so installed services stay upgradable, then pin the new digest"
+    fn only_the_service_command_establishes_identity() {
+        assert!(accepted_unit(&format!(
+            "{UNIT_CONTENT}\n[Service]\nRestartSec=5"
+        )));
+        assert!(!accepted_unit(&UNIT_CONTENT.replace("[Service]", "[Unit]")));
+        assert!(!accepted_unit(&format!(
+            "{UNIT_CONTENT}\n[Service]\nExecStart=\nExecStart=/other"
+        )));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn effective_identity_must_survive_drop_ins() {
+        let start = format!(
+            "ExecStart={{ path={PROGRAM} ; argv[]={PROGRAM} run --mode service ; ignore_errors=no ; }}"
         );
+        let current = format!(
+            "Id=edpp-host.service\nLoadState=loaded\nFragmentPath={UNIT}\n{start}\nNeedDaemonReload=no"
+        );
+        assert!(!effective_unit(&current).unwrap());
+        assert!(effective_unit(&current.replace("Reload=no", "Reload=yes")).unwrap());
+        for foreign in [
+            current.replace(PROGRAM, "/other"),
+            current.replace(UNIT, "/run/systemd/system/edpp-host.service"),
+            current.replace("Id=edpp-host", "Id=another"),
+            format!("{current}\n{start}"),
+            current.replace(&start, &format!("{start} ; {start}")),
+        ] {
+            assert!(effective_unit(&foreign).is_err());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launchd_requires_the_effective_program_and_label() {
+        let mut plist = serde_json::json!({"Label":"edpp-host", "ProgramArguments":["/Library/Application Support/easytierpp/edpp-host","run"], "KeepAlive":false});
+        assert!(launchd_identity(&plist));
+        plist["Program"] = serde_json::json!("/other");
+        assert!(!launchd_identity(&plist));
     }
 }

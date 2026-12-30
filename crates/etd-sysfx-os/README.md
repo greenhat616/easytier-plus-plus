@@ -20,7 +20,7 @@ reclaimed, privileged tests) are in [docs/platforms.md](docs/platforms.md).
 | `OsConfig` | `state_dir` (ledger, repair index), `run_dir` (root of `run/<instance>/<epoch>/`), `core_store_dir` (protected kernel store) |
 | `OsAdapters` | `reclaimers` (one per OS kind), `sweeper`, `boot_id`, `observer`, `fence: Option<_>` |
 | `OsError` | `Unsupported`, `PermissionDenied`, `Os { code, message }` |
-| `driver_bundle_referenced`, `driver_bundle_reference` | Windows: does any registered or loaded driver point into a kernel bundle (checked before a kernel is removed); always `false` / `None` elsewhere. Loaded drivers come from `EnumDeviceDrivers` with SeDebugPrivilege enabled on a thread token; a token that cannot enable it (a Windows Installer custom action) reads `NtQuerySystemInformation(SystemModuleInformation)` instead, whose entry count must match `EnumDeviceDrivers`. Any empty, truncated or unconvertible path fails closed |
+| `driver_bundle_referenced`, `driver_bundle_reference` | Windows checks exclusive access and registered service file identities for packaged .sys files only. Other platforms return false / None. |
 | `service::{HostLayout, HostFilesystem, NativeHostFilesystem, ServiceManager, NativeServiceManager, HostLock, MaintenanceLock, LifecycleJournal, SERVICE_NAME, installed_host_dir, ...}` | Host directories, singleton locks, service install / uninstall (SCM, systemd, launchd) |
 | `service::{NotConforming, session_root, elevated_session_token, harden_dll_search, ProcessPin, SessionEnd, ...}` (Windows) | Elevated session host: the protected `%ProgramData%\EasyTierDesk.session\<SID>` tree (created, verified, enumerated, removed through `HostFilesystem`), the elevated-administrator token check, the System32-only DLL search path, the UI-image pin for lease holders and the session-end window |
 | `appearance::{AppearanceSnapshot, AccentRamp, AppearanceWatch, mica_backdrop_accepted, set_window_dark_mode}` | Desktop appearance for the UI; inert stubs outside Windows |
@@ -72,7 +72,7 @@ Default host directories (`service`):
 | `windows/wfp.rs`, `probe.rs`, `token.rs` | WFP fence of the host's form (persistent for the service, non-persistent for the elevated session); the fence probe, a host thread impersonating LocalService (service) or a restricted Medium token (session); host form from the process token |
 | `windows/nrpt.rs`, `nrpt.ps1` | System service preflight of effective DNS policy for the primary domain and configured zones |
 | `windows/interfaces.rs`, `registry.rs`, `magic.rs` | wintun identity, registry and boot marker, Magic DNS recovery replay |
-| `windows/native/` | The system queries and deletions, in-process and without COM (doc#17): registry (`reg.rs`), IP Helper (`net.rs`), SCM and ToolHelp (`scm.rs`), firewall rules through FirewallAPI.dll's flat functions on one module-owned thread (`fw.rs`: binary version 2.27, deletion by the recorded id then verified; `fw/verdict.rs`: whether the layout reads an unlisted Windows build, by counts; `fw/check.rs`: that check in a child process without the host's rights, started from the running image; `fw/ps.rs` and `fw/firewall.ps1`: the PowerShell fallback for a build the layout does not read, see [platforms](docs/platforms.md#windows)) |
+| `windows/native/` | Registry, IP Helper, SCM, ToolHelp and Windows Firewall COM operations. |
 | `windows/driver_refs.rs`, `appearance.rs` | Driver references into the kernel store; DWM / appearance |
 | `linux/mod.rs`, `network.rs`, `observe.rs` | Reclaimers, sweeper, links / routes / listeners, runtime directories |
 | `linux/fence.rs`, `resolved.rs` | nftables fence; resolve1 per-link DNS |
@@ -105,7 +105,7 @@ cargo test --doc -p etd-sysfx-os
 ```
 
 The unprivileged run covers the unit tests inside the platform modules (key and name
-grammar, listener parsing, credential matching, registry value semantics, FirewallAPI list handling (fake API), ACL checks,
+grammar, listener parsing, credential matching, registry value semantics, ACL checks,
 sweep error handling) for the system it runs on. Everything that touches real system
 objects is `#[ignore]`, guarded by CI-only environment variables, and runs only with
 `--profile privileged --run-ignored only` in the platform workflows

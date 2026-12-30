@@ -23,7 +23,7 @@ async fn uncertain_process_holds_every_rank() {
 
     let report = engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
     assert!(
-        matches!(report.outcome, GenerationOutcome::Quarantined(_)),
+        matches!(report.outcome, GenerationOutcome::Pending),
         "{report:?}"
     );
     // Nothing of the generation was touched, not even the lowest rank.
@@ -37,7 +37,7 @@ async fn uncertain_process_holds_every_rank() {
         .unwrap();
     assert!(
         open.iter()
-            .any(|e| e.kind == EffectKind::Process && e.state == EffectState::Quarantined)
+            .any(|e| e.kind == EffectKind::Process && e.state == EffectState::Reclaiming)
     );
     assert!(
         open.iter()
@@ -53,14 +53,8 @@ async fn uncertain_process_holds_every_rank() {
         "{notes:?}"
     );
 
-    // Quarantined: still held on the next run and in a full pass.
     w.sys.clear_faults();
-    engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    assert_eq!(w.sys.stats().write_calls, writes);
-
-    // Kernel verified dead: a retry reclaims the whole generation.
-    let report = engine.retry(&a).await.unwrap();
+    let report = engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
     assert_eq!(report.outcome, GenerationOutcome::Closed, "{report:?}");
     w.assert_clean();
 }

@@ -1,6 +1,4 @@
-//! R1 acceptance: five consecutive failures quarantine the record and the
-//! generation stays open; an uncertain process quarantines at once; a retry
-//! resets and runs again.
+//! Process uncertainty holds the epoch. Non-process retries retain the record only.
 mod reclaim_support;
 
 use etd_contract::InstanceId;
@@ -9,7 +7,7 @@ use etd_testkit::fakes::system::{Fault, Step};
 use reclaim_support::World;
 
 #[tokio::test]
-async fn five_failures_quarantine_and_keep_the_epoch_open() {
+async fn non_process_quarantine_does_not_prevent_a_new_epoch() {
     let w = World::new();
     w.running("a").await;
     let a = InstanceId::from("a");
@@ -41,7 +39,7 @@ async fn five_failures_quarantine_and_keep_the_epoch_open() {
     assert_eq!(quarantined.len(), 1);
     assert_eq!(quarantined[0].failures, QUARANTINE_AFTER);
 
-    // The generation is not closed: the next one may not start.
+    // The failed record stays visible while a new generation may start.
     let next = w.memory.next_epoch(&a).await.unwrap();
     assert_eq!(next, Epoch(2));
     let inputs = w
@@ -51,8 +49,7 @@ async fn five_failures_quarantine_and_keep_the_epoch_open() {
         .unwrap()
         .unwrap()
         .inputs;
-    let err = w
-        .memory
+    w.memory
         .begin_epoch(GenerationPlan {
             instance: a.clone(),
             epoch: next,
@@ -61,19 +58,8 @@ async fn five_failures_quarantine_and_keep_the_epoch_open() {
             effects: vec![w.process_intent("a", next.0)],
         })
         .await
-        .unwrap_err();
-    assert!(matches!(err, LedgerError::EpochOpen { .. }), "{err:?}");
-
-    // Quarantined records are left alone until a retry.
-    let writes = w.sys.stats().write_calls;
-    engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    assert_eq!(w.sys.stats().write_calls, writes);
-    let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
-    assert!(matches!(
-        report.generations[0].outcome,
-        GenerationOutcome::Quarantined(_)
-    ));
-
+        .unwrap();
+    assert_eq!(w.memory.next_epoch(&a).await.unwrap(), Epoch(3));
     w.sys.clear_faults();
     let report = engine.retry(&a).await.unwrap();
     assert_eq!(report.outcome, GenerationOutcome::Closed);
@@ -81,7 +67,7 @@ async fn five_failures_quarantine_and_keep_the_epoch_open() {
 }
 
 #[tokio::test]
-async fn uncertain_process_liveness_quarantines_at_once() {
+async fn uncertain_process_liveness_retries_without_releasing_the_fence() {
     let w = World::new();
     w.running("a").await;
     w.sys
@@ -91,7 +77,7 @@ async fn uncertain_process_liveness_quarantines_at_once() {
         .reclaim_generation(&InstanceId::from("a"), Epoch(1))
         .await
         .unwrap();
-    assert!(matches!(report.outcome, GenerationOutcome::Quarantined(_)));
+    assert_eq!(report.outcome, GenerationOutcome::Pending);
     // The fence never comes down while the kernel may be alive.
     assert!(
         w.sys

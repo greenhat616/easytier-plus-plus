@@ -268,10 +268,40 @@ async fn install_connect_uninstall() {
     .await;
     #[cfg(windows)]
     let after_revoke = standard_user_handshake(&account, connector.clone(), endpoint.clone());
+    #[cfg(target_os = "linux")]
+    let refused_override = {
+        // Keep the main file intact while changing the effective command.
+        let dir = std::path::Path::new("/etc/systemd/system/edpp-host.service.d");
+        std::fs::create_dir(dir).unwrap();
+        let override_file = dir.join("test.conf");
+        std::fs::write(
+            &override_file,
+            "[Service]\nExecStart=\nExecStart=/usr/bin/false\n",
+        )
+        .unwrap();
+        let reload = || {
+            command("/usr/bin/systemctl")
+                .arg("daemon-reload")
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(reload());
+        let result = NativeServiceManager.stop_and_disable(&layout);
+        std::fs::remove_file(override_file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(reload());
+        result
+    };
     #[cfg(windows)]
     let cleanup = command(&installed_image).arg("uninstall").output().unwrap();
     #[cfg(unix)]
     let cleanup = command(binary).arg("uninstall").output().unwrap();
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        refused_override.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
     assert!(
         cleanup.status.success(),
         "{}",
@@ -727,10 +757,9 @@ const UNIT: &str = "/etc/systemd/system/edpp-host.service";
 #[cfg(target_os = "macos")]
 const UNIT: &str = "/Library/LaunchDaemons/edpp-host.plist";
 
-/// Make the installed registration the stand-in for a previous build's
-/// (`ci-test-fixtures` accepts it), so the upgrade must replace it.
+/// Simulate an administrator editing the installed service registration.
 #[cfg(unix)]
-fn mark_registration_as_previous() {
+fn mark_registration_as_custom() {
     let content = std::fs::read_to_string(UNIT).unwrap();
     let marked = if cfg!(target_os = "linux") {
         format!("{content}# etd-upgrade-ci\n")
@@ -740,7 +769,7 @@ fn mark_registration_as_previous() {
     std::fs::write(UNIT, marked).unwrap();
 }
 #[cfg(unix)]
-fn registration_is_previous() -> bool {
+fn registration_is_custom() -> bool {
     std::fs::read_to_string(UNIT)
         .unwrap()
         .contains("etd-upgrade-ci")
@@ -830,7 +859,7 @@ async fn upgrade_replaces_the_image_and_keeps_state() {
     let (_, before) = service.served().await;
     let (_payload, new_image, bytes) = payload(&service.binary, "a");
     #[cfg(unix)]
-    mark_registration_as_previous();
+    mark_registration_as_custom();
 
     let refused = command(&service.image).arg("upgrade").output().unwrap();
     let upgraded = command(&new_image).arg("upgrade").output().unwrap();
@@ -840,7 +869,7 @@ async fn upgrade_replaces_the_image_and_keeps_state() {
     let stage = service.journal().upgrade_stage();
     let leftovers = service.leftovers();
     #[cfg(unix)]
-    let registration_replaced = !registration_is_previous();
+    let registration_preserved = registration_is_custom();
 
     // Windows: uninstall from the upgraded installed image (deferred removal).
     #[cfg(windows)]
@@ -870,8 +899,8 @@ async fn upgrade_replaces_the_image_and_keeps_state() {
     assert!(leftovers.is_empty(), "upgrade left {leftovers:?}");
     #[cfg(unix)]
     assert!(
-        registration_replaced,
-        "the previous registration was not replaced"
+        registration_preserved,
+        "upgrade overwrote an administrator setting"
     );
     assert_eq!(stage, None);
     assert_eq!(
@@ -893,7 +922,7 @@ async fn upgrade_rolls_back_when_the_new_host_is_not_ready() {
     let (_, before) = service.served().await;
     let (_payload, new_image, _) = payload(&service.binary, "unready");
     #[cfg(unix)]
-    mark_registration_as_previous();
+    mark_registration_as_custom();
     // The new host refuses to serve; the upgrade must restore the old one.
     service.fault(Some("new-host-unready"));
     let upgraded = command(&new_image).arg("upgrade").output().unwrap();
@@ -904,7 +933,7 @@ async fn upgrade_rolls_back_when_the_new_host_is_not_ready() {
     let stage = service.journal().upgrade_stage();
     let leftovers = service.leftovers();
     #[cfg(unix)]
-    let registration_restored = registration_is_previous();
+    let registration_restored = registration_is_custom();
     service.uninstall(&service.binary).await;
 
     assert!(!upgraded.status.success(), "{}", text(&upgraded));
@@ -1034,7 +1063,7 @@ async fn a_rollback_interrupted_after_the_new_host_ran_is_finished_later() {
     let (_, before) = service.served().await;
     let (_payload, new_image, new_bytes) = payload(&service.binary, "rollback");
     #[cfg(unix)]
-    mark_registration_as_previous();
+    mark_registration_as_custom();
     // The new host never serves; the rollback stops after the image.
     service.fault(Some("new-host-unready\ncrash-in-rollback"));
     let crashed = command(&new_image).arg("upgrade").output().unwrap();
@@ -1074,7 +1103,7 @@ async fn a_rollback_interrupted_after_the_new_host_ran_is_finished_later() {
     let stage_after = service.journal().upgrade_stage();
     let leftovers = service.leftovers();
     #[cfg(unix)]
-    let registration_replaced = !registration_is_previous();
+    let registration_preserved = registration_is_custom();
     service.uninstall(&service.binary).await;
 
     assert_eq!(crashed.status.code(), Some(87), "{}", text(&crashed));
@@ -1105,8 +1134,8 @@ async fn a_rollback_interrupted_after_the_new_host_ran_is_finished_later() {
     assert!(leftovers.is_empty(), "upgrade left {leftovers:?}");
     #[cfg(unix)]
     assert!(
-        registration_replaced,
-        "the previous registration was not replaced"
+        registration_preserved,
+        "upgrade overwrote an administrator setting"
     );
     assert_eq!(
         after, before,

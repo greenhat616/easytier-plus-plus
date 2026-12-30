@@ -661,6 +661,7 @@ async fn ambiguous_purge_commit_keeps_admin_authorized() {
             .is_ok()
     );
 }
+const SESSION_ADMIN: &str = "S-1-5-21-1-2-3-1002";
 const SESSION_OWNER: &str = "S-1-5-21-1-2-3-1001";
 
 fn session_peer(user: &str, session: Option<u32>, elevated: bool) -> etd_ipc::PeerIdentity {
@@ -690,7 +691,8 @@ async fn session_service(
             HostMode::ElevatedSession,
             Some(etd_ipc::OsUserId::WindowsSid(SESSION_OWNER.into())),
         )
-        .with_session(Some(1)),
+        .with_session(Some(1))
+        .with_session_admin(etd_ipc::OsUserId::WindowsSid(SESSION_ADMIN.into())),
     );
     auth.load(ledger.as_ref()).await.unwrap();
     let (handle, _port) = orchestrator_channel(8, HostView::default());
@@ -717,7 +719,7 @@ async fn session_service(
 async fn elevated_session_roles_follow_owner_session_and_elevation() {
     let f = Fixture::new().await;
     let (_, auth) = session_service(f.ledger).await;
-    let other = "S-1-5-21-1-2-3-1002";
+    let other = SESSION_ADMIN;
     for (peer, role) in [
         (
             session_peer(SESSION_OWNER, Some(1), false),
@@ -732,7 +734,8 @@ async fn elevated_session_roles_follow_owner_session_and_elevation() {
             Some(Role::Control),
         ),
         (session_peer(other, Some(1), false), None),
-        (session_peer(other, Some(1), true), None),
+        (session_peer(other, Some(1), true), Some(Role::Admin)),
+        (session_peer(other, Some(2), true), None),
         (session_peer(SESSION_OWNER, Some(2), true), None),
         (session_peer(SESSION_OWNER, None, true), None),
         (session_peer("S-1-5-18", Some(1), true), None),
@@ -788,12 +791,21 @@ async fn elevated_session_handshake_capabilities_and_elevation_required() {
         .unwrap()
         .into_inner();
     assert_eq!(welcome.role(), Role::Admin);
+    let welcome = service
+        .handshake(session_request(
+            hello.clone(),
+            session_peer(SESSION_ADMIN, Some(1), true),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(welcome.role(), Role::Admin);
     assert_eq!(
         code(
             service
                 .handshake(session_request(
                     hello,
-                    session_peer("S-1-5-21-1-2-3-1002", Some(1), true)
+                    session_peer("S-1-5-21-1-2-3-1003", Some(1), true)
                 ))
                 .await
                 .unwrap_err()

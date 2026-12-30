@@ -55,7 +55,11 @@ fn user_endpoint() -> Result<Endpoint, CtlError> {
 
 #[cfg(windows)]
 fn session_endpoint() -> Result<Endpoint, CtlError> {
-    let sid = current_sid()?;
+    let etd_ipc::OsUserId::WindowsSid(sid) = etd_ipc::platform::desktop_user()
+        .map_err(|error| CtlError::internal(format!("cannot identify desktop user: {error}")))?
+    else {
+        return Err(CtlError::internal("unexpected kind of user id".to_owned()));
+    };
     Ok(Endpoint::NamedPipe(etd_ipc::session_pipe_name(&sid)))
 }
 #[cfg(unix)]

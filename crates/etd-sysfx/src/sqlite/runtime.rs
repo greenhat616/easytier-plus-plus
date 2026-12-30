@@ -121,7 +121,7 @@ impl LedgerState {
             }
         }
         for ((instance, epoch), generation) in &self.generations {
-            if !self.open_generation(instance, *epoch) {
+            if !self.process_open(instance, *epoch) {
                 continue;
             }
             let mut held: BTreeSet<_> = binds(&generation.inputs.spec).collect();

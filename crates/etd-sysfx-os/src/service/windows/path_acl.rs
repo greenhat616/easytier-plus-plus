@@ -9,7 +9,7 @@ use ::windows::Win32::{
         PSECURITY_DESCRIPTOR, PSID,
     },
     Storage::FileSystem::{
-        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
         FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA,
         GetFinalPathNameByHandleW, READ_CONTROL,
@@ -19,7 +19,11 @@ use std::{
     ffi::OsString,
     fs::{File, OpenOptions},
     io,
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        ffi::OsStringExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::{Path, PathBuf},
 };
 
@@ -48,16 +52,70 @@ fn allowed_access(sid: &str, mask: u32, program_data: bool) -> io::Result<bool> 
     Ok(mask & (FILE_ADD_FILE.0 | FILE_WRITE_ATTRIBUTES.0) != 0)
 }
 
-fn open_directory(path: &Path) -> io::Result<File> {
+fn open_component(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_dir() || super::super::related_path(&metadata) {
+    if metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
         return Err(denied());
     }
     Ok(file)
+}
+
+fn open_directory(path: &Path) -> io::Result<File> {
+    let file = open_component(path)?;
+    if super::super::related_path(&file.metadata()?) {
+        return Err(denied());
+    }
+    Ok(file)
+}
+
+/// Check every redirect itself and expand it before walking the suffix.
+/// A final canonical name alone loses any intermediate junctions.
+fn protect_chain(path: &Path, program_data: Option<&Path>, links: &mut u8) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(denied());
+    };
+    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        || parts.next() != Some(Component::RootDir)
+    {
+        return Err(denied());
+    }
+    let mut physical = path.ancestors().last().ok_or_else(denied)?.to_owned();
+    directory_access(&open_directory(&physical)?, true)?;
+    let mut logical = physical.clone();
+    for part in parts {
+        let Component::Normal(name) = part else {
+            return Err(denied());
+        };
+        logical.push(name);
+        physical.push(name);
+        let directory = open_component(&physical)?;
+        let redirect = super::super::related_path(&directory.metadata()?);
+        let shared = program_data == Some(logical.as_path());
+        if directory_access(&directory, shared && !redirect)? {
+            let child = open_directory(&physical.join("Microsoft"))?;
+            if final_path(&child)?.parent() != Some(final_path(&directory)?.as_path()) {
+                return Err(denied());
+            }
+            directory_access(&child, false)?;
+            if super::super::related_path(&directory.metadata()?) {
+                return Err(denied());
+            }
+        }
+        if redirect {
+            *links = links.checked_sub(1).ok_or_else(denied)?;
+            let target = std::fs::read_link(&physical)?;
+            physical.pop();
+            let target = physical.join(target);
+            physical = protect_chain(&target, shared.then_some(target.as_path()), links)?;
+        }
+    }
+    Ok(physical)
 }
 
 /// Read the owner and effective grants from the same directory handle that
@@ -135,37 +193,11 @@ pub(super) fn validate_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_ancestors(leaf: &Path, program_data: Option<&Path>) -> io::Result<()> {
+pub(super) fn validate_parent(leaf: &Path, program_data: Option<&Path>) -> io::Result<()> {
     let parent = leaf.parent().ok_or_else(denied)?;
-    let ancestors: Vec<_> = parent.ancestors().collect();
-    for path in ancestors.into_iter().rev() {
-        let result = (|| {
-            let directory = open_directory(path)?;
-            if directory_access(&directory, program_data == Some(path))? {
-                // The normal Windows ProgramData contains this protected OS
-                // directory. A nonempty directory cannot become a reparse
-                // point. Verify the child is permanent against ordinary
-                // users and is on this very path, using both open handles.
-                let child = open_directory(&path.join("Microsoft"))?;
-                if final_path(&child)?.parent() != Some(final_path(&directory)?.as_path()) {
-                    return Err(denied());
-                }
-                directory_access(&child, false)?;
-                if super::super::related_path(&directory.metadata()?) {
-                    return Err(denied());
-                }
-            }
-            Ok(())
-        })();
-        result.map_err(|error: io::Error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "untrusted service directory ancestor {}: {error}",
-                    path.display()
-                ),
-            )
-        })?;
+    let physical = protect_chain(parent, program_data, &mut 32)?;
+    if parent.canonicalize()? != physical.canonicalize()? {
+        return Err(denied());
     }
     Ok(())
 }

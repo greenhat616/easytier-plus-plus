@@ -1,7 +1,13 @@
-//! Read the effective local and Group Policy NRPT through the Windows DNS
-//! Client provider. Only a verdict crosses back into the service.
-use std::{io, process::Stdio, time::Duration};
-use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
+//! Read local and policy NRPT entries without starting a command interpreter.
+use super::{
+    WinError,
+    registry::{Key, utf16},
+};
+use ::windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ};
+use std::{
+    io,
+    net::{Ipv4Addr, TcpListener, UdpSocket},
+};
 
 pub enum DnsPreflight {
     Clear,
@@ -9,53 +15,87 @@ pub enum DnsPreflight {
     PortReserved,
 }
 
-/// Check both the pinned kernel's election port and effective NRPT. An
-/// unreadable policy or an unrecognized port table fails the preflight.
-pub async fn preflight(names: &[String]) -> io::Result<DnsPreflight> {
-    let unavailable = || io::Error::other("effective Windows DNS policy unavailable");
-    if names.is_empty() {
-        return Err(unavailable());
-    }
-    let input = serde_json::to_vec(names)?;
-    let system = super::elevation::system_directory()?;
-    let home = system.join(r"WindowsPowerShell\v1.0");
-    let mut child = Command::new(home.join("powershell.exe"))
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            concat!(
-                include_str!("excluded_ports.ps1"),
-                "\n",
-                include_str!("nrpt.ps1")
-            ),
-        ])
-        .env("PSModulePath", home.join("Modules"))
-        .current_dir(system)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .kill_on_drop(true)
-        .spawn()?;
-    let result = timeout(Duration::from_secs(15), async {
-        let mut stdin = child.stdin.take().ok_or_else(unavailable)?;
-        stdin.write_all(&input).await?;
-        drop(stdin);
-        child.wait().await
+fn overlaps(namespace: &str, domains: &[String]) -> bool {
+    let name = namespace.trim_matches('.').to_ascii_lowercase();
+    domains.iter().any(|domain| {
+        let domain = domain.trim_matches('.').to_ascii_lowercase();
+        name == domain
+            || name
+                .strip_suffix(&domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
     })
-    .await;
-    match result {
-        Ok(Ok(status)) => match status.code() {
-            Some(20) => Ok(DnsPreflight::Clear),
-            Some(21) => Ok(DnsPreflight::NrptConflict),
-            Some(22) => Ok(DnsPreflight::PortReserved),
-            _ => Err(unavailable()),
-        },
-        _ => {
-            let _ = child.kill().await;
-            Err(unavailable())
+}
+
+fn conflict(names: &[String]) -> Result<bool, WinError> {
+    for path in [
+        r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig",
+        r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig",
+    ] {
+        let Some(root) = Key::open(HKEY_LOCAL_MACHINE, path, KEY_READ)? else {
+            continue;
+        };
+        for id in root.children()? {
+            let Some(rule) = Key::open(root.0, &id, KEY_READ)? else {
+                continue;
+            };
+            let Some(value) = rule.read("Name")? else {
+                continue;
+            };
+            if String::from_utf16_lossy(&utf16(&value)?)
+                .split('\0')
+                .any(|name| overlaps(name, names))
+            {
+                let Some(servers) = rule.read("GenericDNSServers")? else {
+                    continue;
+                };
+                if String::from_utf16_lossy(&utf16(&servers)?).trim_end_matches('\0')
+                    != "100.100.100.101"
+                {
+                    return Ok(true);
+                }
+            }
         }
+    }
+    Ok(false)
+}
+
+pub async fn preflight(names: &[String]) -> io::Result<DnsPreflight> {
+    let names = names.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let address = (Ipv4Addr::LOCALHOST, 49813);
+        for result in [
+            TcpListener::bind(address).map(drop),
+            UdpSocket::bind(address).map(drop),
+        ] {
+            match result {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::AddrInUse
+                    ) =>
+                {
+                    return Ok(DnsPreflight::PortReserved);
+                }
+                other => other?,
+            }
+        }
+        match conflict(&names) {
+            Ok(true) => Ok(DnsPreflight::NrptConflict),
+            Ok(false) => Ok(DnsPreflight::Clear),
+            Err(_) => Err(io::Error::other("NRPT unavailable")),
+        }
+    })
+    .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_domains_and_descendants_overlap() {
+        let names = ["example.test".into()];
+        assert!(overlaps(".EXAMPLE.test.", &names));
+        assert!(overlaps("a.example.test", &names));
+        assert!(!overlaps("badexample.test", &names));
     }
 }

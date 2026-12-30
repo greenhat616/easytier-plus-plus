@@ -1,7 +1,4 @@
-//! The system operations of the retired PowerShell worker, in-process and
-//! without COM (doc#17): registry, IP Helper, the service control manager,
-//! ToolHelp and FirewallAPI.dll's flat functions. [`run`] takes the same
-//! JSON requests and returns the same rows, so the callers do not change.
+//! Native registry, IP Helper, SCM, ToolHelp and Windows Firewall COM operations.
 use super::WinError;
 use etd_sysfx::SettingValue;
 use serde_json::{Value, json};
@@ -11,11 +8,7 @@ mod net;
 mod reg;
 mod scm;
 
-pub(super) use fw::{
-    FALLBACK_PREFIX, SHUTDOWN_WAIT,
-    check::{child as firewall_selfcheck_child, note_starter},
-    fallback_active as firewall_fallback_active, quiesce, shutdown,
-};
+pub(super) use fw::{SHUTDOWN_WAIT, quiesce, shutdown};
 pub(super) use net::dns_election_owners;
 
 /// Sweep mode: an object that fails becomes a `{warning, object}` row
@@ -36,11 +29,6 @@ fn setting(request: &Value, key: &str) -> Result<SettingValue, WinError> {
 
 /// One management request, answered with the rows the worker printed.
 pub(super) fn run(request: &Value) -> Result<Vec<Value>, WinError> {
-    // CI fixtures: a request that names a shell goes through the fallback.
-    #[cfg(feature = "ci-test-fixtures")]
-    if request.get("shell").is_some() {
-        return fw::ci_fallback(request);
-    }
     let sweep = Sweep(request["sweep"].as_bool() == Some(true));
     let one = |v: Value| Ok(vec![v]);
     match field(request, "op")? {
@@ -93,18 +81,4 @@ pub(super) fn run(request: &Value) -> Result<Vec<Value>, WinError> {
         "processes" => scm::processes(),
         _ => Err(WinError::invalid("Unknown OS operation")),
     }
-}
-
-/// Whether firewall cleanup is available on this Windows build, and how the
-/// build was accepted: "listed", "self-checked: " and the counts, or
-/// [`FALLBACK_PREFIX`], the shell and why the native path is not used.
-pub(super) fn firewall_supported() -> Result<String, WinError> {
-    fw::supported().map(|acceptance| acceptance.to_string())
-}
-
-/// Host start: decide firewall support (and self-check an unlisted build)
-/// on the firewall thread now, so the host log says how the build was
-/// accepted before any firewall call. Does not wait.
-pub(super) fn warm_firewall() {
-    fw::warm();
 }

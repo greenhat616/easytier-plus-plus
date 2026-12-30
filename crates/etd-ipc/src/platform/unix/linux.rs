@@ -52,10 +52,15 @@ pub(super) fn peer(stream: &UnixStream) -> io::Result<PeerIdentity> {
 /// Machines without a login-session runtime directory use a per-uid directory
 /// under /tmp, validated with the same ownership and mode requirements.
 pub fn user_runtime_dir() -> PathBuf {
+    runtime_base()
+        .map(|dir| dir.join("easytierpp"))
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/easytierpp-{}", Uid::effective())))
+}
+
+pub(super) fn runtime_base() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/easytierpp-{}", Uid::effective())))
 }
 
 pub(super) fn pidfd(stream: &UnixStream) -> io::Result<OwnedFd> {

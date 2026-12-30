@@ -145,7 +145,14 @@ fn firewall_rows_match() {
             name
         ));
     }
-    let (old, new) = both(json!({"op":"firewall"}));
+    let (mut old, new) = both(json!({"op":"firewall"}));
+    // Compare the inventory the product sweeps, including every matching sibling.
+    old.retain(|r| {
+        text(r, "name")
+            .to_ascii_lowercase()
+            .starts_with("easytier ")
+            || text(r, "group").eq_ignore_ascii_case("EasyTier")
+    });
     let (old, new) = (by(&old, "id"), by(&new, "id"));
     let mut diff = Vec::new();
     for id in old
@@ -221,25 +228,22 @@ fn firewall_deletion_is_by_id_and_verified() {
         (count(&a, "PersistentStore"), count(&b, "PersistentStore")),
         (1, 1)
     );
-    // The same-name sibling survives; the id is gone from every view.
-    assert_eq!(
-        native(&request(&a, &program, "inbound")).unwrap(),
-        [json!("removed")]
-    );
-    assert_eq!(count(&a, "PersistentStore"), 0);
-    assert_eq!(count(&a, "ActiveStore"), 0);
-    assert_eq!(
-        (count(&b, "PersistentStore"), count(&b, "ActiveStore")),
-        (1, 1)
-    );
-    // Deleting it again is an error, never "removed".
+    // COM removes by display name. Refuse ambiguity and preserve both.
     assert!(native(&request(&a, &program, "inbound")).is_err());
+    assert_eq!(count(&a, "PersistentStore"), 1);
+    assert_eq!(count(&b, "PersistentStore"), 1);
     // The reference deletes the sibling the same way.
     assert_eq!(
         reference(&request(&b, &program, "inbound")).unwrap(),
         [json!("removed")]
     );
     assert_eq!(count(&b, "PersistentStore"), 0);
+    assert_eq!(
+        native(&request(&a, &program, "inbound")).unwrap(),
+        [json!("removed")]
+    );
+    assert_eq!(count(&a, "PersistentStore"), 0);
+    assert!(native(&request(&a, &program, "inbound")).is_err());
 }
 
 /// opus msg#2113 minor-1: a foreign rule using a feature newer than 2.27 (a
@@ -575,10 +579,6 @@ fn unknown_requests_fail_in_both() {
         assert!(reference(&request).is_err());
         assert!(native(&request).is_err());
     }
-    assert_eq!(
-        etd_sysfx_os::windows::firewall_cleanup_supported().unwrap(),
-        "listed"
-    );
 }
 
 fn uuid() -> String {

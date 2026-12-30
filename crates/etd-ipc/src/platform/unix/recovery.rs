@@ -50,7 +50,7 @@ fn clean_stages(parent: &Path, uid: u32) -> io::Result<()> {
         }
         let dir = entry.path();
         let metadata = fs::symlink_metadata(&dir)?;
-        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
             continue;
         }
         let mut entries = fs::read_dir(&dir)?;

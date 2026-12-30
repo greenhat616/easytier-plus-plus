@@ -49,43 +49,71 @@ fn path(endpoint: &Endpoint) -> io::Result<&Path> {
     Ok(path)
 }
 
-/// Check from the filesystem root down, before relying on a child. A user
-/// host may live below a sticky temporary directory, but its immediate
-/// parent must be its own unwritable-by-others directory. For a service
-/// even sticky ancestors are excluded.
+/// Resolve each link before moving to the next component. Checking just
+/// the final path would miss replaceable directories between two links.
+fn service_directory(path: &Path, links: &mut u8) -> io::Result<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return Err(denied("untrusted service socket path"));
+    }
+    let mut dir = PathBuf::from("/");
+    for part in path.components() {
+        match part {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir => {
+                dir.pop();
+                continue;
+            }
+            Component::Normal(name) => dir.push(name),
+            Component::Prefix(_) => return Err(denied("untrusted service socket path")),
+        }
+        let meta = fs::symlink_metadata(&dir)?;
+        if meta.uid() != 0 {
+            return Err(denied("untrusted service socket path"));
+        }
+        if meta.is_symlink() {
+            *links = links
+                .checked_sub(1)
+                .ok_or_else(|| denied("untrusted service socket path"))?;
+            let target = fs::read_link(&dir)?;
+            dir.pop();
+            dir = service_directory(&dir.join(target), links)?;
+            continue;
+        }
+        let admin = meta.gid() == 0 || (cfg!(target_os = "macos") && meta.gid() == 80);
+        if !meta.is_dir() || meta.mode() & 0o002 != 0 || (meta.mode() & 0o020 != 0 && !admin) {
+            return Err(denied("untrusted service socket path"));
+        }
+    }
+    Ok(dir)
+}
+
+/// The socket parent is ours. System ancestors may be managed by an admin group.
 fn directory_chain(path: &Path, uid: u32, form: HostForm) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| invalid("missing socket parent"))?;
-    let mut current = PathBuf::new();
-    for component in dir.components() {
-        current.push(component);
-        let m = fs::symlink_metadata(&current)?;
-        let sticky_ancestor = form == HostForm::User && current != dir && m.mode() & 0o1000 != 0;
-        if !m.is_dir()
-            || (m.uid() != 0 && m.uid() != uid)
-            || (m.mode() & 0o022 != 0 && !sticky_ancestor)
-        {
-            return Err(denied("untrusted socket directory"));
-        }
-        if current == dir {
-            if m.uid() != uid {
-                return Err(denied("unexpected socket directory owner"));
-            }
-            if form == HostForm::User && m.mode() & 0o7777 != 0o700 {
-                return Err(denied("user socket requires a private 0700 directory"));
-            }
-        }
+    let m = fs::symlink_metadata(dir)?;
+    if !m.is_dir() || m.uid() != uid || m.mode() & 0o022 != 0 {
+        return Err(denied("untrusted socket directory"));
     }
-    #[cfg(target_os = "linux")]
+    if form == HostForm::Service {
+        service_directory(dir, &mut 40)?;
+    }
     if form == HostForm::User {
-        let runtime = user_runtime_dir();
-        if !runtime.is_absolute() || !path.starts_with(&runtime) {
-            return Err(denied("user socket outside runtime directory"));
+        if m.mode() & 0o077 != 0 {
+            return Err(denied("user socket requires a private directory"));
         }
-        let m = fs::symlink_metadata(runtime)?;
-        if !m.is_dir() || m.uid() != uid || m.mode() & 0o7777 != 0o700 {
-            return Err(denied("invalid user runtime directory"));
+        #[cfg(target_os = "linux")]
+        {
+            let runtime = os::runtime_base().unwrap_or_else(user_runtime_dir);
+            if !runtime.is_absolute() || !dir.starts_with(&runtime) {
+                return Err(denied("user socket outside runtime directory"));
+            }
+            let root = fs::symlink_metadata(runtime)?;
+            if !root.is_dir() || root.uid() != uid || root.mode() & 0o022 != 0 {
+                return Err(denied("invalid user runtime directory"));
+            }
         }
     }
     Ok(())
@@ -110,13 +138,13 @@ fn inode(m: &Metadata) -> (u64, u64) {
 }
 
 struct Published {
+    form: HostForm,
     path: PathBuf,
     id: (u64, u64),
 }
 impl Published {
     fn still_owned(&self) -> bool {
-        fs::symlink_metadata(&self.path)
-            .is_ok_and(|m| inode(&m) == self.id && m.file_type().is_socket())
+        socket_identity(&self.path, self.form).is_ok_and(|id| id == self.id)
     }
 }
 impl Drop for Published {
@@ -209,6 +237,9 @@ impl PolicyHandle {
         let mut state = state
             .lock()
             .map_err(|_| io::Error::other("socket policy lock poisoned"))?;
+        if !state.endpoint.still_owned() {
+            return Err(denied("socket endpoint was replaced"));
+        }
         let (staged, listener, id) = stage(&state.endpoint.path, policy)?;
         if !state.endpoint.still_owned() {
             return Err(denied("socket endpoint was replaced"));
@@ -265,6 +296,7 @@ impl LocalListener {
         }
         fs::hard_link(staged.0.join("s"), path)?;
         let endpoint = Published {
+            form,
             path: path.to_owned(),
             id,
         };

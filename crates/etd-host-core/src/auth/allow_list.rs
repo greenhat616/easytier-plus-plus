@@ -12,6 +12,7 @@ pub struct AllowListAuthorizer {
     owner: Option<OsUserId>,
     /// The elevated session host's own Windows session.
     session: Option<u32>,
+    administrator: Option<OsUserId>,
     entries: watch::Sender<Option<Vec<AllowEntry>>>,
 }
 impl AllowListAuthorizer {
@@ -20,6 +21,7 @@ impl AllowListAuthorizer {
             mode,
             owner,
             session: None,
+            administrator: None,
             entries: watch::channel(None).0,
         }
     }
@@ -27,6 +29,11 @@ impl AllowListAuthorizer {
     /// must be in the same one; without it no peer is authorized.
     pub fn with_session(mut self, session: Option<u32>) -> Self {
         self.session = session;
+        self
+    }
+    /// Account supplying the session host's UAC credentials.
+    pub fn with_session_admin(mut self, user: OsUserId) -> Self {
+        self.administrator = Some(user);
         self
     }
     fn is_owner(&self, peer: &PeerIdentity) -> bool {
@@ -69,10 +76,11 @@ impl Authorizer for AllowListAuthorizer {
         match self.mode {
             HostMode::User => return self.is_owner(peer).then_some(Role::Admin),
             // The owner in the host's own Windows session controls it;
-            // only an elevated owner administers it (doc#13).
+            // the elevated account supplying UAC credentials may administer it.
             HostMode::ElevatedSession => {
                 let same_session = self.session.is_some() && peer.session == self.session;
-                if !(self.is_owner(peer) && same_session) {
+                let admin = peer.elevated && self.administrator.as_ref() == Some(&peer.user);
+                if !same_session || !(self.is_owner(peer) || admin) {
                     return None;
                 }
                 return Some(if peer.elevated {

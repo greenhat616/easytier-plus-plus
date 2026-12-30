@@ -22,7 +22,7 @@ Frozen (`src/lib.rs`, `src/transport.rs`):
 | `ServerIdentity` | Verified server `peer` plus its image path `exe` |
 | `ListenerPolicy` | `allow_users`, `allow_groups`, `unix_group` granted besides the built-in owners |
 | `ServerExpectation` | `exe_dir` and a `ServerRequirement` |
-| `ServerRequirement` | `Service` (SYSTEM / root), `CurrentUser`, `CurrentUserElevated` (Windows only, not implemented yet), and `ServiceAccount(user)` / `UserAccount(user)`, the same proofs for a named account |
+| `ServerRequirement` | `Service` (SYSTEM / root), `CurrentUser`, `CurrentUserElevated` (Windows only), and `ServiceAccount(user)` / `UserAccount(user)`, the same proofs for a named account |
 | `Listener`, `Connector`, `Connection`, `BoxConn` | Transport traits |
 
 Implementation (`platform`, `tonic_io`):
@@ -81,8 +81,8 @@ owner and a protected DACL (`D:P`, nothing inherited):
   are accepted.
 - User form: owner only. A policy with allow entries is refused (`InvalidInput`), as
   is `unix_group` on any Windows pipe.
-- Elevated session form (Windows only): the host and its non-elevated clients share
-  the user SID, so that SID gets client access only, and an `OWNER RIGHTS` entry with
+- Elevated session form (Windows only): the interactive account and the UAC
+  administrator both get client access. An `OWNER RIGHTS` entry with
   client access replaces the owner's implicit `READ_CONTROL | WRITE_DAC`.
   `BUILTIN\Administrators`, enabled only in elevated tokens, gets the remaining rights
   the host needs to add instances (`FILE_CREATE_PIPE_INSTANCE`, read/write EA, write
@@ -101,9 +101,9 @@ Before a connection is handed out, the client must send the marker byte `0x01` w
 2 s. The listener identifies the client account by impersonating it, and after the
 marker reads the full identity again; the account must not have changed. At most 8
 connections per account and 64 in total may be pending this step. On the elevated
-session pipe that token must also be the host's own account in the host's Windows
-session, at least Medium integrity and not an AppContainer; otherwise the connection
-is refused. It reports `elevated` only for an elevated token at High integrity or
+session pipe the token must be in the host's Windows session and identify either
+the desktop account at Medium or above or the host account with effective elevation.
+AppContainer clients are refused. The listener reports `elevated` only for an elevated token at High integrity or
 above. The host decides the role afterwards from `PeerIdentity`.
 
 **Unix.** The service form requires euid 0. The socket's directory chain must pass the
@@ -144,33 +144,30 @@ policy (user form). It does not set `unix_group`.
 ## Server verification (connector side)
 
 The server image must be exactly `<canonical exe_dir>/etd-host` (`etd-host.exe` on
-Windows): an existing file whose canonical path is itself. The expected account comes
+Windows): an existing file resolved to its canonical path. The expected account comes
 from `expectation.requirement`: SYSTEM (`S-1-5-18`) or uid 0 for `Service`, the current
 user for `CurrentUser`, or the named account. `Service` and `ServiceAccount` use the
-service-host proof below ("privileged"), the others the user-host proof. Until the
-elevated session proof exists, `CurrentUserElevated` fails before the endpoint is
-opened: `PermissionDenied` on Windows, `Unsupported` on Unix.
+service-host proof below ("privileged"), the others the user-host proof. `CurrentUserElevated` requires Windows.
 
 - **Windows:** the client opens the pipe with `SECURITY_IDENTIFICATION`, so the server
-  can identify the client but not impersonate it. The server process must have been
-  created before the open started, which defeats PID reuse. Its image path is matched
+  can identify the client but not impersonate it. The client pins the server process by handle. Its image path is matched
   after 8.3 expansion, case-insensitively. Privileged: the pipe owner SID must be the
   expected SID. If the server token is readable, its user or one of its groups must
   contain that SID; if `TOKEN_QUERY` is denied, the owner proof is enough (no groups,
   `elevated: false`). User form: the token user must match. Elevated session
-  (`CurrentUserElevated`): the server token must be readable, be the current user's, be
+  (`CurrentUserElevated`): the server token must be readable,
   elevated and have integrity High or above (a restricted or lowered copy of an
   elevated token still reports `TokenElevation`), and the server must run in the
   client's Windows session (`GetNamedPipeServerSessionId`). There is no owner fallback:
-  a token or session that cannot be queried is refused.
+  a token or session that cannot be queried is refused. For cross-account UAC,
+  the host grants the desktop SID `PROCESS_QUERY_LIMITED_INFORMATION` on itself
+  and `TOKEN_QUERY` on its process token before publishing the pipe.
   Finally the server PID must be unchanged and the process still running. Only then
   does the client send the marker byte.
-- **Linux:** checks run before connecting. Every directory from `/` to the socket's
-  parent must be a real directory (not a symlink), owned by root or the expected uid,
-  and not group- or world-writable. The user form allows sticky ancestors, but not as
-  the parent. The parent must be owned by the expected uid; in the user form it must be
-  mode 0700 and lie under `user_runtime_dir()`, which must itself be owned by the user
-  and mode 0700. The socket must be a socket owned by the expected uid. After
+- **Linux:** checks run before connecting. The service path must be root-controlled.
+  The user socket lives in a private, user-owned directory under the runtime root.
+  The runtime root must belong to the user and disallow group and world writes.
+  The socket must be a socket owned by the expected uid. After
   connecting: peer credentials, account check, inode unchanged, and the image from
   `/proc/<pid>/exe`, with an `SO_PEERPIDFD` pidfd proving the process did not exit
   meanwhile.

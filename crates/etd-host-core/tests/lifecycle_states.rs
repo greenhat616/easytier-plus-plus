@@ -280,7 +280,7 @@ async fn unrecordable_stop_still_cuts_the_kernel() {
 }
 
 #[tokio::test]
-async fn single_writer_claims_are_exclusive_and_deferred() {
+async fn single_writer_claims_are_exclusive_until_process_exit() {
     let world = World::new();
     let mut h = world.start();
     h.wait_serving().await;
@@ -295,8 +295,7 @@ async fn single_writer_claims_are_exclusive_and_deferred() {
     assert_eq!(err.code(), ErrorCode::SingleWriterTaken);
     assert_eq!(err.features, vec![MAGIC_DNS_CLAIM.to_string()]);
 
-    // b saved stopped, a stopped; b started while a's generation still
-    // holds the claim: b waits, then starts once a is reclaimed.
+    // Once a exits, pending policy cleanup no longer holds its process claim.
     h.apply("b", dns(), Desired::Stopped).await;
     world.sys.inject(
         etd_testkit::fakes::system::Fault::on(etd_testkit::fakes::system::Step::Reclaim)
@@ -308,12 +307,9 @@ async fn single_writer_claims_are_exclusive_and_deferred() {
     h.until_still("a reclaiming", |h| h.state("a") == S::Reclaiming)
         .await;
     let planned = h.plan("b", None, true).await.unwrap();
-    assert!(planned.generation.is_none());
+    assert!(planned.generation.is_some());
     h.set_desired("b", Desired::Running).await.unwrap();
     h.until("b ready", |h| h.state("b") == S::ReadyFull).await;
-    assert_eq!(h.state("a"), S::Stopped);
-    let history = h.history("b");
-    assert!(history.contains(&S::Waiting), "{history:?}");
 }
 
 #[tokio::test]

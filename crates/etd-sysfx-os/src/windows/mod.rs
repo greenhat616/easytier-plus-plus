@@ -16,45 +16,6 @@ pub fn remove_service_boot_marker() -> Result<(), crate::OsError> {
         message: e.message,
     })
 }
-/// What a description of the PowerShell fallback starts with, in the answer
-/// of [`firewall_cleanup_supported`].
-pub const FIREWALL_FALLBACK_PREFIX: &str = native::FALLBACK_PREFIX;
-/// The PowerShell fallback this process handles firewall rules through, if
-/// it has decided on it: "PowerShell fallback (<shell>, <path>): <why the
-/// native path is not used>". For the reclaim report; decides nothing.
-pub fn firewall_fallback_active() -> Option<String> {
-    native::firewall_fallback_active()
-}
-/// Whether firewall cleanup is available on this Windows build (doc#27
-/// sections 3 and 4), for doctor and the launch gate. `Ok`: how the build
-/// was accepted, "listed" or "self-checked: T=.. X=.. U=.. R=.. C=.. A=..",
-/// or, when the 2.27 layout does not read this build and rules are handled
-/// through PowerShell (the system service only), [`FIREWALL_FALLBACK_PREFIX`],
-/// the shell and why.
-/// `Err`: the message starts with the cause, as every firewall error's
-/// does: `fw_<reason> build=<n>: <details>`. `fw_unavailable` is decided
-/// for the life of the process (the 2.27 rule layout does not read this
-/// build); every other reason may pass and is asked again on the next call.
-/// On an unlisted build the first call of the elevated session form runs
-/// the read-only self-check in a child process and may take a few seconds;
-/// the system service uses PowerShell there instead (topic#160).
-pub fn firewall_cleanup_supported() -> Result<String, crate::OsError> {
-    native::firewall_supported().map_err(|e| crate::OsError::Os {
-        code: e.code,
-        message: e.message,
-    })
-}
-/// Note which account started this process. The host calls it first thing,
-/// while the process that started it is still there: an unlisted build's
-/// firewall self-check is not run by a host that another account started.
-pub fn note_host_starter() {
-    native::note_starter();
-}
-/// `etd-host fw-selfcheck`, the child of the self-check: read the firewall
-/// store read-only and print one result line.
-pub fn firewall_selfcheck_child() {
-    native::firewall_selfcheck_child();
-}
 /// Disposable CI runners only: one management request answered by the
 /// native operations, for the parity gate.
 #[cfg(feature = "ci-test-fixtures")]
@@ -1217,9 +1178,6 @@ pub(crate) fn adapters(config: &OsConfig) -> Result<OsAdapters, OsError> {
         message: e.message,
     };
     let host = token::host_token().map_err(os_error)?;
-    if host != token::HostToken::Standard {
-        native::warm_firewall();
-    }
     let reclaimers: Vec<Arc<dyn Reclaimer>> = [
         EffectKind::WinFenceFilter,
         EffectKind::WinTunAdapter,

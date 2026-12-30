@@ -1,37 +1,23 @@
 use super::{WinError, registry::Key};
 use crate::OsError;
 use ::windows::{
-    Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS},
     Win32::{
-        Foundation::{
-            CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_NOT_ALL_ASSIGNED,
-            ERROR_SERVICE_DOES_NOT_EXIST, GetLastError, HANDLE, LUID, STATUS_INFO_LENGTH_MISMATCH,
-        },
-        Globalization::{CP_ACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar},
-        Security::{
-            AdjustTokenPrivileges, ImpersonateSelf, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
-            RevertToSelf, SE_PRIVILEGE_ENABLED, SecurityImpersonation, TOKEN_ADJUST_PRIVILEGES,
-            TOKEN_PRIVILEGES, TOKEN_QUERY,
-        },
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE},
         Storage::FileSystem::{
             FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo, GetFileInformationByHandleEx,
             GetLogicalDriveStringsW, QueryDosDeviceW,
         },
         System::{
-            ProcessStatus::{EnumDeviceDrivers, GetDeviceDriverFileNameW},
             Registry::{
                 HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ,
             },
             Services::*,
             SystemInformation::GetSystemWindowsDirectoryW,
-            Threading::{GetCurrentThread, OpenThreadToken},
         },
     },
-    core::{PCWSTR, w},
+    core::PCWSTR,
 };
 use std::{
-    collections::BTreeMap,
-    ffi::c_void,
     fs, io,
     os::windows::io::AsRawHandle,
     path::{Component, Path, PathBuf, Prefix},
@@ -80,16 +66,6 @@ fn buffer_string(buf: &[usize], ptr: *const u16) -> Result<String, WinError> {
     // SAFETY: the checked pointer/range lies within the initialized buffer.
     let slice = unsafe { std::slice::from_raw_parts(ptr, (bytes - offset) / 2) };
     nul_string(slice)
-}
-
-fn service_image(manager: SC_HANDLE, name: &str) -> Result<String, WinError> {
-    let name = wide(name);
-    // SAFETY: name is NUL-terminated and the manager is live.
-    let service = ServiceHandle(
-        unsafe { OpenServiceW(manager, PCWSTR(name.as_ptr()), SERVICE_QUERY_CONFIG) }
-            .map_err(WinError::windows)?,
-    );
-    Ok(service_config(&service)?.image)
 }
 
 /// The SCM configuration of an open service.
@@ -254,89 +230,6 @@ pub(super) fn driver_service(name: &str) -> Result<Option<DriverService>, WinErr
 }
 
 type ImageResult = Result<Option<String>, WinError>;
-type Images = BTreeMap<String, (String, ImageResult)>;
-
-fn registered_images() -> Result<Images, WinError> {
-    // SAFETY: null names select the local active SCM database.
-    let manager = ServiceHandle(
-        unsafe {
-            OpenSCManagerW(
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE,
-            )
-        }
-        .map_err(WinError::windows)?,
-    );
-    let mut resume = 0;
-    let mut images = Images::new();
-    // SCM limits this call to 256 KiB; resume handles paginate larger inventories.
-    let mut buffer = vec![0usize; 256 * 1024 / std::mem::size_of::<usize>()];
-    loop {
-        let previous = resume;
-        let mut needed = 0;
-        let mut count = 0;
-        // SAFETY: initialized, aligned buffer stays live throughout the call.
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(
-                buffer.as_mut_ptr().cast::<u8>(),
-                std::mem::size_of_val(buffer.as_slice()),
-            )
-        };
-        let result = unsafe {
-            EnumServicesStatusExW(
-                manager.0,
-                SC_ENUM_PROCESS_INFO,
-                SERVICE_DRIVER,
-                SERVICE_STATE_ALL,
-                Some(bytes),
-                &mut needed,
-                &mut count,
-                Some(&mut resume),
-                PCWSTR::null(),
-            )
-        };
-        let more = match result {
-            Ok(()) => false,
-            Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => true,
-            Err(e) => return Err(WinError::windows(e)),
-        };
-        if count as usize
-            > std::mem::size_of_val(buffer.as_slice())
-                / std::mem::size_of::<ENUM_SERVICE_STATUS_PROCESSW>()
-        {
-            return Err(error("invalid SCM driver enumeration count"));
-        }
-        // SAFETY: checked count and aligned buffer; SCM wrote count entries.
-        let entries = unsafe {
-            std::slice::from_raw_parts(
-                buffer.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>(),
-                count as usize,
-            )
-        };
-        for entry in entries {
-            let name = buffer_string(&buffer, entry.lpServiceName.0)?;
-            let image = service_image(manager.0, &name).map(|image| {
-                Some(if image.is_empty() {
-                    format!(r"System32\Drivers\{name}.sys")
-                } else {
-                    image
-                })
-            });
-            images.insert(name.to_uppercase(), (name, image));
-        }
-        if !more {
-            return Ok(images);
-        }
-        if count == 0 || previous == resume {
-            return Err(error("incomplete SCM driver enumeration"));
-        }
-    }
-}
-
-// SCM silently omits services whose query-status ACL denies access. Check
-// the native Services registration inventory too; never treat that omission
-// as proof that no stopped driver points into the store.
 fn registry_image(services: &Key, name: &str) -> ImageResult {
     let key = Key::open(services.0, name, KEY_QUERY_VALUE)?
         .ok_or_else(|| error("service registration changed during enumeration"))?;
@@ -378,338 +271,6 @@ fn registry_image(services: &Key, name: &str) -> ImageResult {
         }
     };
     Ok(Some(path))
-}
-
-fn registry_images() -> Result<Images, WinError> {
-    let services = Key::open(
-        HKEY_LOCAL_MACHINE,
-        r"SYSTEM\CurrentControlSet\Services",
-        KEY_READ,
-    )?
-    .ok_or_else(|| error("SCM registry database unavailable"))?;
-    let mut images = Images::new();
-    for name in services.children()? {
-        let result = registry_image(&services, &name);
-        images.insert(name.to_uppercase(), (name, result));
-    }
-    Ok(images)
-}
-
-/// Image paths of every loaded driver. The kernel module list comes first: it
-/// needs no privilege, which a Windows Installer custom action cannot enable
-/// anyway (the msiserver service's RequiredPrivileges omit SeDebugPrivilege),
-/// and enabling SeDebugPrivilege is what behaviour blockers watch for
-/// (topic#160). Only when that list cannot be read is SeDebugPrivilege
-/// enabled for the loaded-driver bases. Either way an incomplete list fails
-/// closed.
-fn loaded_images() -> Result<Vec<String>, WinError> {
-    let modules = match module_images() {
-        Ok(images) => return Ok(images),
-        Err(e) => e,
-    };
-    match debug_images()? {
-        Some(images) => Ok(images),
-        None => Err(modules),
-    }
-}
-
-/// Number of loaded drivers. Without SeDebugPrivilege the bases come back
-/// null, but the count is still the kernel's.
-fn driver_count() -> Result<usize, WinError> {
-    let mut bases = vec![std::ptr::null_mut::<c_void>(); 1024];
-    loop {
-        let mut needed = 0;
-        let capacity = u32::try_from(std::mem::size_of_val(bases.as_slice()))
-            .map_err(|_| error("too many loaded drivers"))?;
-        // SAFETY: bases has capacity bytes of initialized writable memory.
-        unsafe { EnumDeviceDrivers(bases.as_mut_ptr(), capacity, &mut needed) }
-            .map_err(WinError::windows)?;
-        if needed > capacity {
-            bases.resize(
-                (needed as usize).div_ceil(std::mem::size_of::<*mut c_void>()),
-                std::ptr::null_mut(),
-            );
-            continue;
-        }
-        if needed == 0 || !(needed as usize).is_multiple_of(std::mem::size_of::<*mut c_void>()) {
-            return Err(error("invalid loaded driver enumeration"));
-        }
-        return Ok(needed as usize / std::mem::size_of::<*mut c_void>());
-    }
-}
-
-const SYSTEM_MODULE_INFORMATION: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(11);
-/// `RTL_PROCESS_MODULES`: a ULONG count padded to pointer alignment, then
-/// `RTL_PROCESS_MODULE_INFORMATION` entries: Section, MappedBase and
-/// ImageBase pointers, ImageSize, Flags, four USHORTs (the last is
-/// OffsetToFileName), then `FullPathName`, 256 ANSI bytes, NUL-terminated.
-const MODULES_HEADER: usize = std::mem::size_of::<usize>();
-const MODULE_NAME: usize = 3 * std::mem::size_of::<usize>() + 16;
-const MODULE_NAME_LEN: usize = 256;
-const MODULE_ENTRY: usize = MODULE_NAME + MODULE_NAME_LEN;
-
-/// Whether `path` is a complete absolute native image path: `\SystemRoot\`,
-/// `\??\` with a drive, `UNC\` or `Volume{...}` root, `\Device\`, or a drive
-/// root, followed by non-empty components (no `.` or `..`). A bare name or a
-/// relative path is not, though the registered-image normalizer would place
-/// it under the Windows directory.
-fn native_absolute(path: &str) -> bool {
-    fn drive(path: &str) -> Option<&str> {
-        let bytes = path.as_bytes();
-        (bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":\\")
-            .then(|| &path[3..])
-    }
-    let tail = if let Some(tail) = strip_prefix_ci(path, r"\SystemRoot\") {
-        Some(tail)
-    } else if let Some(tail) = strip_prefix_ci(path, r"\Device\") {
-        Some(tail)
-    } else if let Some(rest) = strip_prefix_ci(path, r"\??\") {
-        drive(rest)
-            .or_else(|| {
-                // UNC\<server>\<share>\<file...>: server and share are checked
-                // as components below; a file must follow them.
-                strip_prefix_ci(rest, r"UNC\").filter(|unc| unc.split('\\').count() >= 3)
-            })
-            .or_else(|| {
-                strip_prefix_ci(rest, "Volume{")
-                    .and_then(|volume| volume.split_once("}\\"))
-                    .filter(|(guid, _)| volume_guid(guid))
-                    .map(|(_, tail)| tail)
-            })
-    } else {
-        drive(path)
-    };
-    tail.is_some_and(|tail| {
-        !tail.is_empty()
-            && tail
-                .split('\\')
-                .all(|part| !part.is_empty() && part != "." && part != "..")
-    })
-}
-
-/// `8-4-4-4-12` hexadecimal digits, the GUID of a `Volume{...}` name.
-fn volume_guid(text: &str) -> bool {
-    let groups: Vec<&str> = text.split('-').collect();
-    groups.len() == 5
-        && groups
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// The paths in a `SystemModuleInformation` buffer. Any entry whose path is
-/// empty, unterminated, possibly truncated (255 bytes fill the field), not a
-/// complete absolute native path, whose file-name offset is not exactly
-/// past its last separator, not decodable, or holding a `?` past a leading
-/// `\??\` (a character the kernel could not convert) fails the whole list.
-fn parse_modules(
-    bytes: &[u8],
-    ansi: impl Fn(&[u8]) -> Result<String, WinError>,
-) -> Result<Vec<String>, WinError> {
-    let count = bytes
-        .get(..4)
-        .map(|raw| u32::from_le_bytes(raw.try_into().expect("checked size")) as usize)
-        .ok_or_else(|| error("short kernel module list"))?;
-    let end = count
-        .checked_mul(MODULE_ENTRY)
-        .and_then(|size| size.checked_add(MODULES_HEADER))
-        .ok_or_else(|| error("invalid kernel module count"))?;
-    if count == 0 || end > bytes.len() {
-        return Err(error("invalid kernel module count"));
-    }
-    let mut images = Vec::with_capacity(count);
-    for entry in bytes[MODULES_HEADER..end].as_chunks::<MODULE_ENTRY>().0 {
-        let name = &entry[MODULE_NAME..];
-        let offset = u16::from_le_bytes([entry[MODULE_NAME - 2], entry[MODULE_NAME - 1]]) as usize;
-        let len = name
-            .iter()
-            .position(|byte| *byte == 0)
-            .ok_or_else(|| error("unterminated kernel module path"))?;
-        if len == 0 {
-            return Err(error("empty kernel module path"));
-        }
-        if len >= MODULE_NAME_LEN - 1 {
-            return Err(error("kernel module path may be truncated"));
-        }
-        // The file name starts right after the last separator. A DBCS trail
-        // byte equal to '\' in the name fails here, closed.
-        let separator = name[..len].iter().rposition(|byte| *byte == b'\\');
-        if offset == 0 || offset >= len || separator != Some(offset - 1) {
-            return Err(error("inconsistent kernel module path"));
-        }
-        let path = ansi(&name[..len])?;
-        if strip_prefix_ci(&path, r"\??\")
-            .unwrap_or(&path)
-            .contains('?')
-        {
-            return Err(error(format!(
-                "kernel module path not representable: {path}"
-            )));
-        }
-        if !native_absolute(&path) {
-            return Err(error(format!(
-                "kernel module path is not a complete absolute path: {path}"
-            )));
-        }
-        images.push(path);
-    }
-    Ok(images)
-}
-
-/// Decode a path in the system ANSI code page; invalid bytes fail.
-fn ansi_path(bytes: &[u8]) -> Result<String, WinError> {
-    if bytes.is_ascii() {
-        return Ok(String::from_utf8(bytes.to_vec()).expect("ASCII"));
-    }
-    let mut wide = vec![0u16; bytes.len()];
-    // SAFETY: both buffers are valid for their lengths.
-    let n = unsafe { MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes, Some(&mut wide)) };
-    if n <= 0 {
-        return Err(error(
-            "kernel module path is not valid in the ANSI code page",
-        ));
-    }
-    decode(&wide[..n as usize])
-}
-
-/// Loaded-driver paths from `NtQuerySystemInformation(SystemModuleInformation)`,
-/// which reports paths without SeDebugPrivilege (only the bases are hidden).
-/// The list must have exactly as many entries as `EnumDeviceDrivers`
-/// reports; a driver loading or unloading in between retries, a persistent
-/// difference fails.
-fn module_images() -> Result<Vec<String>, WinError> {
-    for _ in 0..4 {
-        let expected = driver_count()?;
-        let mut buffer = vec![0u64; 64 * 1024 / 8];
-        let images = loop {
-            let length = u32::try_from(std::mem::size_of_val(buffer.as_slice()))
-                .map_err(|_| error("kernel module list too large"))?;
-            let mut written = 0u32;
-            // SAFETY: buffer is writable for `length` bytes; written is a valid output.
-            let status = unsafe {
-                NtQuerySystemInformation(
-                    SYSTEM_MODULE_INFORMATION,
-                    buffer.as_mut_ptr().cast(),
-                    length,
-                    &mut written,
-                )
-            };
-            if status == STATUS_INFO_LENGTH_MISMATCH {
-                if written <= length || written > 64 << 20 {
-                    return Err(error("invalid kernel module list size"));
-                }
-                // Leave room for a driver that loads before the next call.
-                buffer.resize((written as usize).div_ceil(8) + 1024, 0);
-                continue;
-            }
-            if status.is_err() {
-                return Err(error(format!(
-                    "kernel module list unavailable: NTSTATUS {:#010x}",
-                    status.0
-                )));
-            }
-            if written == 0 || written > length {
-                return Err(error("inconsistent kernel module list size"));
-            }
-            let written = written as usize;
-            // SAFETY: the buffer is initialized; read its first `written` bytes.
-            let bytes =
-                unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), written) };
-            break parse_modules(bytes, ansi_path)?;
-        };
-        if images.len() == expected {
-            return Ok(images);
-        }
-    }
-    Err(error(
-        "kernel module list and loaded driver count keep disagreeing",
-    ))
-}
-
-// Recent Windows releases require SeDebugPrivilege for non-null loaded-driver
-// bases. Enable only on a private impersonation token of this worker thread,
-// never on the process token. Revert before returning to the caller. `None`:
-// this token cannot enable the privilege.
-fn debug_images() -> Result<Option<Vec<String>>, WinError> {
-    // SAFETY: creates a thread token derived from the current process token.
-    unsafe { ImpersonateSelf(SecurityImpersonation) }.map_err(WinError::windows)?;
-    let result = (|| {
-        let mut token = HANDLE::default();
-        // SAFETY: valid thread pseudo-handle and output pointer.
-        unsafe {
-            OpenThreadToken(
-                GetCurrentThread(),
-                TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
-                true,
-                &mut token,
-            )
-        }
-        .map_err(WinError::windows)?;
-        let privilege = (|| {
-            let mut luid = LUID::default();
-            // SAFETY: valid NUL-terminated privilege name and output pointer.
-            unsafe { LookupPrivilegeValueW(PCWSTR::null(), w!("SeDebugPrivilege"), &mut luid) }
-                .map_err(WinError::windows)?;
-            let state = TOKEN_PRIVILEGES {
-                PrivilegeCount: 1,
-                Privileges: [LUID_AND_ATTRIBUTES {
-                    Luid: luid,
-                    Attributes: SE_PRIVILEGE_ENABLED,
-                }],
-            };
-            // SAFETY: owned token and initialized privilege struct.
-            unsafe { AdjustTokenPrivileges(token, false, Some(&state), 0, None, None) }
-                .map_err(WinError::windows)?;
-            Ok(unsafe { GetLastError() } != ERROR_NOT_ALL_ASSIGNED)
-        })();
-        // SAFETY: owned token.
-        let _ = unsafe { CloseHandle(token) };
-        if !privilege? {
-            return Ok(None);
-        }
-        let mut bases = vec![std::ptr::null_mut::<c_void>(); 1024];
-        loop {
-            let mut needed = 0;
-            let capacity = u32::try_from(std::mem::size_of_val(bases.as_slice()))
-                .map_err(|_| error("too many loaded drivers"))?;
-            // SAFETY: bases has capacity bytes of initialized writable memory.
-            unsafe { EnumDeviceDrivers(bases.as_mut_ptr(), capacity, &mut needed) }
-                .map_err(WinError::windows)?;
-            if needed > capacity {
-                bases.resize(
-                    (needed as usize).div_ceil(std::mem::size_of::<*mut c_void>()),
-                    std::ptr::null_mut(),
-                );
-                continue;
-            }
-            if needed == 0 || !(needed as usize).is_multiple_of(std::mem::size_of::<*mut c_void>())
-            {
-                return Err(error("invalid loaded driver enumeration"));
-            }
-            bases.truncate(needed as usize / std::mem::size_of::<*mut c_void>());
-            let mut images = Vec::with_capacity(bases.len());
-            for base in bases {
-                if base.is_null() {
-                    return Err(error("loaded driver enumeration returned a hidden address"));
-                }
-                let mut path = vec![0u16; 32768];
-                // SAFETY: base is an address returned by EnumDeviceDrivers; path is writable.
-                let n = unsafe { GetDeviceDriverFileNameW(base, &mut path) } as usize;
-                if n == 0 || n >= path.len() - 1 {
-                    return Err(error("cannot determine a loaded driver image path"));
-                }
-                images.push(decode(&path[..n])?);
-            }
-            return Ok(Some(images));
-        }
-    })();
-    // SAFETY: discard this worker's temporary impersonation token.
-    // Continuing on a privileged impersonation token after a failed revert
-    // would be unsafe; abort instead.
-    if unsafe { RevertToSelf() }.is_err() {
-        std::process::abort();
-    }
-    result
 }
 
 pub(super) fn windows_dir() -> Result<PathBuf, WinError> {
@@ -871,6 +432,7 @@ fn image_path(raw: &str, system_root: &Path) -> Result<PathBuf, WinError> {
     Ok(normalized)
 }
 
+#[cfg(test)]
 fn normalized(path: &Path) -> Result<String, WinError> {
     let path = path
         .to_str()
@@ -882,6 +444,7 @@ fn normalized(path: &Path) -> Result<String, WinError> {
     };
     Ok(path.to_uppercase())
 }
+#[cfg(test)]
 fn inside(path: &str, dir: &str) -> bool {
     path == dir
         || path
@@ -979,7 +542,18 @@ fn collect_identities(dir: &Path, identities: &mut Vec<FileIdentity>) -> Result<
         if meta.is_dir() {
             collect_identities(&path, identities)?;
         } else if meta.is_file() {
-            identities.push(identity(&path)?);
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sys"))
+            {
+                identities.push(identity(&path)?);
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&path)
+                    .map_err(io_error)?;
+            }
         } else {
             return Err(error("unexpected kernel store file type"));
         }
@@ -988,112 +562,32 @@ fn collect_identities(dir: &Path, identities: &mut Vec<FileIdentity>) -> Result<
 }
 
 fn referenced(dir: &Path) -> Result<Option<String>, WinError> {
-    if !super::registry::elevated()? {
-        return Err(error(
-            "driver reference check requires an elevated administrator",
-        ));
-    }
     let mut identities = Vec::new();
     collect_identities(dir, &mut identities)?;
-    let dir = fs::canonicalize(dir).map_err(io_error)?;
-    let normalized_dir = normalized(&dir)?;
-    let system_root = windows_dir()?;
-    // Check SCM first: a stopped driver registration is also a reference.
-    let check_path = |raw: &str, allow_missing_volume: bool| -> Result<bool, WinError> {
-        let path = image_path(raw, &system_root)?;
-        if inside(&normalized(&path)?, &normalized_dir) {
-            return Ok(true);
-        }
-        let Some(canonical) = canonical_even_missing(&path, allow_missing_volume)? else {
-            return Ok(false);
-        };
-        if inside(&normalized(&canonical)?, &normalized_dir) {
-            return Ok(true);
-        }
-        match fs::metadata(&canonical) {
-            Ok(_) => Ok(identities.contains(&identity(&canonical)?)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(io_error(e)),
-        }
-    };
-    let check = |raw: &str| -> Result<bool, WinError> {
-        // The kernel understands NT paths and \SystemRoot, not arbitrary
-        // percent variables. The literal registered path is authoritative.
-        // Also consider any machine-environment expansion conservatively.
-        let literal = check_path(raw, true);
-        if matches!(literal, Ok(true)) {
-            return Ok(true);
-        }
-        if !raw.contains('%') {
-            return literal;
-        }
-        let expanded = expand_vars(raw, &system_root).and_then(|path| check_path(&path, true));
-        match (literal, expanded) {
-            (Ok(true), _) | (_, Ok(true)) => Ok(true),
-            (Ok(false), _) | (_, Ok(false)) => Ok(false),
-            (Err(error), Err(_)) => Err(error),
-        }
-    };
-    let mut unresolved = None;
-    let mut scm = registered_images()?;
-    let registry = registry_images()?;
-    // Merge by case-insensitive service name. One failed query is not
-    // indeterminate if the other inventory has a parseable driver entry.
-    for (key, (name, reg)) in registry {
-        let other = scm.remove(&key).map(|(_, result)| result);
-        let mut paths = Vec::new();
-        let mut failure = None;
-        for result in std::iter::once(reg).chain(other) {
-            match result {
-                Ok(Some(path)) => paths.push(path),
-                Ok(None) => (),
-                Err(e) => {
-                    failure.get_or_insert(e);
-                }
-            }
-        }
-        if paths.is_empty() {
-            if let Some(e) = failure {
-                unresolved.get_or_insert(e);
-            }
+    if identities.is_empty() {
+        return Ok(None);
+    }
+    let root = windows_dir()?;
+    let services = Key::open(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Services",
+        KEY_READ,
+    )?
+    .ok_or_else(|| error("SCM registry database unavailable"))?;
+    for name in services.children()? {
+        let Ok(Some(raw)) = registry_image(&services, &name) else {
             continue;
+        };
+        let matches = |value: &str| {
+            image_path(value, &root)
+                .and_then(|path| identity(&path))
+                .is_ok_and(|id| identities.contains(&id))
+        };
+        if matches(&raw)
+            || (raw.contains('%') && expand_vars(&raw, &root).is_ok_and(|v| matches(&v)))
+        {
+            return Ok(Some(format!("driver service {name}: {raw}")));
         }
-        for raw in paths {
-            match check(&raw) {
-                Ok(true) => return Ok(Some(format!("driver service {name} references {raw}"))),
-                Ok(false) => (),
-                Err(e) => {
-                    unresolved.get_or_insert(error(format!("driver service {name} ({raw}): {e}")));
-                }
-            }
-        }
-    }
-    for (_, (name, result)) in scm {
-        match result {
-            Ok(Some(raw)) => match check(&raw) {
-                Ok(true) => return Ok(Some(format!("driver service {name} references {raw}"))),
-                Ok(false) => (),
-                Err(e) => {
-                    unresolved.get_or_insert(error(format!("driver service {name} ({raw}): {e}")));
-                }
-            },
-            Ok(None) => (),
-            Err(e) => {
-                unresolved.get_or_insert(error(format!("driver service {name}: {e}")));
-            }
-        }
-    }
-    for raw in loaded_images()? {
-        match check_path(&raw, false) {
-            Ok(true) => return Ok(Some(format!("loaded driver image {raw}"))),
-            Ok(false) => (),
-            Err(e) => {
-                unresolved.get_or_insert(e);
-            }
-        }
-    }
-    if let Some(e) = unresolved {
-        return Err(e);
     }
     Ok(None)
 }
@@ -1211,8 +705,7 @@ fn directory_identity(path: &Path) -> Result<FileIdentity, WinError> {
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
-/// Read-only driver reference check. Never deletes/stops a driver. Any
-/// incomplete enumeration or ambiguous image path fails closed.
+/// Check package drivers for exclusive access and matching service registrations.
 pub fn driver_bundle_referenced(dir: &Path) -> Result<bool, OsError> {
     driver_bundle_reference(dir).map(|reference| reference.is_some())
 }
@@ -1347,173 +840,10 @@ mod tests {
         assert!(!inside(r"C:\STORE\HASH2\DRIVER.SYS", r"C:\STORE\HASH"));
     }
 
-    /// A `SystemModuleInformation` buffer with one entry per path.
-    fn modules(paths: &[&[u8]]) -> Vec<u8> {
-        let mut bytes = vec![0u8; MODULES_HEADER];
-        bytes[..4].copy_from_slice(&(paths.len() as u32).to_le_bytes());
-        for path in paths {
-            let mut entry = vec![0u8; MODULE_ENTRY];
-            let offset = path
-                .iter()
-                .rposition(|byte| *byte == b'\\')
-                .map_or(0, |slash| slash + 1) as u16;
-            entry[MODULE_NAME - 2..MODULE_NAME].copy_from_slice(&offset.to_le_bytes());
-            let len = path.len().min(MODULE_NAME_LEN);
-            entry[MODULE_NAME..MODULE_NAME + len].copy_from_slice(&path[..len]);
-            bytes.extend(entry);
-        }
-        bytes
-    }
-
-    /// One module whose file-name offset is `offset`, whatever the path.
-    fn offset_at(path: &[u8], offset: u16) -> Vec<u8> {
-        let mut bytes = modules(&[path]);
-        bytes[MODULES_HEADER + MODULE_NAME - 2..MODULES_HEADER + MODULE_NAME]
-            .copy_from_slice(&offset.to_le_bytes());
-        bytes
-    }
-
     #[test]
-    fn the_kernel_module_list_yields_complete_paths_or_fails() {
-        let paths: [&[u8]; 6] = [
-            br"\SystemRoot\system32\ntoskrnl.exe",
-            br"\SystemRoot\System32\drivers\wintun.sys",
-            br"\??\C:\Program Files\EasytierPP\cores\abc\WinDivert64.sys",
-            br"\??\UNC\server\share\x.sys",
-            br"\??\Volume{01234567-89ab-cdef-0123-456789abcdef}\x.sys",
-            br"\Device\HarddiskVolume3\Windows\x.sys",
-        ];
-        let parsed = parse_modules(&modules(&paths), ansi_path).unwrap();
-        assert_eq!(
-            parsed,
-            paths
-                .iter()
-                .map(|path| String::from_utf8(path.to_vec()).unwrap())
-                .collect::<Vec<_>>()
-        );
-
-        let long = [b'a'; MODULE_NAME_LEN - 1];
-        let mut unterminated = modules(&[br"\SystemRoot\x.sys"]);
-        unterminated[MODULES_HEADER + MODULE_NAME..MODULES_HEADER + MODULE_ENTRY].fill(b'a');
-        let mut bad_offset = modules(&[br"\SystemRoot\x.sys"]);
-        bad_offset[MODULES_HEADER + MODULE_NAME - 2] = 3;
-        let mut short = modules(&[br"\SystemRoot\x.sys", br"\SystemRoot\y.sys"]);
-        short.truncate(short.len() - 1);
-        let mut none = modules(&[]);
-        none.resize(MODULES_HEADER + MODULE_ENTRY, 0);
-        for (bytes, expected) in [
-            (modules(&[b""]), "empty"),
-            (modules(&[&long]), "truncated"),
-            (unterminated, "unterminated"),
-            (bad_offset, "inconsistent"),
-            (modules(&[br"\??\C:\Drivers\caf?.sys"]), "not representable"),
-            (modules(&[b"ntoskrnl.exe"]), "inconsistent"),
-            (
-                modules(&[br"system32\drivers\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                modules(&[br"\Windows\System32\drivers\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                modules(&[br"\??\C:\Drivers\.\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                modules(&[br"\??\C:\Drivers\\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                modules(&[br"\??\Drivers\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (modules(&[br"\SystemRoot\"]), "inconsistent"),
-            (
-                modules(&[br"\??\UNC\server\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                modules(&[br"\??\UNC\\share\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                modules(&[br"\??\Volume{01234567-89ab-cdef-0123}\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                modules(&[br"\??\Volume{0123456g-89ab-cdef-0123-456789abcdef}\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                modules(&[br"\??\Volume{}\x.sys"]),
-                "not a complete absolute path",
-            ),
-            (
-                offset_at(br"\SystemRoot\System32\drivers\x.sys", 0),
-                "inconsistent",
-            ),
-            (
-                offset_at(br"\SystemRoot\System32\drivers\x.sys", 12),
-                "inconsistent",
-            ),
-            (
-                offset_at(br"\SystemRoot\System32\drivers\x.sys", 31),
-                "inconsistent",
-            ),
-            (short, "count"),
-            (none, "count"),
-            (vec![1, 0], "short"),
-        ] {
-            let error = parse_modules(&bytes, ansi_path).unwrap_err();
-            assert!(error.message.contains(expected), "{}", error.message);
-        }
-        let error = parse_modules(&modules(&[b"\\SystemRoot\\\xff.sys"]), |_| {
-            Err(error("not valid in the ANSI code page"))
-        })
-        .unwrap_err();
-        assert!(error.message.contains("ANSI"), "{}", error.message);
-    }
-
-    #[test]
-    fn module_paths_normalize_like_registered_ones() {
-        let root = Path::new(r"C:\Windows");
-        for raw in [
-            r"\SystemRoot\System32\drivers\WinDivert64.sys",
-            r"\??\C:\Windows\System32\drivers\WinDivert64.sys",
-        ] {
-            assert_eq!(
-                normalized(&image_path(raw, root).unwrap()).unwrap(),
-                r"C:\WINDOWS\SYSTEM32\DRIVERS\WINDIVERT64.SYS"
-            );
-        }
-
-        // An 8.3 alias of a store file resolves inside the store, as the
-        // existing comparison canonicalizes before comparing.
-        use ::windows::{Win32::Storage::FileSystem::GetShortPathNameW, core::HSTRING};
-        let base = tempfile::Builder::new()
-            .prefix("etd driver store long name ")
-            .tempdir()
-            .unwrap();
-        let store = base.path().join("kernel store directory");
-        fs::create_dir_all(&store).unwrap();
-        let file = store.join("WinDivert64-long-name.sys");
-        fs::write(&file, b"driver").unwrap();
-        let mut buffer = vec![0u16; 32768];
-        let n = unsafe { GetShortPathNameW(&HSTRING::from(file.as_os_str()), Some(&mut buffer)) }
-            as usize;
-        assert!(n > 0 && n < buffer.len());
-        let short = decode(&buffer[..n]).unwrap();
-        let store_dir = normalized(&fs::canonicalize(&store).unwrap()).unwrap();
-        let path = image_path(&format!(r"\??\{short}"), root).unwrap();
-        let canonical = canonical_even_missing(&path, false).unwrap().unwrap();
-        assert!(
-            inside(&normalized(&canonical).unwrap(), &store_dir),
-            "{short} -> {} not inside {store_dir}",
-            canonical.display()
-        );
-        if short.eq_ignore_ascii_case(file.to_str().unwrap()) {
-            println!("8.3 names are disabled on this volume; checked the long form only");
-        }
+    fn no_driver_needs_no_machine_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("core.exe"), b"fixture").unwrap();
+        assert_eq!(driver_bundle_reference(root.path()).unwrap(), None);
     }
 }

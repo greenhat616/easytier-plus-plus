@@ -107,6 +107,26 @@ mod linux {
         );
     }
     #[tokio::test]
+    #[ignore = "privileged: root-owned path with an intermediate link on disposable Linux CI"]
+    async fn service_socket_checks_every_link_target() {
+        assert!(Uid::effective().is_root());
+        let root = tempfile::tempdir_in("/run").unwrap();
+        let via = root.path().join("via");
+        let target = root.path().join("target");
+        fs::create_dir_all(target.join("private")).unwrap();
+        fs::create_dir(&via).unwrap();
+        symlink("../target", via.join("next")).unwrap();
+        symlink("via/next", root.path().join("first")).unwrap();
+        let ep = Endpoint::UnixSocket(root.path().join("first/private/host.sock"));
+        let bind =
+            || LocalListener::bind(etd_ipc::HostForm::Service, &ep, &ListenerPolicy::default());
+        fs::set_permissions(&via, fs::Permissions::from_mode(0o700)).unwrap();
+        drop(bind().unwrap());
+        fs::set_permissions(&via, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(bind().err().unwrap().kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
     #[ignore = "privileged: requires root and a root-owned /run directory"]
     async fn privileged_service_proves_directory_inode_and_peer() {
         assert!(Uid::effective().is_root());

@@ -625,10 +625,7 @@ fn private_dir(path: &Path) -> io::Result<()> {
         Err(e) => return Err(e),
     }
     let m = fs::symlink_metadata(path)?;
-    if !m.is_dir()
-        || m.uid() != nix::unistd::Uid::effective().as_raw()
-        || m.mode() & 0o7777 != 0o700
-    {
+    if !m.is_dir() || m.uid() != nix::unistd::Uid::effective().as_raw() || m.mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "host directory must be owned by current user and mode 0700",

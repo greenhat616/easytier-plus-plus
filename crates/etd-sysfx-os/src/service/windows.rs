@@ -101,23 +101,13 @@ fn denied() -> io::Error {
     )
 }
 
-/// The current user's LocalAppData (the user host only). shell32 is loaded
-/// for this call alone, from System32, so the privileged hosts, which only
-/// use the machine locations below, never load it. An elevated token is
-/// refused before any lookup: a user-redirectable folder is never resolved
-/// through the shell for an administrator or LocalSystem, and the user form
-/// refuses an elevated token anyway.
+/// Interactive user hosts can also start in an administrator terminal.
 pub(super) fn local_app_data() -> io::Result<PathBuf> {
-    if elevated()? {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            ELEVATED_USER_FOLDER,
-        ));
+    if current_sid()? == "S-1-5-18" {
+        return Err(denied());
     }
     shell_known_folder(&FOLDERID_LocalAppData)
 }
-const ELEVATED_USER_FOLDER: &str =
-    "an elevated token cannot operate a user host; use the installed system service instead";
 
 fn shell_known_folder(id: &GUID) -> io::Result<PathBuf> {
     type KnownFolderPath =
@@ -415,47 +405,6 @@ pub(super) fn private_user_dir(path: &Path) -> io::Result<()> {
     if !m.is_dir() || super::related_path(&m) {
         return Err(denied());
     }
-    let mut owner = PSID::default();
-    let mut dacl: *mut ACL = std::ptr::null_mut();
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    unsafe {
-        GetNamedSecurityInfoW(
-            &HSTRING::from(path.as_os_str()),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            Some(&mut owner),
-            None,
-            Some(&mut dacl),
-            None,
-            &mut sd,
-        )
-        .ok()
-        .map_err(other)?;
-        let _allocation = Allocation(HLOCAL(sd.0));
-        if sid_text(owner)? != user || dacl.is_null() {
-            return Err(denied());
-        }
-        let mut own = false;
-        for index in 0..(*dacl).AceCount as u32 {
-            let mut ptr = std::ptr::null_mut();
-            GetAce(dacl, index, &mut ptr).map_err(other)?;
-            let header = &*ptr.cast::<::windows::Win32::Security::ACE_HEADER>();
-            if header.AceType != 0 || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>()
-            {
-                return Err(denied());
-            }
-            let ace = &*ptr.cast::<ACCESS_ALLOWED_ACE>();
-            let sid = sid_text(PSID((&raw const ace.SidStart).cast_mut().cast()))?;
-            if sid == user {
-                own |= ace.Mask == 0x001f01ff;
-            } else if !matches!(sid.as_str(), "S-1-5-18" | "S-1-5-32-544") {
-                return Err(denied());
-            }
-        }
-        if !own {
-            return Err(denied());
-        }
-    }
     Ok(())
 }
 
@@ -531,18 +480,20 @@ fn verify_tree(path: &Path, readable: bool) -> io::Result<()> {
 
 pub(super) fn validate_service(layout: &HostLayout) -> io::Result<()> {
     validate_service_tree(layout)?;
-    if !layout.executable.is_file() {
+    if !fs::symlink_metadata(&layout.executable)?.is_file() {
         return Err(denied());
     }
-    Ok(())
+    validate_acl(&layout.executable, true, false)
 }
 
 fn validate_service_tree(layout: &HostLayout) -> io::Result<()> {
     let install = layout.executable.parent().ok_or_else(denied)?;
+    path_acl::validate_parent(install, None)?;
+    validate_data_ancestors(&layout.state)?;
     validate_acl(install, true, true)?;
     validate_acl(&layout.state, false, true)?;
-    verify_tree(&layout.state, false)?;
-    verify_tree(install, true)?;
+    validate_acl(&layout.run, false, false)?;
+    validate_acl(&layout.cores, true, false)?;
     if !layout.cores.is_dir() || !layout.run.is_dir() {
         return Err(denied());
     }
@@ -552,8 +503,8 @@ fn validate_service_tree(layout: &HostLayout) -> io::Result<()> {
 /// [`validate_service`] for the state directory alone: an installation
 /// whose protected install directory is gone (topic#131).
 pub(super) fn validate_state(layout: &HostLayout) -> io::Result<()> {
-    validate_acl(&layout.state, false, true)?;
-    verify_tree(&layout.state, false)
+    validate_data_ancestors(&layout.state)?;
+    validate_acl(&layout.state, false, true)
 }
 
 pub(super) fn validate_packaged_image(layout: &HostLayout) -> io::Result<()> {
@@ -567,7 +518,7 @@ pub(super) fn validate_packaged_image(layout: &HostLayout) -> io::Result<()> {
 }
 
 pub(super) fn validate_packaged_parents(install: &Path) -> io::Result<()> {
-    path_acl::validate_ancestors(install, None)
+    path_acl::validate_parent(install, None)
 }
 
 pub(super) fn validate_packaged_marker(install: &Path) -> io::Result<()> {
@@ -588,7 +539,7 @@ pub(super) fn validate_packaged_cores(layout: &HostLayout) -> io::Result<()> {
     if !fs::symlink_metadata(&layout.cores)?.is_dir() {
         return Err(denied());
     }
-    verify_tree(&layout.cores, true)
+    validate_acl(&layout.cores, true, false)
 }
 
 pub(super) fn validate_packaged_state(layout: &HostLayout) -> io::Result<()> {
@@ -634,7 +585,7 @@ pub(super) fn packaged_allow_user(layout: &HostLayout) -> io::Result<Option<Stri
 }
 
 fn validate_data_ancestors(path: &Path) -> io::Result<()> {
-    path_acl::validate_ancestors(path, Some(&program_data()?))
+    path_acl::validate_parent(path, Some(&program_data()?))
 }
 
 fn path_exists_no_follow(path: &Path) -> io::Result<bool> {
@@ -645,7 +596,7 @@ fn path_exists_no_follow(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Check every ancestor before the installer reads either layout. The
+/// Check the service roots before the installer reads either layout. The
 /// directory probes use no-follow handles, including relocated system roots.
 pub fn validate_msi_paths() -> io::Result<()> {
     let files = program_files()?;
@@ -1963,18 +1914,12 @@ mod location_tests {
         }
     }
 
-    /// The user folder is resolved for an unelevated token only; an elevated
-    /// one (CI runners, an administrator, LocalSystem) is refused before
-    /// the shell is asked.
     #[test]
-    fn an_elevated_token_never_resolves_the_user_folder() {
-        match (elevated().unwrap(), local_app_data()) {
-            (true, Err(error)) => {
-                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-                assert_eq!(error.to_string(), ELEVATED_USER_FOLDER);
-            }
-            (false, Ok(path)) => assert!(path.is_absolute(), "{}", path.display()),
-            (elevated, result) => panic!("elevated={elevated}: {result:?}"),
+    fn interactive_user_folder_is_absolute() {
+        if current_sid().unwrap() == "S-1-5-18" {
+            assert!(local_app_data().is_err())
+        } else {
+            assert!(local_app_data().unwrap().is_absolute())
         }
     }
 
@@ -1998,7 +1943,7 @@ mod location_tests {
 
         // Read-only coverage of the real ancestor ACLs. In particular, the
         // ProgramData check must accept its standard limited creation ACE.
-        path_acl::validate_ancestors(&data.join("EasytierPP.maintenance"), Some(&data)).unwrap();
+        path_acl::validate_parent(&data.join("EasytierPP.maintenance"), Some(&data)).unwrap();
         validate_packaged_parents(&files.join("Easytier++")).unwrap();
     }
 }

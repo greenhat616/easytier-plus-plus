@@ -27,6 +27,12 @@ pub fn current_user() -> io::Result<OsUserId> {
     native::current_user()
 }
 
+/// OS account of the interactive session that owns an elevated host.
+#[cfg(windows)]
+pub fn desktop_user() -> io::Result<OsUserId> {
+    Ok(native::identity::desktop_owner()?.user().clone())
+}
+
 pub struct LocalConnector {
     pub expectation: ServerExpectation,
 }
@@ -150,13 +156,14 @@ fn verify_image(directory: &Path, image: &Path) -> io::Result<PathBuf> {
 fn verify_named_image(directory: &Path, image: &Path, binary: &str) -> io::Result<PathBuf> {
     let directory = directory.canonicalize().map_err(denied)?;
     let host = directory.join(format!("{binary}{}", std::env::consts::EXE_SUFFIX));
+    let host = host.canonicalize().map_err(denied)?;
     // Compare the kernel's image name directly. Resolving a peer-controlled
     // path could follow a symlink installed after the process was inspected.
     #[cfg(windows)]
     let matches = native::image_matches(image, &host)?;
     #[cfg(unix)]
     let matches = image == host;
-    if !matches || !host.is_file() || host.canonicalize().map_err(denied)? != host {
+    if !matches || !host.is_file() {
         return Err(denied(format!(
             "unexpected host executable {} (expected {})",
             image.display(),
