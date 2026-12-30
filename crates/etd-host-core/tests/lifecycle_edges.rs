@@ -65,15 +65,12 @@ fn plan_error() -> Option<CoreError> {
 }
 
 /// `c` holds the magic-DNS claim through a generation that cannot be
-/// reclaimed for now (stopped; its NRPT rule is busy until `clear_faults`).
+/// reclaimed for now (process exit is not yet confirmed).
 async fn stuck_holder(world: &World, h: &mut Host<'_>) {
     h.apply("c", dns(), Desired::Running).await;
     h.wait_state("c", S::ReadyFull).await;
-    world.sys.inject(
-        Fault::on(Step::Reclaim)
-            .kind(EffectKind::WinNrptRule)
-            .fail(ReclaimError::Busy("busy".into())),
-    );
+    let held = world.kernel_of("c");
+    world.engine.set_liveness(&held, Some(Liveness::Uncertain));
     h.set_desired("c", Desired::Stopped).await.unwrap();
     h.until_still("c reclaiming", |h| h.state("c") == S::Reclaiming)
         .await;
@@ -137,7 +134,7 @@ async fn claims(edges: &mut Edges) {
     let world = World::new();
     let mut h = waiter(&world).await;
     world.ledger.fail_begin.store(1, Ordering::SeqCst);
-    world.sys.clear_faults();
+    world.engine.set_liveness(&world.kernel_of("c"), None);
     h.until("w backoff", |h| h.state("w") == S::Backoff).await;
     h.until("w ready", |h| h.state("w") == S::ReadyFull).await;
     edges.extend(h.edges());
@@ -145,14 +142,14 @@ async fn claims(edges: &mut Edges) {
     let world = World::new();
     let mut h = waiter(&world).await;
     *world.ledger.fail_generation.lock().unwrap() = Some(("w".into(), 1));
-    world.sys.clear_faults();
+    world.engine.set_liveness(&world.kernel_of("c"), None);
     h.until("w ready", |h| h.state("w") == S::ReadyFull).await;
     edges.extend(h.edges());
 
     let world = World::new();
     let mut h = waiter(&world).await;
     world.driver.set_plan_error(plan_error());
-    world.sys.clear_faults();
+    world.engine.set_liveness(&world.kernel_of("c"), None);
     h.until("w gave up", |h| h.state("w") == S::GaveUp).await;
     edges.extend(h.edges());
 }
@@ -339,15 +336,12 @@ async fn stops_and_cuts(edges: &mut Edges) {
     // Cut while reclaiming, during backoff and after giving up.
     let world = World::new();
     let mut h = ready(&world, "a").await;
-    world.sys.inject(
-        Fault::on(Step::Reclaim)
-            .kind(EffectKind::LinuxTun)
-            .times(2)
-            .fail(ReclaimError::Busy("busy".into())),
-    );
+    let held = world.kernel_of("a");
+    world.engine.set_liveness(&held, Some(Liveness::Uncertain));
     world.engine.exit(&world.last_kernel(), crash());
     h.until_still("reclaiming", |h| h.state("a") == S::Reclaiming)
         .await;
+    world.engine.set_liveness(&held, None);
     h.cut("a").await.unwrap();
     h.wait_state("a", S::CutUnconfirmed).await;
     h.set_desired("a", Desired::Running).await.unwrap();
@@ -409,12 +403,8 @@ async fn waiting(edges: &mut Edges) {
     h.apply("a", dns(), Desired::Running).await;
     h.wait_state("a", S::ReadyFull).await;
     h.apply("b", dns(), Desired::Stopped).await;
-    world.sys.inject(
-        Fault::on(Step::Reclaim)
-            .kind(EffectKind::WinNrptRule)
-            .times(3)
-            .fail(ReclaimError::Busy("busy".into())),
-    );
+    let held = world.kernel_of("a");
+    world.engine.set_liveness(&held, Some(Liveness::Uncertain));
     h.set_desired("a", Desired::Stopped).await.unwrap();
     h.until_still("a reclaiming", |h| h.state("a") == S::Reclaiming)
         .await;
@@ -426,6 +416,7 @@ async fn waiting(edges: &mut Edges) {
     h.until_still("b stopped", |h| h.state("b") == S::Stopped)
         .await;
     h.set_desired("b", Desired::Running).await.unwrap();
+    world.engine.set_liveness(&held, None);
     h.until("b ready", |h| h.state("b") == S::ReadyFull).await;
     edges.extend(h.edges());
 }

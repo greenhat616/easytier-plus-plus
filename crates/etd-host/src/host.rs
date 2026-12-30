@@ -2889,8 +2889,8 @@ mod epoch_config_tests {
             .await
             .unwrap();
         if replaced {
-            assert!(matches!(report.outcome, GenerationOutcome::Quarantined(_)));
-            assert_eq!(engine.report().await.unwrap().conflicts.len(), 1);
+            assert_eq!(report.outcome, GenerationOutcome::Closed);
+            assert!(engine.report().await.unwrap().conflicts.is_empty());
             assert_eq!(
                 std::fs::read(dir.join("config.toml")).unwrap(),
                 b"another epoch"
