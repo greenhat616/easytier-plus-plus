@@ -24,7 +24,7 @@ release:
 | Arch | `0.2.0beta.1-1` | `0.2.0rc.1-1` | `0.2.0-1` |
 
 Windows Installer ignores the fourth field, so all builds of one release are the same
-version to it and replace each other through `AllowSameVersionUpgrades`. nfpm's own
+version to it and replace each other through `AllowDowngrades`. nfpm's own
 version parsing is off (`version_schema: none`): its Arch packager drops the
 pre-release from `.PKGINFO` (nfpm 2.49.0). File names keep the SemVer form
 (`easytierpp_0.2.0-beta.1-1_amd64.deb`). The smoke jobs check the order with dpkg, rpm
@@ -36,21 +36,22 @@ A package owns only its **payload folder**; the service owns its **protected fol
 
 | | Windows | Owner |
 | --- | --- | --- |
-| Payload | `C:\Program Files\EasyTier Desktop\` (`etd-ui.exe`, `etd-host.exe`, `etd-ctl.exe`, `cores\<version>\*`) | Windows Installer: written, replaced and removed with the product |
-| Protected | `C:\Program Files\EasyTierDesk\`, state in `C:\ProgramData\EasyTierDesk\`, lock in `C:\ProgramData\EasyTierDesk.maintenance\` | `etd-host`: created by `etd-host install` with its own ACLs, never in the MSI's file tables |
+| Payload | `C:\Program Files\Easytier++` by default, including the host, UI, CLI and cores | Windows Installer |
+| Runtime | `C:\ProgramData\EasytierPP` and `C:\ProgramData\EasytierPP.maintenance` | The host and its maintenance lock |
 
-The package runs the payload's `etd-host` to install, upgrade or remove the service. The
-kernel files in the payload are only the source `etd-host install`/`upgrade` imports and
-verifies against its embedded `cores.lock`; the service never runs them from there.
+The service runs the packaged image and uses the protected kernel bundle verified
+against its embedded `cores.lock`. MSI, PKG and Linux packages allow replacement
+in either direction. If the ledger schema is newer than the running host understands,
+startup saves the checkpointed database in a new `ledger-v<version>-<index>.bak/`
+inside the private state directory. The fresh ledger starts with local defaults.
+Old networks, grants and ownership records remain only in the backup. Preserve
+it separately before uninstalling if you need to restore that state.
 
 ## Windows MSI
 
 `packaging/windows/Product.wxs.tmpl` is rendered by `cargo xtask dist` and built with
 **WiX 7.0.1**: a per-machine MSI, signed on a release (see [Release workflow](#release-workflow)), with a fixed UpgradeCode for major upgrades and a Start menu
-shortcut to `etd-ui.exe`. Users see the product as **Easytier++** (product name in Add or
-Remove Programs, Start menu folder and shortcut, service display name); the internal
-names stay: payload folder `EasyTier Desktop`, service `easytier-desk-host`, pipe,
-AppUserModelID `EasyTier.Desktop` and UpgradeCode.
+shortcut to `edpp-ui.exe`. The service name is `edpp-host`.
 
 The MSI registers the `easytierpp://` URL scheme for all users
 (`HKLM\SOFTWARE\Classes\easytierpp`, command `"etd-ui.exe" "%1"`), and the Linux
@@ -105,13 +106,11 @@ rebuilds these packages must sponsor the WiX project; see
 
 Opening the MSI shows a wizard: welcome, ready to install, progress, finish. There is no
 licence page and no folder page. Opening it again on an installed product offers repair
-or removal. The install folder is always `C:\Program Files\EasyTier Desktop`: the
-elevated custom actions run the `etd-host.exe` in it, so a folder a standard user can
-write would let them run code as LocalSystem. The package sets the folder again after
-costing (`SetInstallFolder`), in both sequences, so `INSTALLFOLDER=...` on the command
-line or in a transform's Property or Directory rows does not move it. A transform can
-also delete that action, but transforms are chosen by whoever runs the elevated install,
-who could change the custom actions just as well.
+or removal. Administrators can choose a dedicated directory under a protected
+parent with `INSTALLFOLDER="D:\Apps\Easytier++"` or a transform. The MSI records
+the resolved path under `HKLM\SOFTWARE\EasytierPP.Package` for discovery,
+repair, upgrade and removal. ProtectPayload blocks permission inheritance and
+restricts modification to SYSTEM and administrators before service installation.
 
 The finish page has a **Launch Easytier++** check box, checked by default, after a first
 install or an upgrade. The wizard's dialogs run in the msiexec process the user started,
@@ -129,7 +128,7 @@ msiexec /i easytier-desktop-<version>-x86_64.msi TRANSFORMS=:2052   # Chinese, w
 ```
 
 `ETD_ALLOW_USER` (optional) enrolls one more account SID as a service administrator,
-passed to `etd-host install --allow-user`. LocalSystem and every member of the local
+read by the service during initialization. LocalSystem and every member of the local
 Administrators group may always use the service, elevated or not: an administrator's
 Easytier++ window that is not run as administrator gets the Control role (networks), and
 access control, the portal and host settings ask for it to be run as administrator. A
@@ -140,96 +139,19 @@ quote or a space before any change. It is not a Secure property, so set it from 
 elevated prompt; from a non-elevated one Windows Installer drops it, and a standard
 user's elevated (policy) install cannot pass it.
 
-A package installs only where no service exists or as an upgrade of an installed
-product. If the service is already installed without a matching product (installed with
-`etd-host install`, or the product registration was lost), the package refuses before
-any change: uninstall it first (`etd-host uninstall`). If you just uninstalled it, restart
-Windows first: while any program still holds the service open, Windows keeps it marked
-for deletion and the package still finds it. Same-version rebuilds upgrade
-(`AllowSameVersionUpgrades`), so a rebuilt package replaces the installed product instead
-of installing beside it; ICE61 flags this by design, and `wix build` runs no ICE
-validation.
-
-`etd-ctl.exe` is registered under App Paths
-(`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\etd-ctl.exe`), which serves
-the Run dialog (Win+R) and other ShellExecute callers only. **cmd and PowerShell do not
-search App Paths**, and the package does not change `PATH`: in a terminal, run
-`"C:\Program Files\EasyTier Desktop\etd-ctl.exe"` or add that folder to `PATH` yourself.
-
 ### Custom actions
 
-All four run the payload's `etd-host.exe` (one exception below) through `WixQuietExec` (no console window) as
-LocalSystem (`Impersonate="no"`). That LocalSystem token lacks SeDebugPrivilege: the
-Windows Installer service's RequiredPrivileges omit it. `etd-host uninstall` therefore
-reads loaded-driver paths from the kernel module list there, and still fails closed when
-a path is incomplete (see the `etd-sysfx-os` README). Each command's output goes to the MSI log
-(`/l*v`, lines starting `WixQuietExec`).
+Windows Installer stops the old packaged service through ServiceControl. A
+verified legacy CLI installation is removed with its own uninstaller, which
+clears its networks and grants. Save these before migration. No running
+service handshake or rollback policy is required for replacement.
 
-| Action | When | Runs | Scheduled |
-| --- | --- | --- | --- |
-| `InstallHostService` | no service yet (`NOT Installed AND NOT ETD_SERVICE_PRESENT`): a first install, or an upgrade after the service was removed | `etd-host install --owner [ProductCode] [--allow-user <SID>]` | last, before `InstallFinalize` |
-| `RollbackHostInstall` | rollback of that install | `etd-host uninstall --only-owner [ProductCode]` (failure ignored) | before `InstallHostService` |
-| `UpgradeHostService` | major upgrade over a service (`WIX_UPGRADE_DETECTED AND ETD_SERVICE_PRESENT`) | `etd-host upgrade` | last, before `InstallFinalize` |
-| `UninstallHostService` | full removal (`REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE`) while either host image exists | `etd-host uninstall`: the payload's, or if it is gone the service's own `C:\Program Files\EasyTierDesk\etd-host.exe` | before `RemoveFiles` |
-
-`ETD_SERVICE_PRESENT` comes from a registry search for the service's key
-(`HKLM\SYSTEM\CurrentControlSet\Services\easytier-desk-host`), whoever installed it; a
-launch condition refuses a first install while it is set. `--owner` records the
-package's ProductCode in `etd-host`'s journal, and the rollback removes only an
-installation recorded with that ProductCode: it can never remove a service this package
-did not install.
-
-`ETD_PAYLOAD_HOST` and `ETD_PROTECTED_HOST` come from file searches for the two
-`etd-host.exe` images; a tool that deletes program files can remove either. They are
-used only as conditions: a command line can set them, so both uninstall commands are
-fixed paths and never contain their values, and they are not secure properties. With
-neither image there is nothing of ours to run; the next install removes what is left
-(below). A repair (`/f`) runs no custom action.
-
-`MajorUpgrade` removes the old product inside the new one's transaction
-(`afterInstallInitialize`). That removal sets `UPGRADINGPRODUCTCODE`, so it never runs
-`etd-host uninstall`: the ledger, allow list and install key stay. Install and upgrade
-run last so that no MSI action after them can fail; a committed `etd-host upgrade` is
-therefore never undone by Windows Installer. Undoing it would put the old payload beside
-a newer service, and running the old `upgrade` to downgrade could meet a ledger the new
-version already migrated.
-
-### What a failed custom action leaves behind
-
-Windows Installer reports error 1603 and rolls back its own changes (payload, shortcut,
-App Paths, product registration). What happens to the service:
-
-- **First install fails** (`etd-host install` exits non-zero, for example because
-  `C:\Program Files\EasyTierDesk` already exists and is not ours, or the service does
-  not report ready in time): `etd-host install` rolls back what it created, using its
-  journal, before it exits; `RollbackHostInstall` then runs
-  `etd-host uninstall --only-owner [ProductCode]`, which removes only an installation
-  this package recorded and otherwise does nothing (its failure is ignored). A service
-  that existed before never reaches this point: the launch condition refuses first.
-  The machine is as before, except `C:\ProgramData\EasyTierDesk.maintenance\` and its
-  `host.lock`, which are kept by design. A foreign `EasyTierDesk` folder is left
-  untouched; remove it, then install again.
-- **Upgrade fails** (`etd-host upgrade` exits non-zero): `etd-host upgrade` has already
-  restored the previous host image, kernel manifest and service registration and
-  restarted the previous service (see [`cli-and-install.md`](../../crates/etd-host/docs/cli-and-install.md#upgrade)).
-  Windows Installer then restores the previous product and payload. The previous
-  version stays installed and running, with its state. Kernel directories the new
-  version imported stay in the protected folder until `etd-host remove-core` or
-  uninstall. If the restore itself failed, the service stays disabled with the upgrade
-  stage recorded: run the new MSI again, or uninstall; both finish the restore first.
-- **The machine loses power during an upgrade**: the recorded upgrade stage stops
-  any host from starting on a half-replaced image. Install the new MSI again (or
-  uninstall): `etd-host upgrade` restores the previous version, then upgrades.
-- **Uninstall fails** (`etd-host uninstall` exits non-zero, for example while it waits
-  for the service to stop): the product, payload and service registration stay; the
-  service may be left disabled with its data, as `etd-host uninstall` reports. Run the
-  uninstall again; `etd-host uninstall` resumes from its journal.
-- **Uninstall is rolled back after `etd-host uninstall` succeeded** (a later MSI action
-  fails, or the user cancels): `UninstallHostService` has no rollback, so Windows
-  Installer restores the product and payload but the service and its data are gone. A
-  repair runs no custom action and does not bring the service back. Install the next
-  version (or any upgrade package): with no service present it runs `etd-host install`
-  instead of `upgrade`. Or uninstall the product and install it again.
+The MSI adds the install directory to machine PATH and registers the CLI
+under App Paths. It checks the service registration, protects the payload
+and verifies the new build. A readiness timeout logs a warning. On final
+removal, CleanupRuntime runs after service stop and before service deletion.
+Failure can leave private runtime data for recovery without rolling back
+the uninstall. A major upgrade skips runtime cleanup.
 
 ## Linux packages
 
@@ -240,23 +162,10 @@ They are not signed (the sign hook is `none` for Linux).
 
 | Path | What |
 | --- | --- |
-| `/usr/lib/easytier-desktop/` | `etd-ui`, `etd-host`, `etd-ctl`, `cores/<version>/easytier-core` (the payload) |
-| `/usr/bin/easytier-desktop`, `/usr/bin/etd-ctl` | links into the payload |
-| `/usr/share/applications/easytier-desktop.desktop` | desktop entry |
-| `/usr/share/icons/hicolor/*/apps/easytier-desktop.{png,svg}` | icons |
-
-No systemd unit is packaged: `etd-host install` writes
-`/etc/systemd/system/easytier-desk-host.service`, creates the `easytier-desk` group and the
-protected folder `/usr/local/lib/easytier-desk`, and starts the service. State lives in
-`/var/lib/easytier-desk`, the maintenance lock in `/var/lib/easytier-desk-maintenance`.
-
-The protected copy under `/usr/local/lib/easytier-desk` is deliberately not owned by the
-package: `etd-host` copies its own image there so that the running service never
-depends on files the package manager replaces, and only `etd-host uninstall` removes it.
-Debian Policy (9.1.2) and the Fedora guidelines forbid a package from creating files
-under `/usr/local`, so these packages are fit for distribution from this project but
-not for a distribution's own repository: that would need the protected folder moved
-(an `etd-host` and sysfx layout change with a migration).
+| `/usr/lib/easytierpp/` | Host, CLI, UI and kernel bundle |
+| `/usr/bin/easytierpp`, `/usr/bin/edpp-ctl` | Links into the payload |
+| `/usr/lib/systemd/system/edpp-host.service` | Vendor unit |
+| `/var/lib/easytierpp`, `/var/lib/easytierpp-maintenance` | Private runtime state and maintenance records |
 
 ### Building
 
@@ -278,90 +187,18 @@ binaries need that glibc or newer, and `dist` writes that floor into the package
 
 ### Maintainer scripts
 
-`packaging/linux/scripts/maintainer.sh` is rendered once per format and hook. Every hook
-runs the payload's `etd-host`; a service is tagged with the owner `easytier-desktop-package`
-when the package installs it, and the package upgrades or removes only a service with that
-tag.
+Before replacing a packaged image the manager stops the service. Debian
+configures in postinst, RPM activates in posttrans, and Arch uses a
+pre-transaction hook and post_upgrade. A fresh Arch installation stays
+disabled. Upgrades respect disabled and masked units and local overrides.
+Legacy migration remembers the previous enable and activity policy.
 
-| Step | deb | rpm | Arch | Runs |
-| --- | --- | --- | --- | --- |
-| before unpacking a first install | `preinst install` | `%pre` with `1` | none | refuses if the service already exists |
-| first install, or its retry | `postinst configure` (no old version) | `%post` with `1` | `post_install` | `etd-host install --owner easytier-desktop-package` |
-| upgrade | `postinst configure <old>` | `%post` with `2`+ | `post_upgrade` | `etd-host upgrade --only-owner easytier-desktop-package` |
-| full removal | `prerm remove` | `%preun` with `0` | `pre_remove` | `etd-host uninstall --only-owner easytier-desktop-package` |
-| the old package during an upgrade | `prerm upgrade` | `%preun` with `1` | (not called) | nothing: the ledger and allow list stay |
-
-- **An upgrade with no service** (it was uninstalled by hand, or systemd was missing when
-  the package was installed): the hook runs `etd-host install` instead and says so.
-- **A service that already exists** (installed with the CLI): deb and rpm refuse before
-  anything is unpacked and name the command to remove it
-  (`/usr/local/lib/easytier-desk/etd-host uninstall`). pacman cannot abort from a hook, so
-  on Arch `post_install` says plainly that this package will not manage that service,
-  prints how to remove it or let the package manage it, and the package's upgrades and
-  removal leave it alone.
-- **A retried first install** (`dpkg --configure -a` after a configure that stopped once
-  the service had registered): `install --owner` again finds an installation recorded
-  with the same owner and only starts it. An installation recorded with no owner or
-  another one is refused, so the retry fails rather than taking it over.
-- **No systemd** (a container): every hook prints a notice and succeeds. On a systemd
-  host, run `/usr/lib/easytier-desktop/etd-host install --owner easytier-desktop-package`
-  so the package's later upgrades and removal manage that service. Without `--owner` the
-  service is ownerless: the hooks leave it alone, and you upgrade and remove it with
-  `etd-host` yourself.
-- Every hook runs with `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, whatever the package manager
-  passed.
-
-### What a failed hook leaves behind
-
-Package managers do not restore files when a script fails, and they differ in what they
-record:
-
-| | deb | rpm | Arch |
-| --- | --- | --- | --- |
-| after a failed install or upgrade hook | the new files unpacked, the package half-configured (`iF`) | the transaction completes: the new files installed, the scriptlet failure reported | the transaction completes: the new files installed, the hook's error printed |
-| rerun the hook | `dpkg --configure -a` | none: run the command yourself | none: run the command yourself |
-
-**First install fails** (`etd-host install` exits non-zero). `etd-host install` rolls
-back what it created; if its rollback is incomplete it says so, and
-`/usr/lib/easytier-desktop/etd-host uninstall --only-owner easytier-desktop-package`
-resumes the cleanup. Fix the cause, then
-`dpkg --configure -a` on deb, or on rpm and Arch run
-`/usr/lib/easytier-desktop/etd-host install --owner easytier-desktop-package`; or remove
-the package.
-
-**Upgrade fails** (`etd-host upgrade` exits non-zero). The new payload is in
-`/usr/lib/easytier-desktop` but the service still runs from the protected folder.
-`etd-host upgrade` ends in one of these states and prints which:
-
-| What `etd-host upgrade` printed | The service | What to do |
-| --- | --- | --- |
-| `upgrade rolled back` / `upgrade stopped; the previous service was restarted` | the previous version, restored and serving | fix the cause, then rerun the upgrade (below) |
-| `…the ledger was (or may have been) migrated by the new version, so the previous host runs diagnostics-only` (or `whether the new version migrated the ledger is unknown`) | the previous version, diagnostics only: networks do not start | rerun the upgrade (below); the new version opens the migrated ledger |
-| `…the previous service did not restart` | stopped | rerun the upgrade, or `/usr/local/lib/easytier-desk/etd-host resume-service` (see below) |
-| `rollback incomplete…; the service stays disabled` or `an interrupted upgrade could not be restored` | disabled | rerun the upgrade, or `/usr/local/lib/easytier-desk/etd-host uninstall --only-owner easytier-desktop-package` and install again |
-
-`resume-service` only re-enables and starts an installation whose journal records no
-upgrade in progress; it refuses while one is recorded (an incomplete rollback or an
-interrupted upgrade), and then only rerunning the upgrade or uninstalling helps.
-
-Rerunning the upgrade: `dpkg --configure -a` on deb; on rpm and Arch,
-`/usr/lib/easytier-desktop/etd-host upgrade --only-owner easytier-desktop-package`. Until
-then the new `etd-ui` and `etd-ctl` talk to the previous host; if their contract versions
-differ they report a version mismatch instead of working.
-
-The deb suite exercises only the first row, and only the same build with a CI fault
-injected, not one release upgrading to another: it shows dpkg left at `iF`, the previous
-service serving, and `dpkg --configure -a` completing the upgrade.
-
-**Removal fails** (`etd-host uninstall` exits non-zero): dpkg and rpm keep the package
-installed; run the removal again, `etd-host uninstall` resumes from its journal. pacman
-removes the files anyway: run
-`/usr/local/lib/easytier-desk/etd-host uninstall --only-owner easytier-desktop-package`.
-
-**Downgrades are not supported.** apt, dnf and pacman will install an older package, but
-its postinst runs the older `etd-host upgrade`, which may refuse the ledger the newer
-version wrote or leave the host diagnostics-only, and on deb the package stays at `iF`.
-Recover by installing the newer package again.
+Existing easytierpp groups are reused. Only successful creation records a
+GID for removal. The host gives the group control access, so administrators
+should review its membership before installation. Removal attempts to stop
+and disable the unit, clean the runtime and remove the matching package-created
+group. Cleanup failures do not prevent package removal. Without systemd the
+hooks leave service management to the booted system.
 
 ### Dependencies
 
@@ -457,9 +294,7 @@ A manual run never gets write permission.
 
 A tag builds the workspace version. Every other run builds a smoke version,
 `<major>.<minor>.<run number>`, so that each package and its file name are unique
-(Windows Installer compares the first three fields only). A release must therefore
-raise the minor or major version: a patch-only release would be lower than the smoke
-builds of its line and refused as a downgrade where one is installed. The
+(Windows Installer compares the first three fields only). The
 `release-<version>` artifact (packages and sums) is kept for 90 days, the repository's
 maximum.
 
@@ -477,7 +312,8 @@ MSI), and signs out before anything else runs. The Linux packages are not signed
 
 Back up the original network configuration and credentials before replacing a
 CLI or legacy installation. The installer runs its default uninstall, which
-clears service-only profiles and grants. Reconnect through the GUI or the
+clears service-only profiles and grants. The PKG saves a private copy of the
+previous CLI tree under the maintenance directory before that handoff. Reconnect through the GUI or the
 installed `edpp-ctl`. A PKG repair or subsequent upgrade keeps runtime state.
 The host grants administration to root and control to the local `easytierpp`
 group. An administrator must explicitly add any users who need group access.
@@ -485,9 +321,8 @@ group. An administrator must explicitly add any users who need group access.
 The two receipts cover `/Applications/Easytier++.app` and the LaunchDaemon
 plus `/Library/Application Support/easytierpp/`. Moving the app to Trash leaves
 the service running. To remove both, run
-`sudo "/Library/Application Support/easytierpp/uninstall"`. If runtime
-cleanup fails, keep the installed files, address the reported problem and
-retry the same command. The installer and uninstaller never remove shared
+`sudo "/Library/Application Support/easytierpp/uninstall"`. Runtime cleanup failures are reported and
+receipt-based file removal continues. The installer and uninstaller never remove shared
 directories recursively. The host owns its private state and IPC directory.
 
 Build on the target Mac with Xcode command line tools. Set `ETD_BUILD_VERSION`
@@ -519,21 +354,11 @@ The Triad application and tray icon assets live under `packaging/assets/icons/` 
 
 ## Tests
 
-The privileged workflow's `msi` suite (`etd-testkit --test tier3`, `tests/tier3/package.py`)
-builds four test MSIs with `cargo xtask dist --allow-test-fixtures` and runs them on a
-fresh Windows runner: a refused first install leaves nothing; a package over a
-CLI-installed service is refused before any change and the service keeps serving; a
-first install with `ETD_ALLOW_USER`, recorded as owned by its ProductCode; a same-version
-rebuild and a major upgrade, both keeping install id, install key and ledger settings;
-an upgrade whose new host never serves (rolled back by `etd-host` and by Windows
-Installer); and an uninstall compared with the machine before install. Those test
-packages carry the CI upgrade fault (`ci-test-fixtures`) and a debug `etd-ui`; without
-`--allow-test-fixtures`, `dist` refuses both, and the workflow checks that it refuses
-that `etd-host` (PK5 also checks the release artifacts).
-
-The same suite then runs `tests/tier3/wizard.py`: `INSTALLFOLDER` set to a folder users
-can write, on the command line or through a transform, still installs to `Program
-Files\EasyTier Desktop`; the default install is English (1033) and `TRANSFORMS=:2052`
+On disposable Windows runners, `package.py` covers legacy migration, repair,
+same-version rebuilds, upgrades and downgrades, service policy and removal
+with damaged state and rollback disabled. `setup.py` tests the signed wrapper
+and `wizard.py` checks administrator-selected folders, ACLs and language changes.
+For the language tests the default install is English (1033) and `TRANSFORMS=:2052`
 Chinese (2052); a `/qb` install launches nothing; and the wizard, driven through UI
 Automation (`msi_wizard.ps1`), goes through install, upgrade, repair and removal in
 English and an install in Chinese, saving a screenshot of every page (artifact
@@ -548,15 +373,8 @@ launch check box and that nothing starts. The unelevated launch,
 and Windows Installer choosing the Chinese transform by itself, need a non-administrator
 desktop or a Chinese UI language that the runner does not have.
 
-The `deb` suite (`tests/tier3/deb.py`) builds three test packages the same way and runs
-them on a fresh Ubuntu runner: a package over a CLI-installed service is refused by its
-preinst and the service keeps serving; a retried first install (`dpkg --unpack`, then
-`dpkg --configure`) that fails over a CLI-installed service without touching it and
-resumes the package's own registered service; a first install with its payload, links,
-desktop entry and icons (root-owned, with their modes), recorded as owned by the package; an upgrade keeping install id,
-install key and ledger settings; an upgrade whose new host never serves (rolled back by
-`etd-host`, the old service keeps serving, dpkg leaves the package half-configured) and
-its completion by `dpkg --configure -a`; and a purge compared with the machine before
-install. Every hook branch of the three formats, Arch `pre_remove` with a version
-argument included, is run against a stub `etd-host` by xtask's unit tests on Linux. The job
-also checks that every path in the deb and Arch packages is root's and every folder is 0755.
+The deb, RPM and Arch suites check service replacement in both directions,
+policy preservation and package removal. Debian also checks an existing
+group, an administrator override and cleanup with missing ownership data.
+The macOS suite covers PKG replacement, downgrade, receipt-based removal
+and preservation of unrelated files.
