@@ -72,7 +72,7 @@ Default host directories (`service`):
 | `windows/wfp.rs`, `probe.rs`, `token.rs` | WFP fence of the host's form (persistent for the service, non-persistent for the elevated session); the fence probe, a host thread impersonating LocalService (service) or a restricted Medium token (session); host form from the process token |
 | `windows/nrpt.rs`, `nrpt.ps1` | System service preflight of effective DNS policy for the primary domain and configured zones |
 | `windows/interfaces.rs`, `registry.rs`, `magic.rs` | wintun identity, registry and boot marker, Magic DNS recovery replay |
-| `windows/native/` | The system queries and deletions, in-process and without COM (doc#17): registry (`reg.rs`), IP Helper (`net.rs`), SCM and ToolHelp (`scm.rs`), firewall rules through FirewallAPI.dll's flat functions on one module-owned thread (`fw.rs`: binary version 2.27, deletion by the recorded id then verified; `fw/verdict.rs`: whether the layout reads an unlisted Windows build, by counts; `fw/check.rs`: that check in a child process without the host's rights, started from the running image; `fw/ps.rs` and `fw/firewall.ps1`: the PowerShell fallback for a build the layout does not read, see [platforms](docs/platforms.md#windows)) |
+| `windows/native/` | Registry, IP Helper, SCM, ToolHelp and Windows Firewall COM operations. |
 | `windows/driver_refs.rs`, `appearance.rs` | Driver references into the kernel store; DWM / appearance |
 | `linux/mod.rs`, `network.rs`, `observe.rs` | Reclaimers, sweeper, links / routes / listeners, runtime directories |
 | `linux/fence.rs`, `resolved.rs` | nftables fence; resolve1 per-link DNS |

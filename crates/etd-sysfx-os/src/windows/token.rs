@@ -5,7 +5,7 @@
 use super::{WinError, registry::Handle};
 use ::windows::{
     Win32::{
-        Foundation::{FILETIME, HANDLE, HLOCAL, LocalFree},
+        Foundation::{HANDLE, HLOCAL, LocalFree},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -23,15 +23,8 @@ use ::windows::{
             WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid, WinMediumLabelSid,
         },
         System::{
-            Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-                TH32CS_SNAPPROCESS,
-            },
             SystemServices::{SE_GROUP_ENABLED, SE_GROUP_INTEGRITY, SE_GROUP_USE_FOR_DENY_ONLY},
-            Threading::{
-                GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetProcessTimes,
-                OpenProcess, OpenProcessToken, OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION,
-            },
+            Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
         },
     },
     core::{HSTRING, PWSTR},
@@ -146,63 +139,6 @@ pub(super) fn host_user() -> Result<String, WinError> {
     sid_string(TokenUserBuffer::read(&own_token(TOKEN_QUERY)?)?.sid())
 }
 
-fn created(process: HANDLE) -> Result<u64, WinError> {
-    let mut times = [FILETIME::default(); 4];
-    let [created, exited, kernel, user] = &mut times;
-    // SAFETY: an open process handle and four writable FILETIMEs.
-    unsafe { GetProcessTimes(process, created, exited, kernel, user) }
-        .map_err(WinError::windows)?;
-    Ok((u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime))
-}
-
-/// The user SID of the process that started this one: for a host started
-/// through a UAC prompt, the process that asked for it (the elevation
-/// service makes the asking process the parent). No account name is looked
-/// up (msg#2376). An error when the parent has ended, cannot be opened with
-/// this token, or is not older than this process (its id was given to
-/// another process since).
-pub(super) fn parent_user() -> Result<String, WinError> {
-    // SAFETY: no arguments; the id of this process.
-    let own = unsafe { GetCurrentProcessId() };
-    // SAFETY: a snapshot of all processes.
-    let snapshot = Handle(
-        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(WinError::windows)?,
-    );
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `entry` is sized for the calls.
-    let mut next = unsafe { Process32FirstW(snapshot.0, &mut entry) };
-    while next.is_ok() && entry.th32ProcessID != own {
-        // SAFETY: as above.
-        next = unsafe { Process32NextW(snapshot.0, &mut entry) };
-    }
-    next.map_err(WinError::windows)?;
-    // SAFETY: opens a process by id for a query; `Handle` closes it.
-    let parent = Handle(
-        unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION,
-                false,
-                entry.th32ParentProcessID,
-            )
-        }
-        .map_err(WinError::windows)?,
-    );
-    // SAFETY: the pseudo handle of this process.
-    if created(parent.0)? > created(unsafe { GetCurrentProcess() })? {
-        return Err(WinError::invalid(
-            "the process that started this one has ended",
-        ));
-    }
-    let mut raw = HANDLE::default();
-    // SAFETY: an open process handle; `raw` receives a token handle.
-    unsafe { OpenProcessToken(parent.0, TOKEN_QUERY, &mut raw) }.map_err(WinError::windows)?;
-    sid_string(TokenUserBuffer::read(&Handle(raw))?.sid())
-}
-
-/// A well-known SID in a buffer of the maximum SID size.
 struct WellKnown([u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)]);
 impl WellKnown {
     fn new(kind: WELL_KNOWN_SID_TYPE) -> Result<Self, WinError> {
@@ -439,24 +375,6 @@ pub(super) fn thread_identity() -> Result<ProbeIdentity, WinError> {
     .map_err(WinError::windows)?;
     identity.impersonating = level == SecurityImpersonation;
     Ok(identity)
-}
-
-/// CI only: this process's TokenElevationType (1 default, 2 full, 3
-/// limited).
-#[cfg(feature = "ci-test-fixtures")]
-pub(super) fn elevation_type() -> Result<u32, WinError> {
-    let info = token_info(
-        &own_token(TOKEN_QUERY)?,
-        ::windows::Win32::Security::TokenElevationType,
-    )?;
-    // The value is the first 32 bits of the buffer.
-    Ok(info.first().map_or(0, |low| (*low & 0xFFFF_FFFF) as u32))
-}
-
-/// This process's own token, read the same way. `impersonating` is false:
-/// it is a primary token.
-pub(super) fn process_identity() -> Result<ProbeIdentity, WinError> {
-    identity_of(&own_token(TOKEN_QUERY)?)
 }
 
 fn identity_of(token: &Handle) -> Result<ProbeIdentity, WinError> {
