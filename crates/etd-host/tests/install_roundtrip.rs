@@ -268,10 +268,40 @@ async fn install_connect_uninstall() {
     .await;
     #[cfg(windows)]
     let after_revoke = standard_user_handshake(&account, connector.clone(), endpoint.clone());
+    #[cfg(target_os = "linux")]
+    let refused_override = {
+        // Keep the main file intact while changing the effective command.
+        let dir = std::path::Path::new("/etc/systemd/system/edpp-host.service.d");
+        std::fs::create_dir(dir).unwrap();
+        let override_file = dir.join("test.conf");
+        std::fs::write(
+            &override_file,
+            "[Service]\nExecStart=\nExecStart=/usr/bin/false\n",
+        )
+        .unwrap();
+        let reload = || {
+            command("/usr/bin/systemctl")
+                .arg("daemon-reload")
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(reload());
+        let result = NativeServiceManager.stop_and_disable(&layout);
+        std::fs::remove_file(override_file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(reload());
+        result
+    };
     #[cfg(windows)]
     let cleanup = command(&installed_image).arg("uninstall").output().unwrap();
     #[cfg(unix)]
     let cleanup = command(binary).arg("uninstall").output().unwrap();
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        refused_override.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
     assert!(
         cleanup.status.success(),
         "{}",

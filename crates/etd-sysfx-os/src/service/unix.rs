@@ -21,7 +21,10 @@ const LEGACY_UNIT: &str = "/Library/LaunchDaemons/easytier-desk-host.plist";
 #[cfg(target_os = "macos")]
 const UNIT_CONTENT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>edpp-host</string><key>ProgramArguments</key><array><string>/Library/Application Support/easytierpp/edpp-host</string><string>run</string><string>--mode</string><string>service</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n";
 
-/// Accept administrator settings around a single, effective Service command.
+#[cfg(target_os = "linux")]
+const PROGRAM: &str = "/usr/local/lib/easytierpp/edpp-host";
+
+/// Check the main file even if an override currently hides its command.
 #[cfg(target_os = "linux")]
 fn accepted_unit(content: &str) -> bool {
     let mut service = false;
@@ -39,15 +42,70 @@ fn accepted_unit(content: &str) -> bool {
             && let Some((key, command)) = line.split_once('=')
             && key.trim() == "ExecStart"
         {
-            if found
-                || command.split_whitespace().next() != Some("/usr/local/lib/easytierpp/edpp-host")
-            {
+            if found || command.split_whitespace().next() != Some(PROGRAM) {
                 return false;
             }
             found = true;
         }
     }
     found
+}
+
+/// Check what PID 1 loaded after merging all drop-ins. A command list,
+/// alias, different fragment or unrecognised manager output is not ours.
+#[cfg(target_os = "linux")]
+fn effective_unit(properties: &str) -> io::Result<bool> {
+    let property = |key: &str| {
+        let mut values = properties.lines().filter_map(|line| line.strip_prefix(key));
+        let first = values.next().ok_or_else(denied)?;
+        if values.next().is_some() {
+            return Err(denied());
+        }
+        Ok(first)
+    };
+    let start = property("ExecStart=")?;
+    if property("Id=")? != "edpp-host.service"
+        || property("LoadState=")? != "loaded"
+        || property("FragmentPath=")? != UNIT
+        || !start.starts_with(&format!("{{ path={PROGRAM} ; argv[]="))
+        || start.matches("{ path=").count() != 1
+    {
+        return Err(denied());
+    }
+    match property("NeedDaemonReload=")? {
+        "no" => Ok(false),
+        "yes" => Ok(true),
+        _ => Err(denied()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_manager() -> io::Result<()> {
+    let inspect = || {
+        let output = Command::new("/usr/bin/systemctl")
+            .args([
+                "show",
+                "--no-pager",
+                "--full",
+                "--property=Id,LoadState,FragmentPath,ExecStart,NeedDaemonReload",
+                "edpp-host.service",
+            ])
+            .env_clear()
+            .output()?;
+        if !output.status.success() {
+            return Err(other(format!("systemctl show failed: {}", output.status)));
+        }
+        effective_unit(std::str::from_utf8(&output.stdout).map_err(other)?)
+    };
+    if inspect()? {
+        // A pending edit may change the executable. Verify both sides of
+        // the reload before enabling, stopping or removing this service.
+        invoke("/usr/bin/systemctl", &["daemon-reload"])?;
+        if inspect()? {
+            return Err(denied());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -574,6 +632,10 @@ fn check_registration(partial_install: bool) -> io::Result<bool> {
     if !accepted && !(partial_install && UNIT_CONTENT.as_bytes().starts_with(&fs::read(path)?)) {
         return Err(denied());
     }
+    #[cfg(target_os = "linux")]
+    if accepted {
+        check_manager()?;
+    }
     Ok(accepted)
 }
 
@@ -592,6 +654,7 @@ pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         invoke("/usr/bin/systemctl", &["daemon-reload"])?;
+        check_registration(false)?;
         invoke("/usr/bin/systemctl", &["enable", "edpp-host.service"])
     }
     #[cfg(target_os = "macos")]
@@ -904,6 +967,28 @@ mod registration_tests {
         assert!(!accepted_unit(&format!(
             "{UNIT_CONTENT}\n[Service]\nExecStart=\nExecStart=/other"
         )));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn effective_identity_must_survive_drop_ins() {
+        let start = format!(
+            "ExecStart={{ path={PROGRAM} ; argv[]={PROGRAM} run --mode service ; ignore_errors=no ; }}"
+        );
+        let current = format!(
+            "Id=edpp-host.service\nLoadState=loaded\nFragmentPath={UNIT}\n{start}\nNeedDaemonReload=no"
+        );
+        assert!(!effective_unit(&current).unwrap());
+        assert!(effective_unit(&current.replace("Reload=no", "Reload=yes")).unwrap());
+        for foreign in [
+            current.replace(PROGRAM, "/other"),
+            current.replace(UNIT, "/run/systemd/system/edpp-host.service"),
+            current.replace("Id=edpp-host", "Id=another"),
+            format!("{current}\n{start}"),
+            current.replace(&start, &format!("{start} ; {start}")),
+        ] {
+            assert!(effective_unit(&foreign).is_err());
+        }
     }
 
     #[cfg(target_os = "macos")]

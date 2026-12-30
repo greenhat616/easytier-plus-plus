@@ -230,6 +230,14 @@ takes and releases the PF reference. `service/ci_fixture.rs` exists only with th
 UI (accent colours, dark mode, transparency, Mica support) and on Windows sets the
 dark-mode attribute of the application's own windows; it changes no OS setting.
 
+Service paths must stay under administrator control through every directory and
+link target. Windows checks the ACL of each junction and its destination. Unix
+allows setgid on protected directories and group writes by gid 0 or the macOS
+admin group. Linux refuses a group-writable `root:staff` directory such as
+`/usr/local` at mode `02775`, since staff members could replace the service path.
+The Linux service manager must report the installed fragment and the same single
+host executable after applying drop-ins. Upgrades preserve administrator settings.
+
 ## Privileged tests and CI
 
 All tests below are `#[ignore]`, assert a CI-only environment variable, and run only
