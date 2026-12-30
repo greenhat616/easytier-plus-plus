@@ -203,7 +203,7 @@ user != 0 label "etd-<UUIDv5(instance:epoch)>-v4|v6"` in anchor
 the maintenance directory, and PF is enabled through a product reference token that the
 service installer takes and releases (`install_anchor` / `uninstall_anchor`). A label or
 port already in use is refused. `verify` requires the expected listener, a host
-connection, and a refused `sudo -n -u nobody nc -z` probe whose attempt raised this
+connection, and a refused UID 65534 socket probe whose attempt raised this
 rule's label packet counter. Removal checks that no protected kernel listener remains
 (image vnode in the kernel store, kernel uid) and leaves unrelated listeners running.
 

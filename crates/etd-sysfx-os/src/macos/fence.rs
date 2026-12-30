@@ -61,6 +61,83 @@ fn packets(rule: &Rule, v6: bool) -> io::Result<u64> {
     Err(io::Error::other("PF label missing"))
 }
 
+/// Open the socket after dropping identity so PF sees an unprivileged UID.
+/// A refused connection alone is insufficient; the caller checks the PF counter.
+fn probe(address: SocketAddr) -> io::Result<bool> {
+    use nix::sys::socket::{SockaddrLike, SockaddrStorage};
+    let family = if address.is_ipv4() {
+        libc::AF_INET
+    } else {
+        libc::AF_INET6
+    };
+    let addr = SockaddrStorage::from(address);
+    let (ptr, len) = (addr.as_ptr(), addr.len());
+    // SAFETY: child uses only async-signal-safe calls and _exit, never the
+    // Rust runtime. The sockaddr remains live in the child's address space.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pid == 0 {
+        // SAFETY: the child has its own credentials and descriptors. All
+        // output buffers are local and sized for their respective calls.
+        unsafe {
+            if libc::setgid(65534) != 0 || libc::setuid(65534) != 0 {
+                libc::_exit(2)
+            }
+            let fd = libc::socket(family, libc::SOCK_STREAM, 0);
+            if fd < 0 || libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) < 0 {
+                libc::_exit(2)
+            }
+            if libc::connect(fd, ptr, len) == 0 {
+                libc::_exit(0)
+            }
+            let mut error = *libc::__error();
+            if error == libc::EINPROGRESS {
+                let mut event = libc::pollfd {
+                    fd,
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                match libc::poll(&mut event, 1, 2000) {
+                    0 => libc::_exit(1),
+                    -1 => libc::_exit(2),
+                    _ => {}
+                }
+                let mut size = std::mem::size_of::<i32>() as libc::socklen_t;
+                if libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_ERROR,
+                    (&raw mut error).cast(),
+                    &mut size,
+                ) != 0
+                {
+                    libc::_exit(2)
+                }
+            }
+            libc::_exit(match error {
+                0 => 0,
+                libc::ECONNREFUSED | libc::EPERM | libc::ETIMEDOUT => 1,
+                _ => 2,
+            })
+        }
+    }
+    let mut status = 0;
+    // SAFETY: wait for only our child and store the status in a live integer.
+    while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    match (libc::WIFEXITED(status), libc::WEXITSTATUS(status)) {
+        (true, 0) => Ok(true),
+        (true, 1) => Ok(false),
+        _ => Err(io::Error::other("unprivileged PF probe failed")),
+    }
+}
+
 fn verify(spec: FenceSpec, pid: u32) -> Result<FenceVerification, FenceError> {
     let address = spec.address;
     let listener = || -> Result<ListenerCheck, FenceError> {
@@ -88,37 +165,12 @@ fn verify(spec: FenceSpec, pid: u32) -> Result<FenceVerification, FenceError> {
     }
 
     let before = packets(&rule, address.is_ipv6()).map_err(os)?;
-    let probe = super::capture(command("/usr/bin/sudo").args([
-        "-n",
-        "-u",
-        "nobody",
-        "--",
-        "/usr/bin/nc",
-        "-n",
-        "-v",
-        "-z",
-        "-G",
-        "2",
-        "-w",
-        "2",
-        &address.ip().to_string(),
-        &address.port().to_string(),
-    ]))
-    .map_err(os)?;
-    // A timeout alone proves nothing. Require a packet matching this actual PF
-    // block, plus the same live listener and a second successful host connect.
-    let message = String::from_utf8_lossy(&probe.stderr);
-    result.unprivileged = if probe.status.success() {
-        DirectionResult::Connected
-    } else if probe.status.code() == Some(1)
-        && packets(&rule, address.is_ipv6()).map_err(os)? > before
-        && (message.contains("timed out")
-            || message.contains("Connection refused")
-            || message.contains("Operation not permitted"))
-    {
-        DirectionResult::Refused
-    } else {
-        DirectionResult::Error(message.into_owned())
+    result.unprivileged = match probe(address).map_err(os)? {
+        true => DirectionResult::Connected,
+        false if packets(&rule, address.is_ipv6()).map_err(os)? > before => {
+            DirectionResult::Refused
+        }
+        false => DirectionResult::Error("no matching PF block".into()),
     };
     result.host = host(address);
     result.listener = listener()?;

@@ -107,12 +107,8 @@ fn interfaces() -> io::Result<BTreeMap<String, InterfaceInfo>> {
 
 pub(super) fn fields(args: &[&str], empty_ok: bool) -> io::Result<Vec<String>> {
     let result = super::capture(command("/usr/sbin/lsof").args(["-b", "-w"]).args(args))?;
-    if !result.stderr.is_empty() || !result.status.success() {
-        if empty_ok
-            && result.status.code() == Some(1)
-            && result.stdout.is_empty()
-            && result.stderr.is_empty()
-        {
+    if !result.status.success() {
+        if empty_ok && result.status.code() == Some(1) && result.stdout.is_empty() {
             return Ok(vec![]);
         }
         return Err(io::Error::other(format!(
