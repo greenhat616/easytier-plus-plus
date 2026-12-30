@@ -9,7 +9,7 @@ use ::windows::Win32::{
         PSECURITY_DESCRIPTOR, PSID,
     },
     Storage::FileSystem::{
-        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
         FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA,
         GetFinalPathNameByHandleW, READ_CONTROL,
@@ -19,7 +19,11 @@ use std::{
     ffi::OsString,
     fs::{File, OpenOptions},
     io,
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        ffi::OsStringExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::{Path, PathBuf},
 };
 
@@ -54,7 +58,7 @@ fn open_component(path: &Path) -> io::Result<File> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_dir() {
+    if metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
         return Err(denied());
     }
     Ok(file)
@@ -68,19 +72,33 @@ fn open_directory(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// A junction is safe only if ordinary users cannot redirect its entry
-/// or replace a component of the resolved target. Inspect the junction
-/// itself without following it, then check the physical chain separately.
-fn protect_chain(path: &Path, program_data: Option<&Path>) -> io::Result<()> {
-    for component in path.ancestors() {
-        if component.as_os_str().is_empty() {
+/// Check every redirect itself and expand it before walking the suffix.
+/// A final canonical name alone loses any intermediate junctions.
+fn protect_chain(path: &Path, program_data: Option<&Path>, links: &mut u8) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(denied());
+    };
+    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        || parts.next() != Some(Component::RootDir)
+    {
+        return Err(denied());
+    }
+    let mut physical = path.ancestors().last().ok_or_else(denied)?.to_owned();
+    directory_access(&open_directory(&physical)?, true)?;
+    let mut logical = physical.clone();
+    for part in parts {
+        let Component::Normal(name) = part else {
             return Err(denied());
-        }
-        let directory = open_component(component)?;
-        let is_root = component.parent().is_none();
-        let shared = program_data == Some(component);
-        if directory_access(&directory, shared || is_root)? && !is_root {
-            let child = open_directory(&component.join("Microsoft"))?;
+        };
+        logical.push(name);
+        physical.push(name);
+        let directory = open_component(&physical)?;
+        let redirect = super::super::related_path(&directory.metadata()?);
+        let shared = program_data == Some(logical.as_path());
+        if directory_access(&directory, shared && !redirect)? {
+            let child = open_directory(&physical.join("Microsoft"))?;
             if final_path(&child)?.parent() != Some(final_path(&directory)?.as_path()) {
                 return Err(denied());
             }
@@ -89,8 +107,15 @@ fn protect_chain(path: &Path, program_data: Option<&Path>) -> io::Result<()> {
                 return Err(denied());
             }
         }
+        if redirect {
+            *links = links.checked_sub(1).ok_or_else(denied)?;
+            let target = std::fs::read_link(&physical)?;
+            physical.pop();
+            let target = physical.join(target);
+            physical = protect_chain(&target, shared.then_some(target.as_path()), links)?;
+        }
     }
-    Ok(())
+    Ok(physical)
 }
 
 /// Read the owner and effective grants from the same directory handle that
@@ -170,11 +195,8 @@ pub(super) fn validate_directory(path: &Path) -> io::Result<()> {
 
 pub(super) fn validate_parent(leaf: &Path, program_data: Option<&Path>) -> io::Result<()> {
     let parent = leaf.parent().ok_or_else(denied)?;
-    let resolved = parent.canonicalize()?;
-    let data = program_data.map(Path::canonicalize).transpose()?;
-    protect_chain(parent, program_data)?;
-    protect_chain(&resolved, data.as_deref())?;
-    if parent.canonicalize()? != resolved {
+    let physical = protect_chain(parent, program_data, &mut 32)?;
+    if parent.canonicalize()? != physical.canonicalize()? {
         return Err(denied());
     }
     Ok(())

@@ -118,17 +118,33 @@ fn check(path: &Path, directory: bool) -> io::Result<()> {
     }
     Ok(())
 }
-fn verify_parent(path: &Path) -> io::Result<()> {
-    let parent = path.parent().ok_or_else(denied)?;
-    // Only root and the macOS admin group can replace a service component.
-    // The setgid bit alone grants no write access.
-    let resolved = parent.canonicalize()?;
-    for dir in parent.ancestors().chain(resolved.ancestors()) {
-        let meta = fs::symlink_metadata(dir)?;
+/// Resolve each link before moving to the next component. Checking just
+/// the final path would miss replaceable directories between two links.
+fn service_directory(path: &Path, links: &mut u8) -> io::Result<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return Err(denied());
+    }
+    let mut dir = PathBuf::from("/");
+    for part in path.components() {
+        match part {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir => {
+                dir.pop();
+                continue;
+            }
+            Component::Normal(name) => dir.push(name),
+            Component::Prefix(_) => return Err(denied()),
+        }
+        let meta = fs::symlink_metadata(&dir)?;
         if meta.uid() != 0 {
             return Err(denied());
         }
         if meta.is_symlink() {
+            *links = links.checked_sub(1).ok_or_else(denied)?;
+            let target = fs::read_link(&dir)?;
+            dir.pop();
+            dir = service_directory(&dir.join(target), links)?;
             continue;
         }
         let admin = meta.gid() == 0 || (cfg!(target_os = "macos") && meta.gid() == 80);
@@ -136,8 +152,14 @@ fn verify_parent(path: &Path) -> io::Result<()> {
             return Err(denied());
         }
     }
-    Ok(())
+    Ok(dir)
 }
+
+fn verify_parent(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or_else(denied)?;
+    service_directory(parent, &mut 40).map(|_| ())
+}
+
 fn make(path: &Path, mode: u32) -> io::Result<()> {
     verify_parent(path)?;
     let mut builder = fs::DirBuilder::new();

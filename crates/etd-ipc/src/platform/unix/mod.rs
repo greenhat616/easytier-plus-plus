@@ -49,6 +49,45 @@ fn path(endpoint: &Endpoint) -> io::Result<&Path> {
     Ok(path)
 }
 
+/// Resolve each link before moving to the next component. Checking just
+/// the final path would miss replaceable directories between two links.
+fn service_directory(path: &Path, links: &mut u8) -> io::Result<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return Err(denied("untrusted service socket path"));
+    }
+    let mut dir = PathBuf::from("/");
+    for part in path.components() {
+        match part {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir => {
+                dir.pop();
+                continue;
+            }
+            Component::Normal(name) => dir.push(name),
+            Component::Prefix(_) => return Err(denied("untrusted service socket path")),
+        }
+        let meta = fs::symlink_metadata(&dir)?;
+        if meta.uid() != 0 {
+            return Err(denied("untrusted service socket path"));
+        }
+        if meta.is_symlink() {
+            *links = links
+                .checked_sub(1)
+                .ok_or_else(|| denied("untrusted service socket path"))?;
+            let target = fs::read_link(&dir)?;
+            dir.pop();
+            dir = service_directory(&dir.join(target), links)?;
+            continue;
+        }
+        let admin = meta.gid() == 0 || (cfg!(target_os = "macos") && meta.gid() == 80);
+        if !meta.is_dir() || meta.mode() & 0o002 != 0 || (meta.mode() & 0o020 != 0 && !admin) {
+            return Err(denied("untrusted service socket path"));
+        }
+    }
+    Ok(dir)
+}
+
 /// The socket parent is ours. System ancestors may be managed by an admin group.
 fn directory_chain(path: &Path, uid: u32, form: HostForm) -> io::Result<()> {
     let dir = path
@@ -59,17 +98,7 @@ fn directory_chain(path: &Path, uid: u32, form: HostForm) -> io::Result<()> {
         return Err(denied("untrusted socket directory"));
     }
     if form == HostForm::Service {
-        let resolved = dir.canonicalize()?;
-        for ancestor in dir.ancestors().chain(resolved.ancestors()).skip(1) {
-            let meta = fs::symlink_metadata(ancestor)?;
-            let admin = meta.gid() == 0 || (cfg!(target_os = "macos") && meta.gid() == 80);
-            if meta.uid() != 0
-                || (!meta.is_symlink()
-                    && (meta.mode() & 0o002 != 0 || (meta.mode() & 0o020 != 0 && !admin)))
-            {
-                return Err(denied("untrusted service socket path"));
-            }
-        }
+        service_directory(dir, &mut 40)?;
     }
     if form == HostForm::User {
         if m.mode() & 0o077 != 0 {
