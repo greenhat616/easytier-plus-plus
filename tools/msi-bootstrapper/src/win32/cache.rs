@@ -2,7 +2,7 @@
 use super::{
     Manifest, Result, check,
     engine::{nonce, private},
-    hash, package, require, signer, string, wide,
+    hash, package, require, string, wide,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -184,7 +184,7 @@ impl Source {
         require(lock.metadata().map_err(|_| 5u32)?.len() == m.length)?;
         let mut data = vec![];
         lock.read_to_end(&mut data).map_err(|_| 5u32)?;
-        require(hash(&data) == m.hash && signer(&path)? == m.signer)?;
+        require(hash(&data) == m.hash && super::signer_for_file(&path, &lock)? == m.signer)?;
         Ok(Self {
             path,
             log: dir.join(format!("{}.log", nonce()?)),

@@ -33,10 +33,15 @@ fn hash(data: &[u8]) -> String {
 }
 
 fn signer(path: &Path) -> Result<String> {
+    signer_for_file(path, &std::fs::File::open(path).map_err(|_| 5u32)?)
+}
+fn signer_for_file(path: &Path, handle: &std::fs::File) -> Result<String> {
+    use std::os::windows::io::AsRawHandle;
     let name = wide(path);
     let mut file = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as _,
         pcwszFilePath: name.as_ptr(),
+        hFile: handle.as_raw_handle(),
         ..Default::default()
     };
     let mut data = WINTRUST_DATA {

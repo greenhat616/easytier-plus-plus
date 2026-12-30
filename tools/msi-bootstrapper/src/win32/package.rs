@@ -141,15 +141,62 @@ fn resource(module: *mut std::ffi::c_void, id: usize) -> super::Result<&'static 
 pub(super) fn bytes() -> super::Result<&'static [u8]> {
     resource(null_mut(), 101)
 }
+// A pathname in Downloads is only a locator. Pin one file before reading the
+// mapped resources and retain it across elevation, MSI attempts and retries.
+static IMAGE: std::sync::OnceLock<fs::File> = std::sync::OnceLock::new();
+
+fn matches_mapping(
+    process: windows_sys::Win32::Foundation::HANDLE,
+    file: &fs::File,
+) -> super::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessImageFileMapping};
+    let mut handle = file.as_raw_handle();
+    // SAFETY: class 44 takes a pointer to an input HANDLE. The process and
+    // executable file handles stay open during the kernel's section comparison.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process,
+            ProcessImageFileMapping,
+            std::ptr::from_mut(&mut handle).cast(),
+            size_of_val(&handle) as u32,
+            null_mut(),
+        )
+    };
+    require(status == 0)
+}
+
+pub(super) fn check_peer(process: windows_sys::Win32::Foundation::HANDLE) -> super::Result<()> {
+    matches_mapping(process, IMAGE.get().ok_or(577u32)?)
+}
+
+fn open_image(path: &Path) -> super::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::{GENERIC_EXECUTE, GENERIC_READ};
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    fs::OpenOptions::new()
+        .access_mode(GENERIC_READ | GENERIC_EXECUTE)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|_| 577u32)
+}
 pub(super) fn load() -> super::Result<Manifest> {
+    let path = std::env::current_exe().map_err(|_| 2u32)?;
+    let image = open_image(&path)?;
+    // SAFETY: borrowed pseudo-handle always denotes this process.
+    matches_mapping(
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() },
+        &image,
+    )?;
+    let publisher = super::signer_for_file(&path, &image)?;
     let m: Manifest = serde_json::from_slice(resource(null_mut(), 102)?).map_err(|_| 1620u32)?;
     require(
         m.valid()
-            && m.signer.len() == 64
+            && publisher == m.signer
             && m.length == bytes()?.len() as u64
             && m.hash == hash(bytes()?),
     )?;
-    require(signer(&std::env::current_exe().map_err(|_| 2u32)?)? == m.signer)?;
+    IMAGE.set(image).map_err(|_| 577u32)?;
     Ok(m)
 }
 fn icons(
@@ -263,4 +310,25 @@ pub fn pack() -> Result<(), Error> {
         fs::metadata(output)?.len() - m.length
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_mapping_rejects_byte_identical_replacement() {
+        let exe = std::env::current_exe().unwrap();
+        let copy = std::env::temp_dir().join(super::super::engine::nonce().unwrap());
+        let mut file = fs::File::create_new(&copy).unwrap();
+        std::io::copy(&mut fs::File::open(&exe).unwrap(), &mut file).unwrap();
+        drop(file);
+        // SAFETY: current-process pseudo-handle for a read-only mapping query.
+        let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+        let same = matches_mapping(process, &open_image(&exe).unwrap());
+        let different = matches_mapping(process, &open_image(&copy).unwrap());
+        fs::remove_file(copy).unwrap();
+        assert_eq!(same, Ok(()));
+        assert_eq!(different, Err(1620));
+    }
 }

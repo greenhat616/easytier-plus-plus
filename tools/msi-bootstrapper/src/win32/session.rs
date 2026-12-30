@@ -2,7 +2,7 @@
 use super::{
     Action, Identity, Manifest, Result, current, elevated,
     engine::{Engine, nonce, private},
-    require, select, signer, string, wide,
+    require, select, wide,
 };
 use crate::model::{Event, attempt, retryable};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -13,7 +13,6 @@ use std::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::PathBuf,
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -101,31 +100,27 @@ impl Channel {
         serde_json::from_slice(&buf).map(Some).map_err(|_| 13)
     }
 }
-fn peer(process: &OwnedHandle, pid: u32, m: &Manifest) -> Result<()> {
+fn peer(process: &OwnedHandle, pid: u32) -> Result<()> {
     let mut local = 0;
     let mut other = 0;
-    let mut buf = vec![0; 32768];
     let h = process.as_raw_handle();
-    // SAFETY: live process handle, sized image buffer, writable session IDs.
+    // SAFETY: live process handle and writable session IDs.
     unsafe {
         require(
             GetProcessId(h) == pid
                 && ProcessIdToSessionId(pid, &mut other) != 0
                 && ProcessIdToSessionId(std::process::id(), &mut local) != 0
-                && local == other
-                && QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut 32768) != 0,
+                && local == other,
         )?;
     }
-    let path = PathBuf::from(string(&buf));
-    let own = std::env::current_exe().map_err(|_| 2u32)?;
-    require(path == own && signer(&path)? == m.signer)?;
+    super::package::check_peer(h)?;
     // SAFETY: the handle has SYNCHRONIZE access.
     require(unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT)
 }
 fn pipe(id: &str) -> String {
     format!(r"\\.\pipe\Setup-{id}")
 }
-fn connect(m: &Manifest) -> Result<(Channel, OwnedHandle)> {
+fn connect() -> Result<(Channel, OwnedHandle)> {
     let id = nonce()?;
     let name = wide(pipe(&id));
     // SAFETY: local pipe with one instance, anonymous users excluded, handle transferred once.
@@ -176,7 +171,7 @@ fn connect(m: &Manifest) -> Result<(Channel, OwnedHandle)> {
         }
         let mut pid = 0;
         require(GetNamedPipeClientProcessId(raw, &mut pid) != 0)?;
-        peer(&process, pid, m)?;
+        peer(&process, pid)?;
         require(SetNamedPipeHandleState(raw, &PIPE_WAIT, null(), null()) != 0)?;
         Ok((Channel { file, tx: 0, rx: 0 }, process))
     }
@@ -190,16 +185,18 @@ pub(super) fn parent(
     tx: Sender<Update>,
 ) {
     let run = || -> Result<()> {
-        let (mut channel, _process) = connect(m)?;
-        channel.send(
-            0,
-            &Plan {
-                action,
-                zh,
-                current: old,
-                digest: m.hash.clone(),
-            },
-        )?;
+        let plan = Plan {
+            action,
+            zh,
+            current: old,
+            digest: m.hash.clone(),
+        };
+        if elevated() {
+            tx.send(Update::Ready).map_err(|_| 109u32)?;
+            return serve(m, plan, Link::Local(&rx, &tx)).map(|_| ());
+        }
+        let (mut channel, _process) = connect()?;
+        channel.send(0, &plan)?;
         let mut id = 1;
         channel.send(id, &Command::Begin)?;
         tx.send(Update::Ready).map_err(|_| 109u32)?;
@@ -253,11 +250,11 @@ pub(super) fn worker(m: &Manifest, args: &[String]) -> Result<u32> {
             GetNamedPipeServerProcessId(file.as_raw_handle(), &mut pid) != 0
                 && pid.to_string() == *parent,
         )?;
-        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | 0x100000, 0, pid);
+        let raw = OpenProcess(PROCESS_QUERY_INFORMATION | 0x100000, 0, pid);
         require(!raw.is_null())?;
         OwnedHandle::from_raw_handle(raw)
     };
-    peer(&process, pid, m)?;
+    peer(&process, pid)?;
     let mut channel = Channel { file, tx: 0, rx: 0 };
     let start = Instant::now();
     let plan: Plan = loop {
@@ -269,10 +266,38 @@ pub(super) fn worker(m: &Manifest, args: &[String]) -> Result<u32> {
         }
         std::thread::park_timeout(Duration::from_millis(20));
     };
+    serve(m, plan, Link::Pipe(channel))
+}
+
+// An already elevated UI uses the same validation and retry loop without a
+// second launch. The first Begin is the click that created the local session.
+enum Link<'a> {
+    Pipe(Channel),
+    Local(&'a Receiver<Command>, &'a Sender<Update>),
+}
+impl Link<'_> {
+    fn command(&mut self, id: u32) -> Result<Option<Command>> {
+        match self {
+            Self::Pipe(c) => c.receive(id),
+            Self::Local(rx, _) => match rx.try_recv() {
+                Ok(cmd) => Ok(Some(cmd)),
+                Err(mpsc::TryRecvError::Empty) => Ok(None),
+                Err(mpsc::TryRecvError::Disconnected) => Err(109),
+            },
+        }
+    }
+    fn event(&mut self, id: u32, event: Event) -> Result<()> {
+        match self {
+            Self::Pipe(c) => c.send(id, &event),
+            Self::Local(_, tx) => tx.send(Update::Event(event)).map_err(|_| 109),
+        }
+    }
+}
+fn serve(m: &Manifest, plan: Plan, mut link: Link<'_>) -> Result<u32> {
     for id in 1..=32 {
         let start = Instant::now();
-        loop {
-            match channel.receive::<Command>(id)? {
+        while id != 1 || matches!(link, Link::Pipe(_)) {
+            match link.command(id)? {
                 Some(Command::Begin) => break,
                 Some(_) => return Err(1602),
                 None if start.elapsed() > Duration::from_secs(600) => return Err(1460),
@@ -305,7 +330,7 @@ pub(super) fn worker(m: &Manifest, args: &[String]) -> Result<u32> {
                 )
             });
             loop {
-                match channel.receive::<Command>(id) {
+                match link.command(id) {
                     Ok(None) => (),
                     Ok(Some(Command::Cancel)) => cancel.store(true, Ordering::Release),
                     _ => {
@@ -316,12 +341,17 @@ pub(super) fn worker(m: &Manifest, args: &[String]) -> Result<u32> {
                 }
                 match rx.recv_timeout(Duration::from_millis(30)) {
                     Ok(e) => {
-                        if channel.send(id, &e).is_err() {
+                        let result = if let Event::Finished(n) = &e {
+                            Some(*n)
+                        } else {
+                            None
+                        };
+                        if link.event(id, e).is_err() {
                             cancel.store(true, Ordering::Release);
                             drop(rx);
                             return Err(109);
                         }
-                        if let Event::Finished(code) = e {
+                        if let Some(code) = result {
                             return Ok(code);
                         }
                     }
