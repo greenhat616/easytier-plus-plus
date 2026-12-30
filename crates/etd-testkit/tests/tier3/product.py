@@ -331,12 +331,9 @@ def verify_shared_driver_purge(service, baseline, stopped, inventory, foreign_ke
             print(line.strip(), flush=True)
     open_rows = [r for r in service.effects() if r["state"] != "reclaimed"]
     print(f"open ledger effects after offline purge: {[(r['kind'], r['state']) for r in open_rows]}", flush=True)
-    if interfaces:
-        assert all(r["kind"] == "driver" and r["scope"] == "product" and r["state"] == "candidate"
-                   for r in open_rows), "unexpected open effects after blocked purge"
-        assert {r["key"]["name"].lower() for r in open_rows} == names
-    else:
-        assert not open_rows, "completed purge left open ledger effects"
+    # An external prefix match does not prevent completion. Verify actual
+    # driver registrations and external interface identities below.
+    assert not open_rows, "completed purge left open ledger effects"
     after = inventory()
     kept = {("service", name) for name in names
             if after.rows.get(("service", name)) == stopped.rows["service", name]}
