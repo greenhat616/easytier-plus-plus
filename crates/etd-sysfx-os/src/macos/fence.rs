@@ -82,7 +82,10 @@ fn probe(address: SocketAddr) -> io::Result<bool> {
         // SAFETY: the child has its own credentials and descriptors. All
         // output buffers are local and sized for their respective calls.
         unsafe {
-            if libc::setgid(65534) != 0 || libc::setuid(65534) != 0 {
+            if libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setgid(65534) != 0
+                || libc::setuid(65534) != 0
+            {
                 libc::_exit(2)
             }
             let fd = libc::socket(family, libc::SOCK_STREAM, 0);
