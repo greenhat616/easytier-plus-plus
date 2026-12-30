@@ -48,16 +48,49 @@ fn allowed_access(sid: &str, mask: u32, program_data: bool) -> io::Result<bool> 
     Ok(mask & (FILE_ADD_FILE.0 | FILE_WRITE_ATTRIBUTES.0) != 0)
 }
 
-fn open_directory(path: &Path) -> io::Result<File> {
+fn open_component(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_dir() || super::super::related_path(&metadata) {
+    if !metadata.is_dir() {
         return Err(denied());
     }
     Ok(file)
+}
+
+fn open_directory(path: &Path) -> io::Result<File> {
+    let file = open_component(path)?;
+    if super::super::related_path(&file.metadata()?) {
+        return Err(denied());
+    }
+    Ok(file)
+}
+
+/// A junction is safe only if ordinary users cannot redirect its entry
+/// or replace a component of the resolved target. Inspect the junction
+/// itself without following it, then check the physical chain separately.
+fn protect_chain(path: &Path, program_data: Option<&Path>) -> io::Result<()> {
+    for component in path.ancestors() {
+        if component.as_os_str().is_empty() {
+            return Err(denied());
+        }
+        let directory = open_component(component)?;
+        let is_root = component.parent().is_none();
+        let shared = program_data == Some(component);
+        if directory_access(&directory, shared || is_root)? && !is_root {
+            let child = open_directory(&component.join("Microsoft"))?;
+            if final_path(&child)?.parent() != Some(final_path(&directory)?.as_path()) {
+                return Err(denied());
+            }
+            directory_access(&child, false)?;
+            if super::super::related_path(&directory.metadata()?) {
+                return Err(denied());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Read the owner and effective grants from the same directory handle that
@@ -138,34 +171,13 @@ pub(super) fn validate_directory(path: &Path) -> io::Result<()> {
 pub(super) fn validate_parent(leaf: &Path, program_data: Option<&Path>) -> io::Result<()> {
     let parent = leaf.parent().ok_or_else(denied)?;
     let resolved = parent.canonicalize()?;
-    let path = resolved.as_path();
-    let result = (|| {
-        let directory = open_directory(path)?;
-        if directory_access(&directory, program_data == Some(parent))? {
-            // The normal Windows ProgramData contains this protected OS
-            // directory. A nonempty directory cannot become a reparse
-            // point. Verify the child is permanent against ordinary
-            // users and is on this very path, using both open handles.
-            let child = open_directory(&path.join("Microsoft"))?;
-            if final_path(&child)?.parent() != Some(final_path(&directory)?.as_path()) {
-                return Err(denied());
-            }
-            directory_access(&child, false)?;
-            if super::super::related_path(&directory.metadata()?) {
-                return Err(denied());
-            }
-        }
-        Ok(())
-    })();
-    result.map_err(|error: io::Error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "untrusted service directory parent {}: {error}",
-                path.display()
-            ),
-        )
-    })
+    let data = program_data.map(Path::canonicalize).transpose()?;
+    protect_chain(parent, program_data)?;
+    protect_chain(&resolved, data.as_deref())?;
+    if parent.canonicalize()? != resolved {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

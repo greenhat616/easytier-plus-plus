@@ -21,23 +21,53 @@ const LEGACY_UNIT: &str = "/Library/LaunchDaemons/easytier-desk-host.plist";
 #[cfg(target_os = "macos")]
 const UNIT_CONTENT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>edpp-host</string><key>ProgramArguments</key><array><string>/Library/Application Support/easytierpp/edpp-host</string><string>run</string><string>--mode</string><string>service</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n";
 
-/// Match the installed executable, allowing administrator settings around it.
+/// Accept administrator settings around a single, effective Service command.
+#[cfg(target_os = "linux")]
 fn accepted_unit(content: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        content.lines().any(|line| {
-            line.trim()
-                .strip_prefix("ExecStart=")
-                .and_then(|value| value.split_whitespace().next())
-                == Some("/usr/local/lib/easytierpp/edpp-host")
-        })
+    let mut service = false;
+    let mut found = false;
+    for line in content.lines().map(str::trim) {
+        if line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.ends_with('\\') {
+            return false;
+        }
+        if line.starts_with('[') {
+            service = line == "[Service]";
+        } else if service
+            && let Some((key, command)) = line.split_once('=')
+            && key.trim() == "ExecStart"
+        {
+            if found
+                || command.split_whitespace().next() != Some("/usr/local/lib/easytierpp/edpp-host")
+            {
+                return false;
+            }
+            found = true;
+        }
     }
-    #[cfg(target_os = "macos")]
-    {
-        content.contains("<string>edpp-host</string>")
-            && content
-                .contains("<string>/Library/Application Support/easytierpp/edpp-host</string>")
-    }
+    found
+}
+
+#[cfg(target_os = "macos")]
+fn launchd_identity(plist: &serde_json::Value) -> bool {
+    const PROGRAM: &str = "/Library/Application Support/easytierpp/edpp-host";
+    plist["Label"] == "edpp-host"
+        && plist.get("Program").is_none_or(|p| p == PROGRAM)
+        && plist["ProgramArguments"][0] == PROGRAM
+}
+
+#[cfg(target_os = "macos")]
+fn accepted_unit(path: &Path) -> io::Result<bool> {
+    // The system parser understands both binary and XML registrations.
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-", "--"])
+        .arg(path)
+        .env_clear()
+        .output()?;
+    Ok(output.status.success()
+        && launchd_identity(&serde_json::from_slice(&output.stdout).map_err(other)?))
 }
 
 fn denied() -> io::Error {
@@ -89,9 +119,22 @@ fn check(path: &Path, directory: bool) -> io::Result<()> {
     Ok(())
 }
 fn verify_parent(path: &Path) -> io::Result<()> {
-    let parent = fs::metadata(path.parent().ok_or_else(denied)?)?;
-    if !parent.is_dir() || parent.uid() != 0 || parent.mode() & 0o002 != 0 {
-        return Err(denied());
+    let parent = path.parent().ok_or_else(denied)?;
+    // Only root and the macOS admin group can replace a service component.
+    // The setgid bit alone grants no write access.
+    let resolved = parent.canonicalize()?;
+    for dir in parent.ancestors().chain(resolved.ancestors()) {
+        let meta = fs::symlink_metadata(dir)?;
+        if meta.uid() != 0 {
+            return Err(denied());
+        }
+        if meta.is_symlink() {
+            continue;
+        }
+        let admin = meta.gid() == 0 || (cfg!(target_os = "macos") && meta.gid() == 80);
+        if !meta.is_dir() || meta.mode() & 0o002 != 0 || (meta.mode() & 0o020 != 0 && !admin) {
+            return Err(denied());
+        }
     }
     Ok(())
 }
@@ -427,6 +470,7 @@ pub(super) fn validate_service(layout: &HostLayout) -> io::Result<()> {
 
 pub(super) fn validate_packaged_image(layout: &HostLayout) -> io::Result<()> {
     let install = layout.executable.parent().ok_or_else(denied)?;
+    verify_parent(install)?;
     check(install, true)?;
     check(&layout.executable, false)?;
     let marker = install.join(super::PACKAGE_SERVICE_MARKER);
@@ -497,14 +541,18 @@ pub(super) fn prepare_packaged_state(layout: &HostLayout, initializing: bool) ->
     Ok(())
 }
 
-fn check_registration(partial_install: bool) -> io::Result<()> {
+fn check_registration(partial_install: bool) -> io::Result<bool> {
     let path = Path::new(UNIT);
+    verify_parent(path)?;
     check(path, false)?;
-    let content = fs::read_to_string(path)?;
-    if !accepted_unit(&content) && !(partial_install && UNIT_CONTENT.starts_with(&content)) {
+    #[cfg(target_os = "linux")]
+    let accepted = accepted_unit(&fs::read_to_string(path)?);
+    #[cfg(target_os = "macos")]
+    let accepted = accepted_unit(path)?;
+    if !accepted && !(partial_install && UNIT_CONTENT.as_bytes().starts_with(&fs::read(path)?)) {
         return Err(denied());
     }
-    Ok(())
+    Ok(accepted)
 }
 
 pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
@@ -621,8 +669,7 @@ pub(super) fn unregister(layout: &HostLayout, partial_install: bool) -> io::Resu
         return Err(denied());
     }
     if Path::new(UNIT).try_exists()? {
-        check_registration(partial_install)?;
-        if accepted_unit(&fs::read_to_string(UNIT)?) {
+        if check_registration(partial_install)? {
             stop_and_disable(layout)?;
         }
         #[cfg(target_os = "macos")]
@@ -775,42 +822,14 @@ fn hex_sha256(data: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
-/// The installed unit is ours: the maintenance journal records the
-/// installation and `check_registration` recognises it. Replace it only if this
-/// build's content differs. The installed one is first saved (temporary
-/// file, sync, rename, sync the directory) and bound to this upgrade by its
-/// digest in the journal; a backup without that binding is stale.
+/// Upgrading the executable preserves the administrator's service settings.
+/// Older interrupted upgrades may still have a journaled backup to restore.
 pub(super) fn refresh_registration(
     layout: &HostLayout,
-    journal: &mut LifecycleJournal,
+    _: &mut LifecycleJournal,
 ) -> io::Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
     validate_service(layout)?;
-    check_registration(false)?;
-    let installed = fs::read(UNIT)?;
-    if installed == UNIT_CONTENT.as_bytes() {
-        return Ok(());
-    }
-    let saved = registration_backup(layout)?;
-    let temporary = saved.with_extension("tmp");
-    for stale in [&saved, &temporary] {
-        if fs::symlink_metadata(stale).is_ok() {
-            check(stale, false)?;
-            fs::remove_file(stale)?;
-        }
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.write_all(&installed)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, &saved)?;
-    File::open(&layout.maintenance)?.sync_all()?;
-    journal.set_registration_backup(hex_sha256(&installed))?;
-    write_unit(UNIT_CONTENT.as_bytes())
+    check_registration(false).map(|_| ())
 }
 /// Put back the registration this upgrade saved; `Ok(false)` if it saved
 /// none. A backup whose digest is not the journal's is never restored.
@@ -852,11 +871,25 @@ pub(super) fn deferred_worker_alive(_: u32) -> io::Result<bool> {
 #[cfg(test)]
 mod registration_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
     #[test]
-    fn administrator_settings_do_not_change_service_identity() {
-        assert!(accepted_unit(&format!("{UNIT_CONTENT}\n")));
-        assert!(!accepted_unit(
-            &UNIT_CONTENT.replace("/edpp-host", "/other")
-        ));
+    fn only_the_service_command_establishes_identity() {
+        assert!(accepted_unit(&format!(
+            "{UNIT_CONTENT}\n[Service]\nRestartSec=5"
+        )));
+        assert!(!accepted_unit(&UNIT_CONTENT.replace("[Service]", "[Unit]")));
+        assert!(!accepted_unit(&format!(
+            "{UNIT_CONTENT}\n[Service]\nExecStart=\nExecStart=/other"
+        )));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launchd_requires_the_effective_program_and_label() {
+        let mut plist = serde_json::json!({"Label":"edpp-host", "ProgramArguments":["/Library/Application Support/easytierpp/edpp-host","run"], "KeepAlive":false});
+        assert!(launchd_identity(&plist));
+        plist["Program"] = serde_json::json!("/other");
+        assert!(!launchd_identity(&plist));
     }
 }

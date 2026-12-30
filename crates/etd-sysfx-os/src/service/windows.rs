@@ -480,14 +480,16 @@ fn verify_tree(path: &Path, readable: bool) -> io::Result<()> {
 
 pub(super) fn validate_service(layout: &HostLayout) -> io::Result<()> {
     validate_service_tree(layout)?;
-    if !layout.executable.is_file() {
+    if !fs::symlink_metadata(&layout.executable)?.is_file() {
         return Err(denied());
     }
-    Ok(())
+    validate_acl(&layout.executable, true, false)
 }
 
 fn validate_service_tree(layout: &HostLayout) -> io::Result<()> {
     let install = layout.executable.parent().ok_or_else(denied)?;
+    path_acl::validate_parent(install, None)?;
+    validate_data_ancestors(&layout.state)?;
     validate_acl(install, true, true)?;
     validate_acl(&layout.state, false, true)?;
     validate_acl(&layout.run, false, false)?;
@@ -501,6 +503,7 @@ fn validate_service_tree(layout: &HostLayout) -> io::Result<()> {
 /// [`validate_service`] for the state directory alone: an installation
 /// whose protected install directory is gone (topic#131).
 pub(super) fn validate_state(layout: &HostLayout) -> io::Result<()> {
+    validate_data_ancestors(&layout.state)?;
     validate_acl(&layout.state, false, true)
 }
 
