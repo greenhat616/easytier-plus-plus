@@ -237,6 +237,25 @@ def published_migration(service, deb):
     systemctl("enable")
     assert_native(service)
 
+    # A complete replacement is not a drop-in. The package must not touch
+    # its runtime or service policy even when the package marker exists.
+    service.stop()
+    assert not LOCAL_UNIT.exists()
+    LOCAL_UNIT.write_text("[Service]\nExecStart=/usr/bin/true\nRemainAfterExit=yes\n")
+    try:
+        command("systemctl", "daemon-reload")
+        systemctl("start")
+        policy = systemctl("is-enabled", check=False)
+        command("sh", f"/var/lib/dpkg/info/{PACKAGE}.prerm", "remove")
+        assert systemctl("is-active") == "active"
+        assert systemctl("is-enabled", check=False) == policy
+    finally:
+        systemctl("stop")
+        LOCAL_UNIT.unlink()
+        command("systemctl", "daemon-reload")
+    service.start()
+    serving(service)
+
     with override("[Service]\nTimeoutStopSec=95\n") as admin:
         installed(run("dpkg", "--remove", PACKAGE, name="admin-override"))
         assert admin.read_text() == "[Service]\nTimeoutStopSec=95\n"

@@ -9,6 +9,8 @@ BUILD=@BUILD@
 HOST=/usr/lib/easytierpp/edpp-host
 CTL=/usr/lib/easytierpp/edpp-ctl
 UNIT=edpp-host.service
+VENDOR=/usr/lib/systemd/system/$UNIT
+MARKER=/usr/lib/easytierpp/package-managed-service
 LOCAL=/usr/local/lib/easytierpp/edpp-host
 OLD=/usr/local/lib/easytier-desk/etd-host
 MAINT=/var/lib/easytierpp-maintenance
@@ -41,8 +43,20 @@ policy() {
     esac
 }
 
+# Drop-ins may change policy. A replacement fragment is a different unit.
+package_unit() {
+    owned /usr/lib/easytierpp && owned "$HOST" && [ -f "$HOST" ] &&
+        owned "$MARKER" && [ -f "$MARKER" ] && [ ! -s "$MARKER" ] &&
+        owned "$VENDOR" && [ -f "$VENDOR" ] &&
+        grep -Fxq "ExecStart=$HOST run --mode service" "$VENDOR" &&
+        [ "$(property LoadState)" = loaded ] &&
+        [ "$(property FragmentPath)" -ef "$VENDOR" ]
+}
+
 preinstall() {
-    if [ -f /usr/lib/easytierpp/package-managed-service ]; then
+    if [ -f "$MARKER" ]; then
+        if [ "$(property LoadState)" = masked ]; then return; fi
+        package_unit || fail "cannot establish package unit ownership"
         systemctl stop "$UNIT"
     fi
 }
@@ -71,6 +85,8 @@ retire_guard() {
     if [ -f "$record" ] && [ -f "$GUARD" ] && [ ! -L "$GUARD" ] &&
         [ "$(stat -c %d:%i "$GUARD")" = "$(cat "$record")" ]; then
         rm "$GUARD" "$record"
+    elif [ -e "$GUARD" ]; then
+        echo "easytierpp: keeping unverified administrator drop-in" >&2
     fi
     rm -f "$MAINT/arch-minimum" "$MAINT/package-removing"
 }
@@ -123,9 +139,12 @@ ensure_group() {
 }
 
 remove_service() {
+    package_unit || {
+        echo "easytierpp: leaving unverified or masked service and runtime in place" >&2
+        return 0
+    }
     systemctl disable --now "$UNIT" || systemctl stop "$UNIT" || return 0
-    owned /usr/lib/easytierpp && owned "$HOST" && [ -f "$HOST" ] &&
-        "$HOST" cleanup-runtime || {
+    "$HOST" cleanup-runtime || {
         echo "easytierpp: runtime cleanup incomplete, retaining group" >&2
         return 0
     }
@@ -138,6 +157,7 @@ remove_service() {
 }
 
 start_service() {
+    package_unit || fail "cannot establish package unit ownership"
     systemctl start "$UNIT"
     attempts=30
     while [ "$attempts" -gt 0 ]; do
@@ -150,7 +170,7 @@ start_service() {
         attempts=$((attempts - 1))
         sleep 1
     done
-    systemctl stop "$UNIT"
+    package_unit && systemctl stop "$UNIT"
     fail "service did not report build $BUILD and serving; repair and retry"
 }
 
@@ -170,6 +190,7 @@ configure() {
     case "$current" in
         masked*) rm -f "$POLICY"; return ;;
     esac
+    package_unit || fail "cannot establish package unit ownership"
     run=$current
     if [ -e "$POLICY" ]; then
         owned "$POLICY" || fail "unsafe policy record"
@@ -193,6 +214,10 @@ configure() {
 }
 
 if [ ! -d /run/systemd/system ]; then
+    case "$HOOK" in
+        postinstall|posttrans|postupgrade)
+            if [ -d "$MAINT" ] && owned "$MAINT"; then retire_guard; fi ;;
+    esac
     echo "easytierpp: systemd is not running; files only, service not started"
     exit 0
 fi
