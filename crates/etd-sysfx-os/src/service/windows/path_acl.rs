@@ -135,39 +135,37 @@ pub(super) fn validate_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_ancestors(leaf: &Path, program_data: Option<&Path>) -> io::Result<()> {
+pub(super) fn validate_parent(leaf: &Path, program_data: Option<&Path>) -> io::Result<()> {
     let parent = leaf.parent().ok_or_else(denied)?;
-    let ancestors: Vec<_> = parent.ancestors().collect();
-    for path in ancestors.into_iter().rev() {
-        let result = (|| {
-            let directory = open_directory(path)?;
-            if directory_access(&directory, program_data == Some(path))? {
-                // The normal Windows ProgramData contains this protected OS
-                // directory. A nonempty directory cannot become a reparse
-                // point. Verify the child is permanent against ordinary
-                // users and is on this very path, using both open handles.
-                let child = open_directory(&path.join("Microsoft"))?;
-                if final_path(&child)?.parent() != Some(final_path(&directory)?.as_path()) {
-                    return Err(denied());
-                }
-                directory_access(&child, false)?;
-                if super::super::related_path(&directory.metadata()?) {
-                    return Err(denied());
-                }
+    let resolved = parent.canonicalize()?;
+    let path = resolved.as_path();
+    let result = (|| {
+        let directory = open_directory(path)?;
+        if directory_access(&directory, program_data == Some(parent))? {
+            // The normal Windows ProgramData contains this protected OS
+            // directory. A nonempty directory cannot become a reparse
+            // point. Verify the child is permanent against ordinary
+            // users and is on this very path, using both open handles.
+            let child = open_directory(&path.join("Microsoft"))?;
+            if final_path(&child)?.parent() != Some(final_path(&directory)?.as_path()) {
+                return Err(denied());
             }
-            Ok(())
-        })();
-        result.map_err(|error: io::Error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "untrusted service directory ancestor {}: {error}",
-                    path.display()
-                ),
-            )
-        })?;
-    }
-    Ok(())
+            directory_access(&child, false)?;
+            if super::super::related_path(&directory.metadata()?) {
+                return Err(denied());
+            }
+        }
+        Ok(())
+    })();
+    result.map_err(|error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "untrusted service directory parent {}: {error}",
+                path.display()
+            ),
+        )
+    })
 }
 
 #[cfg(test)]

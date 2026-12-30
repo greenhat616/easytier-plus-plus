@@ -162,6 +162,7 @@ fn os_config(layout: &HostLayout) -> OsConfig {
 fn prepare(mode: HostMode, layout: &HostLayout) -> Result<()> {
     match mode {
         HostMode::User => {
+            #[cfg(unix)]
             ensure!(
                 !NativeServiceManager.entry_is_elevated()?,
                 "an elevated token cannot operate a user host; use the installed system service instead"
@@ -885,8 +886,6 @@ fn logging(layout: &HostLayout) -> Result<tracing_appender::non_blocking::Worker
 pub fn doctor() -> Result<()> {
     println!("Easytier++ host {}", VERSION);
     for mode in [HostMode::User, HostMode::Service] {
-        // An elevated doctor gets no user layout: the user folder is never
-        // resolved for an elevated token.
         let layout = match layout(mode) {
             Ok(layout) => layout,
             Err(error) => {
