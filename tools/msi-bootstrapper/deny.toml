@@ -1,0 +1,13 @@
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "LGPL-3.0-or-later"]
+
+[bans]
+wildcards = "deny"
+deny = [{name = "processkit"}]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

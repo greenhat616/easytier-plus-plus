@@ -1,0 +1,338 @@
+//! Local one-client channel. Both peers independently bind process and package.
+use super::{
+    Action, Identity, Manifest, Result, current, elevated,
+    engine::{Engine, nonce, private},
+    require, select, signer, string, wide,
+};
+use crate::model::{Event, attempt, retryable};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::PathBuf,
+    ptr::{null, null_mut},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Storage::FileSystem::*,
+    System::{Pipes::*, RemoteDesktop::ProcessIdToSessionId, Threading::*},
+    UI::{Shell::*, WindowsAndMessaging::SW_HIDE},
+};
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+pub(super) enum Command {
+    Begin,
+    Cancel,
+    Close,
+}
+#[derive(Serialize, Deserialize)]
+struct Plan {
+    action: Action,
+    zh: bool,
+    current: Option<Identity>,
+    digest: String,
+}
+pub(super) enum Update {
+    Ready,
+    Event(Event),
+    Denied,
+    Lost(u32),
+}
+struct Channel {
+    file: File,
+    tx: u32,
+    rx: u32,
+}
+impl Channel {
+    fn send(&mut self, id: u32, value: &impl Serialize) -> Result<()> {
+        let bytes = serde_json::to_vec(value).map_err(|_| 13u32)?;
+        require(bytes.len() <= 4096)?;
+        self.tx = self.tx.checked_add(1).ok_or(13u32)?;
+        let mut frame = Vec::new();
+        for n in [1, id, self.tx, bytes.len() as u32] {
+            frame.extend(n.to_le_bytes())
+        }
+        frame.extend(bytes);
+        self.file.write_all(&frame).map_err(|_| 109)
+    }
+    fn receive<T: DeserializeOwned>(&mut self, id: u32) -> Result<Option<T>> {
+        let mut available = 0;
+        // SAFETY: query the amount available without consuming a partial frame.
+        if unsafe {
+            PeekNamedPipe(
+                self.file.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(109);
+        }
+        if available < 16 {
+            return Ok(None);
+        }
+        let mut header = [0; 16];
+        self.file.read_exact(&mut header).map_err(|_| 109u32)?;
+        let mut words = header
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+        self.rx = self.rx.checked_add(1).ok_or(13u32)?;
+        for n in [1, id, self.rx] {
+            require(words.next() == Some(n))?
+        }
+        let size = words.next().ok_or(13u32)?;
+        require(size <= 4096 && available >= 16 + size)?;
+        let mut buf = vec![0; size as usize];
+        self.file.read_exact(&mut buf).map_err(|_| 109u32)?;
+        serde_json::from_slice(&buf).map(Some).map_err(|_| 13)
+    }
+}
+fn peer(process: &OwnedHandle, pid: u32, m: &Manifest) -> Result<()> {
+    let mut local = 0;
+    let mut other = 0;
+    let mut buf = vec![0; 32768];
+    let h = process.as_raw_handle();
+    // SAFETY: live process handle, sized image buffer, writable session IDs.
+    unsafe {
+        require(
+            GetProcessId(h) == pid
+                && ProcessIdToSessionId(pid, &mut other) != 0
+                && ProcessIdToSessionId(std::process::id(), &mut local) != 0
+                && local == other
+                && QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut 32768) != 0,
+        )?;
+    }
+    let path = PathBuf::from(string(&buf));
+    let own = std::env::current_exe().map_err(|_| 2u32)?;
+    require(path == own && signer(&path)? == m.signer)?;
+    // SAFETY: the handle has SYNCHRONIZE access.
+    require(unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT)
+}
+fn pipe(id: &str) -> String {
+    format!(r"\\.\pipe\Setup-{id}")
+}
+fn connect(m: &Manifest) -> Result<(Channel, OwnedHandle)> {
+    let id = nonce()?;
+    let name = wide(pipe(&id));
+    // SAFETY: local pipe with one instance, anonymous users excluded, handle transferred once.
+    unsafe {
+        let raw = private("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)", |a| {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_REJECT_REMOTE_CLIENTS | PIPE_NOWAIT,
+                1,
+                65536,
+                65536,
+                0,
+                a,
+            )
+        })?;
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(GetLastError());
+        }
+        let file = File::from_raw_handle(raw);
+        let exe = wide(std::env::current_exe().map_err(|_| 2u32)?);
+        let args = wide(format!("--worker {id} {}", std::process::id()));
+        let verb = wide("runas");
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as _,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: verb.as_ptr(),
+            lpFile: exe.as_ptr(),
+            lpParameters: args.as_ptr(),
+            nShow: SW_HIDE,
+            ..Default::default()
+        };
+        if ShellExecuteExW(&mut info) == 0 {
+            return Err(GetLastError());
+        }
+        require(!info.hProcess.is_null())?;
+        let process = OwnedHandle::from_raw_handle(info.hProcess);
+        let start = Instant::now();
+        loop {
+            if ConnectNamedPipe(raw, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(90)
+                || WaitForSingleObject(info.hProcess, 25) != WAIT_TIMEOUT
+            {
+                return Err(109);
+            }
+        }
+        let mut pid = 0;
+        require(GetNamedPipeClientProcessId(raw, &mut pid) != 0)?;
+        peer(&process, pid, m)?;
+        require(SetNamedPipeHandleState(raw, &PIPE_WAIT, null(), null()) != 0)?;
+        Ok((Channel { file, tx: 0, rx: 0 }, process))
+    }
+}
+pub(super) fn parent(
+    m: &Manifest,
+    action: Action,
+    zh: bool,
+    old: Option<Identity>,
+    rx: Receiver<Command>,
+    tx: Sender<Update>,
+) {
+    let run = || -> Result<()> {
+        let (mut channel, _process) = connect(m)?;
+        channel.send(
+            0,
+            &Plan {
+                action,
+                zh,
+                current: old,
+                digest: m.hash.clone(),
+            },
+        )?;
+        let mut id = 1;
+        channel.send(id, &Command::Begin)?;
+        tx.send(Update::Ready).map_err(|_| 109u32)?;
+        let mut waiting = false;
+        loop {
+            if let Some(event) = channel.receive::<Event>(id)? {
+                let mut finished = false;
+                if let Event::Finished(code) = event {
+                    waiting = true;
+                    finished = !retryable(code)
+                }
+                tx.send(Update::Event(event)).map_err(|_| 109u32)?;
+                if finished {
+                    return Ok(());
+                }
+                continue;
+            }
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(Command::Begin) if waiting => {
+                    id += 1;
+                    waiting = false;
+                    channel.send(id, &Command::Begin)?
+                }
+                Ok(Command::Cancel) if !waiting => channel.send(id, &Command::Cancel)?,
+                Ok(Command::Close) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                _ => (),
+            }
+        }
+    };
+    if let Err(code) = run() {
+        let _ = tx.send(if code == 1223 {
+            Update::Denied
+        } else {
+            Update::Lost(code)
+        });
+    }
+}
+pub(super) fn worker(m: &Manifest, args: &[String]) -> Result<u32> {
+    let [id, parent] = args else { return Err(1639) };
+    require(elevated() && id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(pipe(id))
+        .map_err(|_| 109u32)?;
+    let mut pid = 0;
+    // SAFETY: PID comes from this connected pipe. Hold the peer open until worker exit.
+    let process = unsafe {
+        require(
+            GetNamedPipeServerProcessId(file.as_raw_handle(), &mut pid) != 0
+                && pid.to_string() == *parent,
+        )?;
+        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | 0x100000, 0, pid);
+        require(!raw.is_null())?;
+        OwnedHandle::from_raw_handle(raw)
+    };
+    peer(&process, pid, m)?;
+    let mut channel = Channel { file, tx: 0, rx: 0 };
+    let start = Instant::now();
+    let plan: Plan = loop {
+        if let Some(p) = channel.receive(0)? {
+            break p;
+        }
+        if start.elapsed() > Duration::from_secs(90) {
+            return Err(1460);
+        }
+        std::thread::park_timeout(Duration::from_millis(20));
+    };
+    for id in 1..=32 {
+        let start = Instant::now();
+        loop {
+            match channel.receive::<Command>(id)? {
+                Some(Command::Begin) => break,
+                Some(_) => return Err(1602),
+                None if start.elapsed() > Duration::from_secs(600) => return Err(1460),
+                _ => std::thread::park_timeout(Duration::from_millis(30)),
+            }
+        }
+        let old = current(m)?;
+        require(
+            plan.digest == m.hash
+                && plan.current == old
+                && select(&m.id, old.as_ref(), plan.action == Action::Remove)? == plan.action,
+        )?;
+        let cancel = AtomicBool::new(false);
+        let (tx, rx) = mpsc::sync_channel(512);
+        let code = std::thread::scope(|scope| -> Result<u32> {
+            let flag = &cancel;
+            scope.spawn(move || {
+                attempt(
+                    &mut Engine {
+                        m,
+                        zh: plan.zh,
+                        log: None,
+                        passive: false,
+                        cancel: flag,
+                    },
+                    plan.action,
+                    |e| {
+                        let _ = tx.send(e);
+                    },
+                )
+            });
+            loop {
+                match channel.receive::<Command>(id) {
+                    Ok(None) => (),
+                    Ok(Some(Command::Cancel)) => cancel.store(true, Ordering::Release),
+                    _ => {
+                        cancel.store(true, Ordering::Release);
+                        drop(rx);
+                        return Err(109);
+                    }
+                }
+                match rx.recv_timeout(Duration::from_millis(30)) {
+                    Ok(e) => {
+                        if channel.send(id, &e).is_err() {
+                            cancel.store(true, Ordering::Release);
+                            drop(rx);
+                            return Err(109);
+                        }
+                        if let Event::Finished(code) = e {
+                            return Ok(code);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(109),
+                    _ => (),
+                }
+            }
+        })?;
+        if !retryable(code) {
+            return Ok(code);
+        }
+    }
+    Err(1460)
+}

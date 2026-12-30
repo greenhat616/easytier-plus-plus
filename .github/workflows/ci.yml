@@ -21,6 +21,27 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
+  setup:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: cargo-deny cargo-nextest python
+      - name: Check standalone Setup
+        working-directory: tools/msi-bootstrapper
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          python check-boundaries.py
+          cargo nextest run --locked
+          cargo deny --locked check
+          cargo build --locked --release
+          python ../../.github/scripts/check-pe-imports.py --setup target/release/stub.exe
+
   # Platform-independent, and quick enough to fail first: `cargo metadata`
   # covers every target from one host.
   boundaries:

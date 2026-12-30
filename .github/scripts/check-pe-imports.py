@@ -22,7 +22,7 @@ REFUSED = re.compile(r"^(vcruntime\d+(_\d+)?d?|msvcp\d+(_\w+)?d?|concrt\d+d?|vcc
                      r"|api-ms-win-crt-[\w-]+)\.dll$")
 
 
-def imports(path):
+def imports(path, setup=False):
     """The DLL names in the image's import table (what the loader resolves
     at start)."""
     data = path.read_bytes()
@@ -35,6 +35,12 @@ def imports(path):
     magic, = struct.unpack_from("<H", data, optional)
     directories = optional + {0x20B: 112, 0x10B: 96}[magic]
     import_rva, _ = struct.unpack_from("<II", data, directories + 8)
+    if setup:
+        subsystem, = struct.unpack_from("<H", data, optional + 68)
+        delay = struct.unpack_from("<II", data, directories + 13 * 8)
+        machine, = struct.unpack_from("<H", data, pe + 4)
+        if machine != 0x8664 or subsystem != 2 or any(delay) or not import_rva:
+            raise ValueError("expected x64 GUI Setup with direct imports only")
     if import_rva == 0:
         return []
     sections = [struct.unpack_from("<IIII", data, optional + optional_size + 40 * i + 8)
@@ -73,6 +79,17 @@ def main(folders):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--setup"]:
+        names = set(imports(Path(sys.argv[2]), setup=True))
+        system = {"kernel32", "advapi32", "shell32", "ole32", "wintrust", "ntdll",
+                  "combase", "msi", "comctl32", "user32", "gdi32", "dwmapi", "uxtheme",
+                  "api-ms-win-core-synch-l1-2-0"}
+        refused = {dll for dll in names if REFUSED.match(dll) or dll == "ucrtbase.dll"
+                   or dll not in {name + ".dll" for name in system}}
+        if refused:
+            sys.exit(f"unexpected Setup imports: {sorted(refused)}")
+        print("Setup imports:", sorted(names))
+        sys.exit(0)
     if sys.argv[1:2] == ["--names"]:
         # python check-pe-imports.py --names <image>: its imports, one a line.
         for name in dict.fromkeys(imports(Path(sys.argv[2]))):
