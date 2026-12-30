@@ -136,7 +136,7 @@ fn sign(tool: &Path, thumbprint: &str, file: &Path) -> Result<()> {
         "signtool sign {} failed ({status})",
         file.display()
     );
-    let status = command(tool, &["verify", "/pa", "/tw"], file)
+    let status = command(tool, &["verify", "/pa", "/all", "/tw", "/v"], file)
         .status()
         .context("cannot run signtool")?;
     ensure!(

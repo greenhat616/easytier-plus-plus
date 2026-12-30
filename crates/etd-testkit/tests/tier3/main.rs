@@ -135,6 +135,13 @@ fn installed_network_survives_upgrade() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "installs and upgrades signed Setup fixtures on a disposable Windows runner"]
+fn setup_lifecycle() {
+    run_script("setup.py", "fixture");
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "installs, upgrades and removes the Windows MSI on a disposable hosted runner"]
 fn msi_installs_upgrades_rolls_back_and_uninstalls() {
     run_script("package.py", "msi_lifecycle");

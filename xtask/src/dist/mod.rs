@@ -55,6 +55,9 @@ pub struct Args {
     /// tool.
     #[arg(long)]
     dry_run: bool,
+    /// Wrap the final Windows MSI in the independently built Setup stub.
+    #[arg(long)]
+    with_setup: bool,
     /// Signing: `signtool` signs the payload's unsigned files, then the
     /// package (Windows; ETD_SIGN_THUMBPRINT names the certificate).
     /// On macOS, developer-id signs and notarizes during PKG creation.
@@ -349,6 +352,10 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
         out,
         test_build: args.allow_test_fixtures,
     };
+    ensure!(
+        !args.with_setup || payload.triple == "x86_64-pc-windows-msvc",
+        "--with-setup requires Windows x64"
+    );
     let packages: Vec<PathBuf> = if payload.is_windows() {
         windows::package(root, &payload, args.dry_run)?
             .into_iter()
@@ -368,6 +375,9 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
     for package in packages {
         sign::run(args.sign_hook, &package)?;
         println!("package: {}", package.display());
+        if args.with_setup {
+            windows::setup(root, &target_dir, &payload, &package, args.sign_hook)?;
+        }
     }
     Ok(())
 }

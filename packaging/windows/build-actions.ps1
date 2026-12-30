@@ -20,6 +20,7 @@ try {
     # EncodedCommand serializes uncaught errors as CLIXML. WixQuietExec
     # only sees its header. Emit one line without the command or stack.
     $message = $_.Exception.Message -replace '[\r\n]+', ' '
+    if ($message.Length -gt 512 -or $message -match '(?i)users[\\/]|password|secret|token') { $message = 'See diagnostic events' }
     [Console]::Out.WriteLine("ACTION failed at line $($_.InvocationInfo.ScriptLineNumber): $message")
     exit 1
 }

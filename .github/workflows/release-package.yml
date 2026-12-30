@@ -133,6 +133,8 @@ jobs:
           "core-sha=$((Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $env:ETD_BUILD_VERSION = $env:VERSION
           cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
+          cargo build --locked --release --manifest-path tools/msi-bootstrapper/Cargo.toml --target-dir target
+          Get-FileHash target/release/stub.exe, target/release/pack.exe
           # WiX and its Util and UI extensions from packages whose SHA-256 is
           # checked, through a NuGet configuration whose only source is that
           # folder.
@@ -244,7 +246,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $hook = if ($env:ETD_SIGNING_ENABLED -eq 'true') { 'signtool' } else { 'none' }
           $out = Join-Path $env:RUNNER_TEMP 'release'
-          cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:VERSION --out $out --sign-hook $hook
+          cargo run --locked -p xtask -- dist --with-setup --target x86_64-pc-windows-msvc --package-version $env:VERSION --out $out --sign-hook $hook
       # Right after the signing dist: nothing else runs while the session
       # can sign.
       - name: Sign out of SimplySign
@@ -261,7 +263,24 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $env:ETD_BUILD_VERSION = $env:NEXT
           cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
-          cargo xtask dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
+          cargo run --locked -p xtask -- dist --with-setup --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
+      # Outside the signing session, use the existing next-version binaries
+      # and WiX tools. Only this disposable package contains the gated child.
+      - name: Build the blocking diagnostic fixture
+        shell: pwsh
+        env:
+          ETD_G2_CI: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $script = 'packaging/windows/service.ps1'
+          $original = [IO.File]::ReadAllBytes($script)
+          try {
+            ./.github/scripts/setup-block.ps1
+            cargo run --locked -p xtask -- dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'block') --sign-hook none
+          } finally {
+            [IO.File]::WriteAllBytes($script, $original)
+          }
       # Every PE file in the MSI and the MSI itself verify, timestamped;
       # the files we signed carry exactly the pinned certificate, the others
       # keep their vendors' signatures.
@@ -278,7 +297,10 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "msiexec /a exited $($process.ExitCode)" }
           $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName | Select-Object -Last 1).FullName
           $ours = 'edpp-ui.exe', 'edpp-host.exe', 'edpp-ctl.exe', 'easytier-core.exe'
-          $files = @(Get-Item -LiteralPath $msi) + @(Get-ChildItem -LiteralPath $extract -Recurse -File -Include *.exe, *.dll, *.sys)
+          $setup = $msi.Replace('.msi','-setup.exe')
+          $preflight = Join-Path (Split-Path $msi) 'edpp-msi-check.exe'
+          $ours += (Split-Path $setup -Leaf), 'edpp-msi-check.exe'
+          $files = @(Get-Item -LiteralPath $msi, $setup, $preflight) + @(Get-ChildItem -LiteralPath $extract -Recurse -File -Include *.exe, *.dll, *.sys)
           foreach ($file in $files) {
             & $signtool verify /pa /all /tw /v $file.FullName | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "signtool verify $($file.Name) exited $LASTEXITCODE" }
@@ -307,17 +329,34 @@ jobs:
           & $python -I $env:FIXTURE_CHECK --upstream-sha256 $env:ETD_CORE_SHA $extract
           if ($LASTEXITCODE -ne 0) { throw 'the MSI failed the package content checks' }
           # Every .exe and .dll: no VC++ runtime or UCRT import (crt-static).
+          & $python -I .github/scripts/check-setup.py $msi
+          if ($LASTEXITCODE -ne 0) { throw 'embedded MSI or Binary table mismatch' }
+          & $python -I .github/scripts/check-pe-imports.py --setup ($msi.Replace('.msi','-setup.exe'))
+          if ($LASTEXITCODE -ne 0) { throw 'invalid Setup image' }
+          & $python -I .github/scripts/check-pe-loadflags.py ($msi.Replace('.msi','-setup.exe'))
+          if ($LASTEXITCODE -ne 0) { throw 'Setup DLL search is not restricted to System32' }
           & $python -I .github/scripts/check-pe-imports.py $extract
           if ($LASTEXITCODE -ne 0) { throw 'a shipped binary imports a C runtime the MSI does not ship' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows
-          path: ${{ runner.temp }}/release/x86_64-pc-windows-msvc/*.msi
+          path: |
+            ${{ runner.temp }}/release/x86_64-pc-windows-msvc/easytierpp-${{ env.VERSION }}-x86_64.msi
+            ${{ runner.temp }}/release/x86_64-pc-windows-msvc/easytierpp-${{ env.VERSION }}-x86_64-setup.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-windows
-          path: ${{ runner.temp }}/next/x86_64-pc-windows-msvc/*.msi
+          path: |
+            ${{ runner.temp }}/next/x86_64-pc-windows-msvc/easytierpp-${{ env.NEXT }}-x86_64.msi
+            ${{ runner.temp }}/next/x86_64-pc-windows-msvc/easytierpp-${{ env.NEXT }}-x86_64-setup.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-setup-block
+          path: ${{ runner.temp }}/block/x86_64-pc-windows-msvc/*.msi
+          retention-days: 1
           if-no-files-found: error
 
   package-macos:
@@ -575,6 +614,47 @@ jobs:
             mcr.microsoft.com/windows/servercore@sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd `
             powershell -NoProfile -ExecutionPolicy Bypass -File C:\scripts\clean-windows-check.ps1 -Payload C:\etd -UiImports C:\checks\edpp-ui.imports
 
+  smoke-setup:
+    needs: [version, package-windows]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      ETD_G2_CI: '1'
+      ETD_G2_SHA: ${{ needs.package-windows.outputs.core-sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: python
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smoke-windows
+          path: ${{ runner.temp }}/next
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smoke-setup-block
+          path: ${{ runner.temp }}/block
+      - name: Exercise Setup on a clean machine with signed inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = mise which python
+          & $python -m pip install --require-hashes -r .github/scripts/tier3-requirements.txt
+          cargo build --locked --release --manifest-path tools/msi-bootstrapper/Cargo.toml --target-dir target
+          $env:ETD_MSI_A = (Get-Item "$env:RUNNER_TEMP/release/*.msi").FullName
+          $env:ETD_MSI_B = (Get-Item "$env:RUNNER_TEMP/next/*.msi").FullName
+          $env:ETD_MSI_BLOCK = (Get-Item "$env:RUNNER_TEMP/block/*.msi" -ErrorAction Stop).FullName
+          ./.github/scripts/setup-fixtures.ps1
+          & $python -B -u crates/etd-testkit/tests/tier3/setup.py release
+
   smoke-windows:
     needs: [version, package-windows]
     runs-on: windows-2025
@@ -734,9 +814,10 @@ jobs:
   # Read-only: gather the eligible release packages and their checksums. A
   # dispatch stops here with an artifact; nothing gets write permission.
   checksums:
-    needs: [version, package-windows, package-linux, package-macos, smoke-macos, smoke-windows, smoke-windows-clean, smoke-linux, smoke-rpm, smoke-arch]
+    needs: [version, package-windows, package-linux, package-macos, smoke-macos, smoke-windows, smoke-setup, smoke-windows-clean, smoke-linux, smoke-rpm, smoke-arch]
     if: >-
       !cancelled() && !failure() &&
+      needs.smoke-setup.result == 'success' &&
       (needs.version.outputs.macos == 'omit' || needs.smoke-macos.result == 'success')
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -768,7 +849,7 @@ jobs:
             mac=("easytierpp-${VERSION}-aarch64.pkg")
             echo "$MAC_DIGEST  ${mac[0]}" | sha256sum -c -
           fi
-          expected=$(printf '%s\n' "easytierpp-${VERSION}-x86_64.msi" "easytierpp_${VERSION}-1_amd64.deb" \
+          expected=$(printf '%s\n' "easytierpp-${VERSION}-x86_64.msi" "easytierpp-${VERSION}-x86_64-setup.exe" "easytierpp_${VERSION}-1_amd64.deb" \
             "easytierpp-${VERSION}-1.x86_64.rpm" "easytierpp-${VERSION}-1-x86_64.pkg.tar.zst" "${mac[@]}" | sort)
           actual=$(find . -mindepth 1 -printf '%P\n' | sort)
           if [[ "$actual" != "$expected" ]]; then
@@ -791,7 +872,8 @@ jobs:
   # publishes. This is the one job with write permission.
   release:
     needs: [version, checksums]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() && !failure() && needs.checksums.result == 'success' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -811,9 +893,9 @@ jobs:
           set -euo pipefail
           (cd release && sha256sum -c SHA256SUMS.txt)
           cat > notes.md <<EOF
-          Easytier++ ${VERSION}: Windows MSI and Linux deb, rpm and Arch packages.
+          Easytier++ ${VERSION}: Windows Setup, MSI and Linux deb, rpm and Arch packages.
 
-          The Windows MSI and the programs in it are signed with our Certum code-signing
+          The Windows Setup EXE, MSI and the programs in it are signed with our Certum code-signing
           certificate ("Open Source Developer"). The Linux packages are unsigned.
           Check downloads against SHA256SUMS.txt.
           EOF

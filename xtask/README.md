@@ -97,6 +97,16 @@ cargo xtask dist --dry-run             # stage, verify and render; no packaging 
 cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out out --package-version 0.1.1
 ```
 
+For the x64 Windows dual release, build the standalone tools before signing.
+From the repository root with the default target directory run
+
+    cargo build --release --locked --manifest-path tools/msi-bootstrapper/Cargo.toml --target-dir target
+    cargo run --locked -p xtask -- dist --with-setup --target x86_64-pc-windows-msvc --sign-hook signtool
+
+The first hook signs the MSI before packing. The second signs Setup. The packer
+compares the final resources to the input MSI and manifest. Unsigned dry releases
+are for static inspection only. Setup requires trusted signatures on both layers.
+
 1. Copies `etd-ui`, `etd-host` and `etd-ctl` and every file of the kernel bundle into a
    fresh `<out>/<triple>/payload/` (`cores/<version>/` beside the binaries, the layout the
    package installs). Links and directories are refused.

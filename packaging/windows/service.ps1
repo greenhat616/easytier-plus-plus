@@ -94,7 +94,100 @@ function Protect-Payload {
     }
 }
 
-function Invoke-Tool($File, $Arguments, $Timeout) {
+# Only project recognised fields. In particular, never forward a path, an
+# arbitrary display name, or the old host's suggested command line.
+function Write-Diagnostic($State, $Source, $Event) {
+    try {
+        $State.seq++
+        $json = ConvertTo-Json -InputObject $Event -Compress
+        $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+        $n = [Math]::Ceiling($data.Length / 160)
+        for ($i = 0; $i -lt $n; $i++) {
+            $piece = $data.Substring(160*$i, [Math]::Min(160, $data.Length-160*$i))
+            [Console]::Out.WriteLine("MSID1|$($State.id)|$($State.seq)|$Source|$($i+1)/$n|$piece")
+        }
+        [Console]::Out.Flush()
+    } catch { $State.lost = $true }
+}
+
+function Send-Line($State, $Source, $Line) {
+    if ($State.seq -ge 1024) { $State.lost = $true; return }
+    $event = @{ kind='omitted' }
+    if ($Line -cmatch '^blocking: candidate win\.firewall_rule firewall rule (EasyTier etd-[a-f0-9]{8} - (?:TCP|UDP) Protocol \((?:Inbound|Outbound)\)); recorded as ([0-9]{20}),') {
+        $event = @{ kind='firewall'; label=$Matches[1]; record=$Matches[2] }
+    } elseif ($Line -cmatch '^blocking: candidate (win\.firewall_rule|[^ ]+) .*; recorded as ([0-9]{1,20})(?:,|$)') {
+        $event = @{ kind='candidate'; record=$Matches[2].PadLeft(20,'0') }
+        if ($Matches[1] -ceq 'win.firewall_rule') { $event.kind='firewall' }
+    } elseif ($Line -cmatch '^blocking: candidate ') {
+        $event = @{ kind='untracked' }
+    } elseif ($Line -cmatch '^blocking: conflict ') {
+        $event = @{ kind='conflict' }
+        if ($Line -cmatch '\(record ([0-9]{1,20})\)$') { $event.record=$Matches[1].PadLeft(20,'0') }
+    } elseif ($Line -cmatch '^blocking: sweep failed:') {
+        $event = @{ kind='sweep' }
+    } elseif ($Line -cmatch '^blocking: open record ([0-9]{1,20}) ') {
+        $event = @{ kind='open'; record=$Matches[1].PadLeft(20,'0') }
+        if ($Line -cmatch 'easytier-core\.exe \((Inbound|Outbound)\)') { $event.label = 'easytier-core.exe ' + $Matches[1] }
+    } elseif ($Line -cmatch '^product record ([0-9]{20}) \(driver Service \{ name: "(WinDivert|wintun)"') {
+        $event = @{ kind='driver'; record=$Matches[1]; label=$Matches[2] }
+    } elseif ($Line -match '^blocking: generation .* not closed') {
+        $event = @{ kind='generation' }
+    } elseif ($Line -match 'service is disabled and ownership data retained') {
+        $event = @{ kind='disabled' }
+    } elseif ($Line -match '^Reclaim:') { $event = @{ kind='reclaim' } }
+    Write-Diagnostic $State $Source $event
+}
+
+function Read-Diagnostics($Child, $Timeout) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $state = @{ id=[guid]::NewGuid().ToString('N'); seq=0; lost=$false }
+    $streams = foreach ($name in 'StandardOutput','StandardError') {
+        $reader = $Child.$name
+        $buf = [char[]]::new(512)
+        @{ reader=$reader; name=$name; buf=$buf; tail=''; discard=$false; read=$reader.ReadAsync($buf,0,512) }
+    }
+    $deadline = $Timeout
+    $exited = $false
+    while ($clock.ElapsedMilliseconds -lt $deadline) {
+        if (!$exited -and $Child.HasExited) {
+            $exited = $true
+            $deadline = $clock.ElapsedMilliseconds + 2000
+        }
+        $pending = @()
+        foreach ($s in $streams) {
+            if (!$s.read) { continue }
+            try {
+                if ($s.read.IsCompleted) {
+                    $count = $s.read.Result
+                    $parts = ($s.tail + [string]::new($s.buf,0,$count)) -split "\n"
+                    $s.tail = ''
+                    for ($i=0; $i -lt $parts.Count; $i++) {
+                        if ($parts[$i].Length -gt 4096) { $state.lost=$true; $s.discard=$true }
+                        if ($count -and $i -eq $parts.Count-1) {
+                            if (!$s.discard) { $s.tail=$parts[$i] }
+                        } else {
+                            if (!$s.discard -and $parts[$i].Trim()) { Send-Line $state $s.name $parts[$i].Trim() }
+                            $s.discard=$false
+                        }
+                    }
+                    if (!$count) { $s.read=$null; continue }
+                    $s.read=$s.reader.ReadAsync($s.buf,0,512)
+                }
+                $pending += $s.read
+            } catch { $state.lost=$true; $s.read=$null }
+        }
+        if ($pending.Count) { [void][Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$pending,50) }
+        elseif ($exited -or $Child.WaitForExit(50)) { break }
+    }
+    $timeoutHit = !$Child.HasExited
+    if ($timeoutHit) { $Child.Kill() }
+    $status = if ($timeoutHit) { -1 } else { $Child.ExitCode }
+    Write-Diagnostic $state end @{ kind='end'; code=$status; timeout=$timeoutHit; lost=($state.lost -or $pending.Count -gt 0) }
+    if ($timeoutHit) { throw 'Previous cleanup timed out' }
+    if ($status) { throw "Previous cleanup failed ($status)" }
+}
+
+function Invoke-Tool($File, $Arguments, $Timeout, [switch]$Diagnostics) {
     $info = [Diagnostics.ProcessStartInfo]::new($File, $Arguments)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true # CREATE_NO_WINDOW
@@ -108,8 +201,10 @@ function Invoke-Tool($File, $Arguments, $Timeout) {
     $info.RedirectStandardOutput = $true
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.RedirectStandardError = $true
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $child = [Diagnostics.Process]::Start($info)
     try {
+        if ($Diagnostics) { Read-Diagnostics $child $Timeout; return }
         $stdout = $child.StandardOutput.ReadToEndAsync()
         $stderr = $child.StandardError.ReadToEndAsync()
         if (!$child.WaitForExit($Timeout)) {
@@ -313,11 +408,11 @@ function Remove-PreviousFiles($Old) {
     $folder = $Old.Folder
     if ($folder -eq 'EasyTierDesk' -and ((Test-Path -LiteralPath "$data\$folder.session") -or
         (Test-Path -LiteralPath "$data\$folder.results"))) {
-        Invoke-Tool $Old.File 'reclaim --mode elevated-session --all-users --purge' 120000
+        Invoke-Tool $Old.File 'reclaim --mode elevated-session --all-users --purge' 120000 -Diagnostics
     }
     # The old command takes both locks. Its helper may outlive the parent.
     if (!$Old.Service) { $null = Get-CheckedRegistration $Old.Name }
-    Invoke-Tool $Old.File 'uninstall' 300000
+    Invoke-Tool $Old.File 'uninstall' 300000 -Diagnostics
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ((Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$($Old.Name)") -or
            (Test-Path -LiteralPath "$programs\$folder") -or (Test-Path -LiteralPath "$data\$folder") -or
