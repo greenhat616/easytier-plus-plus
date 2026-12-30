@@ -159,9 +159,7 @@ def languages(service, a):
     assert "Looking for storage transform: 2052" in log_text("language-2052")
     uninstall_all("language-2052")
     nothing_left(service, "after the language cases")
-    ui = subprocess.run([POWERSHELL, "-NoProfile", "-Command", "(Get-UICulture).Name"],
-                        capture_output=True, text=True, check=False,
-                        creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+    ui = command(POWERSHELL, "-NoProfile", "-Command", "(Get-UICulture).Name", check=False).stdout.strip()
     print(f"languages: default install 1033, TRANSFORMS=:2052 installs 2052 with the Chinese "
           f"strings; automatic choice for a Chinese UI language not shown here (runner UI "
           f"language {ui})", flush=True)

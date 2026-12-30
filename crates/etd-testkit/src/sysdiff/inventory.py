@@ -27,10 +27,15 @@ WINDOWS_POLICY_GROUPS = {WFP_WF, WFP_QUARANTINE,
     "wfp-group/fwpm_provider_mpssvc_app_isolation/fwpm_sublayer_mpssvc_app_isolation"}
 
 
-def command(*args, check=True, timeout=60, **kwargs):
+def command(*args, check=True, timeout=60, env=None, **kwargs):
+    # Let Windows PowerShell 5.1 (including the Low integrity test copy)
+    # discover its own modules instead of inheriting the runner's pwsh 7 paths.
+    if Path(args[0]).name.lower() in ("powershell.exe", "low-powershell.exe"):
+        source = os.environ if env is None else env
+        env = {k: v for k, v in source.items() if k.upper() != "PSMODULEPATH"}
     result = subprocess.run(
         [str(arg) for arg in args], check=False, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=timeout,
+        encoding="utf-8", errors="replace", timeout=timeout, env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs,
     )
     if check and result.returncode:
