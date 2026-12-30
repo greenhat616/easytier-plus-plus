@@ -111,9 +111,11 @@ days.
 - `journal_mode=WAL`, `synchronous=FULL`, `secure_delete=ON`, `fullfsync` on macOS,
   2 s busy timeout. Payloads are versioned JSON in typed rows; counters are decimal
   `TEXT`.
-- `PRAGMA user_version` is the schema version (currently 1). A newer version is
-  `SchemaTooNew` and data this version cannot interpret is `Unreadable`; both leave the
-  file untouched and put the host into diagnose-only mode. Storage faults (disk full,
+- `PRAGMA user_version` is the schema version (currently 4). A newer version returns
+  `SchemaTooNew` unless the host explicitly requests a startup reset. On reset
+  the writer checkpoints the original, archives it in the private state tree
+  and atomically replaces it with a fresh database seeded with local defaults.
+  Unreadable payloads still fail with `Unreadable`. Storage faults (disk full,
   read-only, locked, corrupt, I/O) are `Unavailable` and refuse new commits.
 - Completed tickets are scrubbed of their changes on open (they may contain old
   secrets). A pending purge forces a `wal_checkpoint(TRUNCATE)` so deleted rows also

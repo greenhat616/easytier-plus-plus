@@ -102,7 +102,10 @@ ledger and from nothing else.
 The database runs in WAL mode with `synchronous=FULL` (plus `fullfsync` on macOS), on a
 dedicated writer thread. Schema changes are versioned migrations
 ([`migrations/README.md`](../../crates/etd-sysfx/migrations/README.md)); an unknown,
-newer schema is opened for diagnosis only.
+newer schema is rejected by read-only inspection. At startup the host checkpoints
+it and copies it into a fresh `ledger-v<version>-<index>.bak/` under the private
+state directory before atomically replacing the ledger with a fresh one. The old desired state and
+ownership records remain in that backup and are not replayed by the older host.
 
 If the ledger cannot be written (disk full, locked, corrupt), new starts are refused,
 but cutting traffic never depends on a write: killing the kernel needs no new record,

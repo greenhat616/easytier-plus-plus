@@ -26,7 +26,9 @@ use etd_sysfx::{
     BootId, Candidate, CandidateSource, Change, ChangeSet, Effect, EffectId, EffectKind,
     EffectScope, EffectState, GenerationOutcome, Ledger, ObjectKey, Observation, ReclaimDeps,
     ReclaimEngine, ReclaimReport, ReclaimScope, RepairIndexStore, RequestDigest, RequestRecord,
-    ScopeFilter, SystemObserver, engine::ReclaimEngineImpl, sqlite::SqliteLedger,
+    ScopeFilter, SystemObserver,
+    engine::ReclaimEngineImpl,
+    sqlite::{OpenOptions as LedgerOptions, SqliteLedger},
 };
 use etd_sysfx_os::{
     OsConfig, OsError,
@@ -260,7 +262,7 @@ async fn reclaim_existing_ledger(
         storage::ledger_exists(&layout.state)?,
         "ownership ledger missing; refusing unverified reclaim"
     );
-    let parts = ledger_parts(layout, helper).await?;
+    let parts = ledger_parts(layout, helper, None).await?;
     let result = reclaim_with(
         parts.ledger.as_ref(),
         parts.reclaim.as_ref(),
@@ -304,7 +306,11 @@ struct LedgerParts {
 
 /// `helper`: the image the process engine starts as its console-control
 /// helper; the installed host image everywhere but [`reclaim_without_image`].
-async fn ledger_parts(layout: &HostLayout, helper: std::path::PathBuf) -> Result<LedgerParts> {
+async fn ledger_parts(
+    layout: &HostLayout,
+    helper: std::path::PathBuf,
+    startup: Option<HostMode>,
+) -> Result<LedgerParts> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let mut engine = ProcessKitEngine::with_console_helper(helper);
     if let Some(profile) = &layout.profile {
@@ -339,7 +345,25 @@ async fn ledger_parts(layout: &HostLayout, helper: std::path::PathBuf) -> Result
         os.boot_id.current()?
     };
     let install_key = index.initialize(ledger_exists)?;
-    let sqlite = Arc::new(SqliteLedger::open(layout.state.join(LEDGER), boot).await?);
+    let path = layout.state.join(LEDGER);
+    let sqlite = Arc::new(match SqliteLedger::open(&path, boot.clone()).await {
+        Err(etd_sysfx::LedgerError::SchemaTooNew { .. }) if startup.is_some() => {
+            let mut defaults = etd_sysfx::HostSettings::default();
+            if startup == Some(HostMode::Service) {
+                defaults.allow_list = seed_entries(Vec::new())?;
+            }
+            SqliteLedger::open_with_options(
+                &path,
+                boot,
+                LedgerOptions {
+                    downgrade_defaults: Some(defaults),
+                    ..Default::default()
+                },
+            )
+            .await?
+        }
+        result => result?,
+    });
     let ledger: Arc<dyn Ledger> = if missing.is_some() {
         Arc::new(NoNewEffects(sqlite.clone()))
     } else {
@@ -381,6 +405,14 @@ async fn ledger_parts(layout: &HostLayout, helper: std::path::PathBuf) -> Result
 }
 
 async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencies> {
+    build_dependencies(mode, layout, false).await
+}
+
+async fn build_dependencies(
+    mode: HostMode,
+    layout: &HostLayout,
+    startup: bool,
+) -> Result<Dependencies> {
     let LedgerParts {
         clock,
         process,
@@ -393,7 +425,7 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         boot_id,
         observer,
         fence,
-    } = ledger_parts(layout, layout.executable.clone()).await?;
+    } = ledger_parts(layout, layout.executable.clone(), startup.then_some(mode)).await?;
     if mode == HostMode::User {
         storage::cleanup_user_core_orphans(&layout.cores)?;
     }
@@ -751,7 +783,7 @@ async fn serve_locked(
         host,
         missing,
         sqlite,
-    } = dependencies(mode, &layout).await?;
+    } = build_dependencies(mode, &layout, true).await?;
     if layout.is_packaged()
         && PackagedRuntime::open(&layout)? == Some(PackagedRuntime::Initializing)
     {
@@ -1774,9 +1806,11 @@ async fn cleanup_packaged_runtime(layout: &HostLayout, guard: &LayoutLock) -> Re
         // completed its last system operation with the ownership ledger.
         Some(PackagedRuntime::Initializing | PackagedRuntime::Reclaimed) => {}
         Some(PackagedRuntime::Ready | PackagedRuntime::Cleaning) => {
-            PackagedRuntime::Cleaning.save(layout)?;
             NativeHostFilesystem.validate_packaged_state(layout)?;
             require_ownership_data(layout)?;
+            // Missing credentials must not turn a recoverable Ready state
+            // into a partial purge. Publish the intent before the first write.
+            PackagedRuntime::Cleaning.save(layout)?;
             reclaim_existing_ledger(layout, layout.executable.clone(), true).await?;
         }
     }

@@ -133,6 +133,21 @@ def exercise(service):
     serving(service)
     service.stop()
 
+    # A newer schema is recoverable only at startup. The archive retains
+    # its data and the new service still grants local administration.
+    with sqlite3.connect(ledger) as db:
+        db.execute("PRAGMA user_version=99")
+    db.close()
+    service.start()
+    reset = serving(service)
+    assert reset["host"]["role"] == "admin" and not reset["instances"]
+    assert install_key(index) == original_key
+    service.stop()
+    backup = service.state / "ledger-v99-1.bak" / ledger.name
+    with sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 99
+    db.close()
+
     interrupt_cleanup(service, ledger)
     assert ledger.is_file() and install_key(index) == original_key, "interrupted cleanup lost the retry state"
     rejected_start(service)  # The durable cleanup phase blocks starting the service.

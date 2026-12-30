@@ -43,7 +43,7 @@ async fn migrate_v0_preserves_open_record_and_high_water() {
 }
 
 #[tokio::test]
-async fn newer_schema_not_modified() {
+async fn newer_schema_archived_only_on_host_startup() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.sqlite");
     {
@@ -52,13 +52,80 @@ async fn newer_schema_not_modified() {
     }
     let before = std::fs::read(&path).unwrap();
     assert!(matches!(
-        SqliteLedger::open(&path, BootId("boot".into())).await,
+        SqliteLedger::open_with_options(
+            &path,
+            BootId("boot".into()),
+            sqlite::OpenOptions {
+                read_only: true,
+                ..Default::default()
+            }
+        )
+        .await,
         Err(LedgerError::SchemaTooNew {
             found: 99,
             supported: 4
         })
     ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::create_dir(dir.path().join("ledger-v99-1.bak")).unwrap();
+    assert!(matches!(
+        SqliteLedger::open(&path, BootId("boot".into())).await,
+        Err(LedgerError::SchemaTooNew { .. })
+    ));
+    let defaults = HostSettings {
+        selected_core: Some("fixture".into()),
+        ..Default::default()
+    };
+    let ledger = SqliteLedger::open_with_options(
+        &path,
+        BootId("boot".into()),
+        sqlite::OpenOptions {
+            downgrade_defaults: Some(defaults.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ledger.settings().await.unwrap(), defaults);
+    ledger.close().await.unwrap();
+    let backup = dir.path().join("ledger-v99-2.bak/ledger.sqlite");
+    assert_eq!(std::fs::read(backup).unwrap(), before);
+    assert_ne!(std::fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn newer_schema_with_pinned_wal_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.sqlite");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA user_version=99;
+        CREATE TABLE future(value INTEGER); INSERT INTO future VALUES(17);
+        BEGIN; SELECT * FROM future;",
+    )
+    .unwrap();
+    let options = || sqlite::OpenOptions {
+        downgrade_defaults: Some(HostSettings::default()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        SqliteLedger::open_with_options(&path, BootId("boot".into()), options()).await,
+        Err(LedgerError::Unavailable(StorageFault::Locked))
+    ));
+    assert!(!dir.path().join("ledger-v99-1.bak").exists());
+    drop(conn);
+    let ledger = SqliteLedger::open_with_options(&path, BootId("boot".into()), options())
+        .await
+        .unwrap();
+    ledger.close().await.unwrap();
+    let backup =
+        rusqlite::Connection::open(dir.path().join("ledger-v99-1.bak/ledger.sqlite")).unwrap();
+    assert_eq!(
+        backup
+            .query_row("SELECT value FROM future", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        17
+    );
 }
 
 #[tokio::test]

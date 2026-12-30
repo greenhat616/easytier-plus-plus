@@ -35,6 +35,9 @@ pub enum CommitStage {
 #[derive(Default)]
 pub struct OpenOptions {
     pub read_only: bool,
+    /// Startup only. Archive a newer schema and seed its replacement with
+    /// these local defaults. Inspection and reclamation leave this unset.
+    pub downgrade_defaults: Option<HostSettings>,
     pub max_page_count: Option<u32>,
     #[doc(hidden)]
     pub commit_observer: Option<Arc<dyn Fn(CommitStage) + Send + Sync>>,

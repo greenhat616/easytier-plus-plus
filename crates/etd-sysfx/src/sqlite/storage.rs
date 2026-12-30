@@ -53,6 +53,53 @@ fn unreadable() -> LedgerError {
     LedgerError::Unreadable("inconsistent ledger rows".into())
 }
 
+// Reserve a new directory under the same private state root. A repeated
+// downgrade must never replace a previous backup, even after a crash.
+fn archive_ledger(path: &Path, version: u32, defaults: &HostSettings) -> Result<(), LedgerError> {
+    let failure =
+        || LedgerError::Unavailable(StorageFault::Io("cannot archive newer ledger".into()));
+    let name = path.file_name().ok_or_else(failure)?;
+    for index in 1..=u32::MAX {
+        let dir = path.with_file_name(format!("ledger-v{version}-{index}.bak"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                // Keep the live name present even if creating a new database
+                // fails or the machine restarts before the atomic replacement.
+                let backup = dir.join(name);
+                std::fs::copy(path, &backup).map_err(|_| failure())?;
+                std::fs::File::options()
+                    .write(true)
+                    .open(&backup)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|_| failure())?;
+                #[cfg(unix)]
+                for parent in [&dir, path.parent().ok_or_else(failure)?] {
+                    std::fs::File::open(parent)
+                        .and_then(|file| file.sync_all())
+                        .map_err(|_| failure())?;
+                }
+                let fresh = dir.join("replacement.tmp");
+                let (mut conn, original) = open(&fresh, &super::OpenOptions::default())?;
+                let mut state = original.clone();
+                state.settings = defaults.clone();
+                persist(&mut conn, &original, &state, &|_| {})?;
+                checkpoint_truncate(&conn)?;
+                conn.close().map_err(|(_, error)| storage_error(error))?;
+                std::fs::rename(fresh, path).map_err(|_| failure())?;
+                tracing::warn!(
+                    version,
+                    index,
+                    "archived newer ledger and reset local state"
+                );
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(failure()),
+        }
+    }
+    Err(failure())
+}
+
 pub(super) fn open(
     path: &Path,
     options: &super::OpenOptions,
@@ -69,6 +116,23 @@ pub(super) fn open(
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(storage_error)?;
+    if version > VERSION
+        && !options.read_only
+        && let Some(defaults) = &options.downgrade_defaults
+    {
+        // The host owns the writer lock. Fold committed WAL pages into the
+        // main file and refuse to rotate while another connection holds it.
+        checkpoint_truncate(&conn)?;
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+            .map_err(storage_error)?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(LedgerError::Unavailable(StorageFault::Locked));
+        }
+        conn.close().map_err(|(_, error)| storage_error(error))?;
+        archive_ledger(path, version, defaults)?;
+        return open(path, options);
+    }
     if version > VERSION {
         return Err(LedgerError::SchemaTooNew {
             found: version,
