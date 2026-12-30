@@ -187,7 +187,6 @@ impl ContractService {
         portal::hide_unproved_capabilities(&mut capabilities, mode);
         runtime::hide_unproved_capabilities(&mut capabilities);
         portable::hide_unproved(&mut capabilities);
-        diagnostics::hide_unproved_capabilities(&mut capabilities);
         if capabilities
             .iter()
             .any(|cap| cap == capability::EVENTS_KERNEL)
@@ -265,19 +264,19 @@ impl ContractService {
     /// Configure the host before any supervisors start. A missing
     /// or unverified bundle leaves its operation rows closed.
     pub async fn with_verified_operations(mut self) -> Self {
-        if self.inner.portable_codec.is_none() {
-            return self;
-        }
         if let Ok(entries) = self.inner.store.list().await {
-            let toml = entries
-                .iter()
-                .any(|e| operations::toml_eligible(self.inner.mode, e));
             let proven = entries
                 .iter()
                 .any(|e| operations::eligible(self.inner.mode, e));
             let inner = Arc::get_mut(&mut self.inner)
                 .expect("configure before cloning the contract service");
-            for (available, rows) in [(toml, operations::TOML_ROWS), (proven, operations::ROWS)] {
+            for (available, rows) in [
+                (
+                    proven && inner.portable_codec.is_some(),
+                    operations::TOML_ROWS,
+                ),
+                (proven, operations::ROWS),
+            ] {
                 if available {
                     for row in rows {
                         if !inner.capabilities.iter().any(|present| present == *row) {
@@ -608,21 +607,18 @@ impl ContractService {
             };
             default.as_deref()
         };
-        let mut entries = self.inner.store.list().await.map_err(|_| {
+        let entries = self.inner.store.list().await.map_err(|_| {
             config_rejection(
                 required.iter().copied(),
                 "No verified kernel for this configuration",
             )
         })?;
         let supported = entries
-            .iter_mut()
+            .iter()
             .find(|entry| {
                 version == Some(entry.version.as_str()) && entry.support() == CoreSupport::Profiled
             })
-            .map(|entry| {
-                operations::restrict_release_rows(self.inner.mode, entry);
-                entry.config_capabilities.as_slice()
-            })
+            .map(|entry| entry.config_capabilities.as_slice())
             .unwrap_or_default();
         let missing: Vec<_> = required
             .iter()
@@ -662,28 +658,19 @@ impl ContractService {
             Ok(instance)
         };
         Ok(match m {
-            Mutation::Apply(id, spec, state, understood) => {
+            Mutation::Apply(id, spec, state) => {
                 let instance = instance_id(id)?;
                 let incoming = *spec
                     .clone()
                     .ok_or_else(|| invalid("Missing network specification"))?;
                 let old = find(id);
                 let stored = old.and_then(|v| v.spec.as_ref());
-                let mut required: BTreeSet<_> = etd_contract::configured_capabilities(&incoming)
-                    .into_iter()
-                    .collect();
-                if let Some(stored) = stored {
-                    required.extend(etd_contract::configured_capabilities(stored));
-                }
-                // prepare runs inside the mutation lock against the exact
-                // expected revision, and is repeated for a replan.
-                require_understood(&required, understood)?;
                 let mut spec = crate::lifecycle::plan::merge_secret(incoming, stored)
                     .map_err(|error| invalid(&error.to_string()))?;
                 let active: BTreeSet<_> = etd_contract::configured_capabilities(&spec)
                     .into_iter()
                     .collect();
-                require_understood(&active, understood)?;
+
                 self.require_core_config(&active, None).await?;
                 let state =
                     Desired::try_from(*state).map_err(|_| invalid("Invalid desired state"))?;
@@ -1277,7 +1264,7 @@ fn authorized_stream<T: Send + 'static>(
     ))
 }
 enum Mutation {
-    Apply(String, Option<Box<NetworkSpec>>, i32, Vec<String>),
+    Apply(String, Option<Box<NetworkSpec>>, i32),
     Desired(String, Desired),
     Remove(String),
     RetryReclaim(String),
@@ -1319,15 +1306,12 @@ impl HostService for ContractService {
         // Advertise only configuration rows supported by verified profiles
         // on this host. A failed kernel-store read grants no new capabilities.
         portable::hide_unproved(&mut capabilities);
-        diagnostics::hide_unproved_capabilities(&mut capabilities);
         if let Ok(entries) = self.inner.store.list().await {
             let configuration: BTreeSet<_> = entries
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)
                 .flat_map(|mut entry| {
-                    operations::restrict_release_rows(self.inner.mode, &mut entry);
                     portable::hide_unproved(&mut entry.config_capabilities);
-                    diagnostics::hide_unproved_capabilities(&mut entry.config_capabilities);
                     entry.config_capabilities.extend(
                         entry.operation_capabilities.into_iter().filter(|row| {
                             (operations::ROWS.contains(&row.as_str())
@@ -1438,7 +1422,6 @@ impl HostService for ContractService {
             body.instance_id.clone(),
             body.spec.clone().map(Box::new),
             body.desired,
-            body.understood_config_capabilities.clone(),
         );
         let receipt = self.submit(request, "Apply", header, mutation).await?;
         Ok(Response::new(ApplyResponse {
@@ -1699,13 +1682,10 @@ impl HostService for ContractService {
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         for core in &mut cores {
-            operations::restrict_release_rows(self.inner.mode, core);
             portal::hide_unproved_capabilities(&mut core.config_capabilities, self.inner.mode);
             portable::hide_unproved(&mut core.config_capabilities);
-            let proven =
-                operations::eligible(self.inner.mode, core) && self.inner.portable_codec.is_some();
-            let toml = operations::toml_eligible(self.inner.mode, core)
-                && self.inner.portable_codec.is_some();
+            let proven = operations::eligible(self.inner.mode, core);
+            let toml = proven && self.inner.portable_codec.is_some();
             core.operation_capabilities.retain(|r| {
                 if operations::TOML_ROWS.contains(&r.as_str()) {
                     toml && self.inner.capabilities.contains(r)
@@ -1718,13 +1698,6 @@ impl HostService for ContractService {
             runtime::hide_unproved_capabilities(&mut core.config_capabilities);
             portal::hide_unproved_capabilities(&mut core.operation_capabilities, self.inner.mode);
             runtime::hide_unproved_capabilities(&mut core.operation_capabilities);
-            core.operation_capabilities.retain(|row| {
-                !matches!(
-                    row.as_str(),
-                    capability::QUERY_ACL_HITS | capability::QUERY_PORTAL_DEVICES
-                )
-            });
-            diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
         }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
         let selected =

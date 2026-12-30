@@ -613,7 +613,8 @@ enum Msg {
     },
     TomlImported {
         id: u64,
-        result: Result<etd_contract::v1::ImportTomlResponse, Failure>,
+        result:
+            Result<etd_contract::v1::ImportTomlResponse, crate::pro::toml_transfer::TomlFailure>,
     },
     TomlExported {
         id: u64,

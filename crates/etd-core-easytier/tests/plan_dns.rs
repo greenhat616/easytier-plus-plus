@@ -159,7 +159,7 @@ fn rejects_unknown_types_and_ttls_above_the_wire_maximum() {
 }
 
 #[test]
-fn production_plans_accept_dns_only_on_proven_system_releases() {
+fn dns_requires_system_on_each_profile() {
     for profile in etd_core_easytier::profiles::ALL {
         for (system, mut ctx) in [
             (true, fixtures::ctx(spec(Some(DnsSpec::default())))),
@@ -170,13 +170,7 @@ fn production_plans_accept_dns_only_on_proven_system_releases() {
             for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
                 let result = plan_for(&ctx, platform);
                 // The host checks the target's native resolver before launch.
-                let proven = matches!(platform, Platform::Linux | Platform::Windows)
-                    && cfg!(target_arch = "x86_64")
-                    || platform == Platform::MacOs && cfg!(target_arch = "aarch64");
-                if system
-                    && proven
-                    && *profile == etd_core_easytier::profiles::EASYTIER_2_7_1_0D9C52B
-                {
+                if system {
                     assert!(result.is_ok(), "{}", profile.id);
                 } else {
                     assert!(

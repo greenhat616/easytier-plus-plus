@@ -609,7 +609,7 @@ impl Request {
             matches!(&*client.connection().borrow(), ConnectionState::Connected(n)
                 if n.stream_id == guard.stream_id && n.role == Role::Admin && n.has_capability(cap)
                     && (!self.is_portal_action() || (n.minor >= 2
-                        && matches!(n.host_mode, HostMode::Service | HostMode::ElevatedSession)
+                        && matches!(n.host_mode, HostMode::Service | HostMode::ElevatedSession | HostMode::User)
                         && n.has_capability(capability::CONFIG_VPN_PORTAL))))
         })
     }
@@ -775,8 +775,10 @@ impl ReceiptAuthority {
                 .admin_cap
                 .is_none_or(|cap| n.role == Role::Admin && n.has_capability(cap))
             && (!self.portal
-                || (matches!(n.host_mode, HostMode::Service | HostMode::ElevatedSession)
-                    && n.has_capability(capability::CONFIG_VPN_PORTAL)))
+                || (matches!(
+                    n.host_mode,
+                    HostMode::Service | HostMode::ElevatedSession | HostMode::User
+                ) && n.has_capability(capability::CONFIG_VPN_PORTAL)))
     }
 
     pub(super) fn permits_store(&self, store: &StateStore) -> bool {

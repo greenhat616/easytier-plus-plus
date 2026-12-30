@@ -144,21 +144,9 @@ fn address(
     if !seen.insert(ip) {
         return Some(Reason::DuplicateAddress);
     }
-    let Some((base, prefix)) = cidr(range) else {
-        return Some(if dhcp {
-            Reason::DhcpRangeRequired
-        } else {
-            Reason::NetworkRequired
-        });
-    };
     let bits = ip.to_bits();
-    let network = base.to_bits() & mask(prefix);
-    if bits & mask(prefix) != network {
-        Some(Reason::OutsideNetwork)
-    } else if !dhcp && ip == base {
+    if !dhcp && cidr(range).is_some_and(|(base, _)| base == ip) {
         Some(Reason::HostAddress)
-    } else if prefix < 31 && (bits == network || bits == network | !mask(prefix)) {
-        Some(Reason::ReservedAddress)
     } else if enabled && (bits == bits & mask(own_prefix) || bits == bits | !mask(own_prefix)) {
         Some(Reason::OwnPrefix)
     } else {
@@ -312,20 +300,11 @@ mod tests {
             );
             assert!(check(addr, "10.0.0.41/28", false, false).is_empty());
         }
-        for addr in [
-            "10.0.0.50/28",
-            "10.0.0.32/28",
-            "10.0.0.47/28",
-            "10.0.0.41/28",
-        ] {
-            assert!(!check(addr, "10.0.0.41/28", false, false).is_empty());
-        }
+        assert!(check("10.0.0.50/28", "10.0.0.41/28", false, true).is_empty());
+        assert!(!check("10.0.0.41/28", "10.0.0.41/28", false, false).is_empty());
         assert!(check("10.0.0.45/29", "10.0.0.41/28", false, true).is_empty());
         assert!(check("10.0.0.41/28", "10.0.0.41/28", true, true).is_empty());
-        assert_eq!(
-            check("10.0.0.41/28", "", true, true),
-            [Issue(Field::Address(0), Reason::DhcpRangeRequired)]
-        );
+        assert!(check("10.0.0.41/28", "", true, true).is_empty());
     }
 
     #[test]

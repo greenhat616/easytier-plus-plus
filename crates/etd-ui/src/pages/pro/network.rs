@@ -102,7 +102,6 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
         .gap_4()
         .pb_4()
         .child(header)
-        .children(super::timeline::catalog_retry(view, cx))
         .child(tabs)
         .into_any_element();
     page_header_layout("instance-detail-pane", top, frame, window).into_any_element()

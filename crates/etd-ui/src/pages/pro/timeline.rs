@@ -26,36 +26,29 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-/// Only proved networks get the tab. Retain an already-open watch across
-/// a transient refresh/stop so the actor can resume its validated cursor;
-/// no retained history is rendered until the exact proof returns.
+/// Keep an open watch during a transient refresh so it can resume its cursor.
 pub(crate) fn tab_available(model: &UiModel, id: &InstanceId) -> bool {
     let store = &model.store;
     match timeline_available(store, id) {
         Ok(()) => true,
-        Err(
-            TimelineUnavailable::HostNotReady
-            | TimelineUnavailable::NotRunning
-            | TimelineUnavailable::CatalogPending
-            | TimelineUnavailable::CatalogFailed,
-        ) if model.detail_tab == DetailTab::Timeline
-            && model.selected_instance.as_ref() == Some(id)
-            && store.instance(id).is_some()
-            && matches!(
-                store.link,
-                HostLink::Connected | HostLink::Reconnecting { .. }
-            )
-            && store.phase == HostPhase::Serving
-            && store.unverified_host.is_none()
-            && !store.session_host_exited
-            && store.negotiated.as_ref().is_some_and(|n| {
-                n.major == VERSION_MAJOR
-                    && n.minor >= 2
-                    && n.host_phase == HostPhase::Serving
-                    && n.has_capability(capability::ADMIN_CORES)
-                    && matches!(n.role, Role::Viewer | Role::Control | Role::Admin)
-                    && n.has_capability(capability::EVENTS_KERNEL)
-            }) =>
+        Err(TimelineUnavailable::HostNotReady | TimelineUnavailable::NotRunning)
+            if model.detail_tab == DetailTab::Timeline
+                && model.selected_instance.as_ref() == Some(id)
+                && store.instance(id).is_some()
+                && matches!(
+                    store.link,
+                    HostLink::Connected | HostLink::Reconnecting { .. }
+                )
+                && store.phase == HostPhase::Serving
+                && store.unverified_host.is_none()
+                && !store.session_host_exited
+                && store.negotiated.as_ref().is_some_and(|n| {
+                    n.major == VERSION_MAJOR
+                        && n.minor >= 2
+                        && n.host_phase == HostPhase::Serving
+                        && matches!(n.role, Role::Viewer | Role::Control | Role::Admin)
+                        && n.has_capability(capability::EVENTS_KERNEL)
+                }) =>
         {
             true
         }
@@ -71,51 +64,7 @@ pub(crate) fn unavailable(reason: TimelineUnavailable) -> &'static str {
         R::Role => t!("CE-ui.timeline_permission"),
         R::HostUnsupported => t!("CE-ui.service_unsupported"),
         R::NotRunning => t!("CE-ui.timeline_not_running"),
-        R::CatalogPending => t!("CE-ui.catalog_pending"),
-        R::CatalogFailed => t!("CE-ui.catalog_failed"),
-        R::CatalogUnavailable => t!("CE-ui.catalog_unavailable"),
-        R::CoreUnsupported => t!("CE-ui.kernel_unsupported"),
     }
-}
-
-/// A failed initial inventory must be actionable before the timeline tab
-/// is eligible to appear. Retry checks the same selected network and gate.
-#[inline(never)]
-pub(crate) fn catalog_retry(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
-    let model = view.controller.model.read(cx);
-    let id = model.selected_instance.as_ref()?;
-    if model.detail_tab == DetailTab::Timeline
-        || timeline_available(&model.store, id) != Err(TimelineUnavailable::CatalogFailed)
-        || !view.controller.pro_page_visible(Section::Instances, cx)
-    {
-        return None;
-    }
-    let target = id.clone();
-    let retry = action_button(
-        "timeline-catalog-retry",
-        t!("CE-ui.retry"),
-        BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-        cx.listener(move |view, _, _, cx| {
-            let model = view.controller.model.read(cx);
-            if view.controller.pro_page_visible(Section::Instances, cx)
-                && model.selected_instance.as_ref() == Some(&target)
-                && timeline_available(&model.store, &target)
-                    == Err(TimelineUnavailable::CatalogFailed)
-            {
-                view.controller.send_command(UserCommand::LoadCores);
-            }
-        }),
-    );
-    Some(
-        FluentInfoBar::new(
-            "timeline-catalog-failed",
-            InfoSeverity::Warning,
-            t!("CE-ui.catalog_failed"),
-        )
-        .actions(vec![retry])
-        .status()
-        .render(cx),
-    )
 }
 
 fn gap_label(gap: GapReason) -> &'static str {
@@ -238,27 +187,17 @@ pub(crate) fn render(
     let retry = action_button(
         "timeline-retry",
         t!("CE-ui.retry"),
-        BtnStyle::new(ButtonVariant::Secondary, Size::Small).disabled(!matches!(
-            availability,
-            Ok(()) | Err(TimelineUnavailable::CatalogFailed)
-        )),
+        BtnStyle::new(ButtonVariant::Secondary, Size::Small).disabled(availability.is_err()),
         cx.listener(move |view, _, _, cx| {
             let model = view.controller.model.read(cx);
             if model.detail_tab == DetailTab::Timeline
                 && model.selected_instance.as_ref() == Some(&target)
                 && view.controller.pro_page_visible(Section::Instances, cx)
+                && timeline_available(&model.store, &target).is_ok()
+                && model.store.timeline_unavailable.is_none()
             {
-                match timeline_available(&model.store, &target)
-                    .and(model.store.timeline_unavailable.map_or(Ok(()), Err))
-                {
-                    Ok(()) => view
-                        .controller
-                        .send_command(UserCommand::RetryKernelTimeline),
-                    Err(TimelineUnavailable::CatalogFailed) => {
-                        view.controller.send_command(UserCommand::LoadCores)
-                    }
-                    _ => {}
-                }
+                view.controller
+                    .send_command(UserCommand::RetryKernelTimeline);
             }
         }),
     );

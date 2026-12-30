@@ -35,19 +35,6 @@ fn busy(instance: &InstanceId) -> Status {
     )
 }
 
-pub(super) fn hide_unproved_capabilities(rows: &mut Vec<String>) {
-    rows.retain(|row| {
-        !matches!(
-            row.as_str(),
-            capability::QUERY_LOCAL_NODE
-                | capability::QUERY_CONNECTIONS
-                | capability::QUERY_PROXY_SESSIONS
-                | capability::QUERY_ACL_HITS
-                | capability::QUERY_PORTAL_DEVICES
-        )
-    });
-}
-
 pub(crate) fn check_viewer_result(kind: QueryKind, response: &QueryResponse) -> Result<(), Status> {
     if matches!(
         (kind, &response.result),

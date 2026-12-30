@@ -159,17 +159,8 @@ impl UiController {
         if network.is_none() || previous.peer.as_ref().is_some_and(|p| !p.current(m)) {
             previous.peer = None;
         }
-        // Load core proof for node diagnostics, WireGuard, or the selected network timeline.
         let needs_catalog = network.as_ref().is_some_and(|id| {
-            ((m.detail_tab == DetailTab::Nodes
-                && etd_app::pro::diagnostics::diagnostic_available(
-                    &m.store,
-                    id,
-                    crate::pages::pro::sessions::CONNECTIONS_PROBE,
-                ) == Err(etd_app::pro::diagnostics::DiagnosticUnavailable::CatalogPending))
-                || etd_app::pro::portal::page_candidate(&m.store, id)
-                || etd_app::pro::timeline::timeline_available(&m.store, id)
-                    == Err(etd_app::pro::timeline::TimelineUnavailable::CatalogPending))
+            etd_app::pro::portal::page_candidate(&m.store, id)
                 && matches!(m.store.cores, etd_app::pro::telemetry::LoadState::Idle)
         });
         if !needs_catalog {

@@ -451,7 +451,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn key_bearing_rejections_omit_opaque_text_from_both_output_modes() {
+    fn rejections_scrub_supplied_secrets_from_both_output_modes() {
         use etd_contract::{ErrorCode, ErrorDetail, capability};
         for row in [
             capability::CONFIG_SECURE_MODE,
@@ -466,11 +466,11 @@ mod tests {
                 instance_id: opaque.clone(),
                 ..Default::default()
             }))
-            .withheld(&[row]);
+            .scrubbed(&opaque);
             assert!(!error.message().contains(&opaque));
             let json = error_json(&error);
-            assert_eq!(json["error"]["features"], json!([row]));
-            assert_eq!(json["error"]["instance_id"], "");
+            assert_eq!(json["error"]["features"], json!([row, "<redacted>"]));
+            assert_eq!(json["error"]["instance_id"], "<redacted>");
             assert!(!json.to_string().contains("12345678"));
         }
     }

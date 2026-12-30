@@ -19,7 +19,6 @@ use x25519_dalek::{PublicKey, StaticSecret};
 pub(crate) struct Secrets {
     current: Vec<Vec<u8>>,
     previous: Vec<Vec<u8>>,
-    pub(crate) key_material: bool,
 }
 
 impl Secrets {
@@ -29,7 +28,7 @@ impl Secrets {
             next.push(secret.as_bytes().to_vec());
         }
         let keys = etd_contract::configuration_secrets(spec);
-        self.key_material = etd_contract::has_sensitive_config(spec);
+
         for key in keys {
             next.push(key.as_bytes().to_vec());
             next.push(key.trim().as_bytes().to_vec());
@@ -55,6 +54,15 @@ impl Secrets {
             .chain(&spec.mapped_listeners)
         {
             if let Some((_, rest)) = uri.split_once("://") {
+                if let Some((_, query)) = rest.split_once('?') {
+                    for pair in query.split('&') {
+                        if let Some((key, value)) = pair.split_once('=')
+                            && sensitive_label(key)
+                        {
+                            next.push(value.as_bytes().to_vec());
+                        }
+                    }
+                }
                 let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
                 if let Some((userinfo, _)) = authority.rsplit_once('@') {
                     next.push(userinfo.as_bytes().to_vec());
@@ -62,6 +70,9 @@ impl Secrets {
                 }
             }
         }
+
+        let decoded: Vec<_> = next.iter().filter_map(|v| decode_percent(v)).collect();
+        next.extend(decoded);
         next.retain(|p| !p.is_empty());
         next.sort();
         next.dedup();
@@ -134,67 +145,14 @@ impl Secrets {
         all
     }
 
-    /// Opaque diagnostics cannot be proven free of every possible key
-    /// encoding. For key-bearing configurations, retain only their typed
-    /// envelope (state, notice code, source, etc.), not the message.
     pub(crate) fn redact(&self, text: &str) -> String {
-        if self.key_material && !text.is_empty() {
-            return "diagnostic withheld for key-bearing configuration".into();
-        }
-        String::from_utf8_lossy(&redact_bytes(text.as_bytes(), &self.patterns())).into_owned()
-    }
-
-    pub(crate) fn interface_name(&self, text: &str) -> String {
-        if self.key_material {
-            String::new()
-        } else {
-            self.redact(text)
-        }
-    }
-
-    pub(crate) fn address(&self, text: &str) -> Option<String> {
-        if !self.key_material {
-            return Some(self.redact(text));
-        }
-        let (address, prefix) = text.split_once('/')?;
-        let address: std::net::IpAddr = address.parse().ok()?;
-        let prefix: u8 = prefix.parse().ok()?;
-        (prefix <= if address.is_ipv4() { 32 } else { 128 }).then(|| format!("{address}/{prefix}"))
+        let matched = redact_bytes(text.as_bytes(), &self.patterns());
+        redact_fields(&String::from_utf8_lossy(&matched))
     }
 
     pub(crate) fn redact_query(&self, query: &mut etd_contract::v1::QueryResponse) {
         use etd_contract::v1::query_response::Result;
         // Only the three legacy projections can pass through the VIEWER query path.
-        if self.key_material {
-            // Numeric fields and validated addresses are the only values
-            // that need not carry untrusted arbitrary kernel strings.
-            match &mut query.result {
-                Some(Result::Nodes(nodes)) => {
-                    for node in &mut nodes.nodes {
-                        node.hostname.clear();
-                        node.version.clear();
-                        node.nat_type.clear();
-                        node.tunnels.clear();
-                        node.ipv4_cidr = self.address(&node.ipv4_cidr).unwrap_or_default();
-                        node.ipv6_cidr = self.address(&node.ipv6_cidr).unwrap_or_default();
-                    }
-                }
-                Some(Result::Routes(routes)) => {
-                    for route in &mut routes.routes {
-                        route.hostname.clear();
-                        route.ipv4_cidr = self.address(&route.ipv4_cidr).unwrap_or_default();
-                        route.proxy_cidrs = route
-                            .proxy_cidrs
-                            .iter()
-                            .filter_map(|cidr| self.address(cidr))
-                            .collect();
-                    }
-                }
-                Some(Result::Traffic(_)) | None => {}
-                Some(_) => query.result = None,
-            }
-            return;
-        }
         let redact = |value: &mut String| *value = self.redact(value);
         match &mut query.result {
             Some(Result::Nodes(nodes)) => {
@@ -218,6 +176,76 @@ impl Secrets {
             Some(_) => query.result = None,
         }
     }
+}
+
+fn sensitive_label(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    [
+        "secret",
+        "password",
+        "privatekey",
+        "private_key",
+        "private-key",
+        "token",
+        "authorization",
+        "presharedkey",
+    ]
+    .iter()
+    .any(|name| label.ends_with(name))
+}
+
+// Mask labelled values generated by the kernel itself, including credentials
+// that were never supplied to the host.
+fn redact_fields(text: &str) -> String {
+    let mut out = String::new();
+    let mut start = 0;
+    for (offset, _) in text.match_indices(['=', ':']) {
+        if offset < start {
+            continue;
+        }
+        if text[offset..].starts_with("://") {
+            let authority = text[offset + 3..]
+                .split(['/', '?', '#', ' ', '\t', '\n', '\r'])
+                .next()
+                .unwrap_or_default();
+            if let Some((userinfo, _)) = authority.rsplit_once('@') {
+                out.push_str(&text[start..offset + 3]);
+                out.push_str(REDACTED);
+                start = offset + 3 + userinfo.len();
+                continue;
+            }
+        }
+        let label = text[..offset]
+            .trim_end_matches([' ', '\t', '"', '\''])
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            .next()
+            .unwrap_or_default();
+        if !sensitive_label(label) {
+            continue;
+        }
+        let value = text[offset + 1..].trim_start();
+        if value.starts_with(REDACTED) {
+            continue;
+        }
+        let len = if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+            value[1..]
+                .match_indices(quote)
+                .find(|(i, _)| !value[..i + 1].ends_with('\\'))
+                .map_or(value.len(), |(i, _)| i + 2)
+        } else if label.eq_ignore_ascii_case("authorization") {
+            value.find(['\n', '\r', ',']).unwrap_or(value.len())
+        } else {
+            value
+                .find([' ', '\t', '\n', '\r', ',', '&', '}', ']'])
+                .unwrap_or(value.len())
+        };
+        let at = text.len() - value.len();
+        out.push_str(&text[start..at]);
+        out.push_str(REDACTED);
+        start = at + len;
+    }
+    out.push_str(&text[start..]);
+    out
 }
 
 fn decode_percent(value: &[u8]) -> Option<Vec<u8>> {
@@ -261,6 +289,13 @@ fn key_patterns(patterns: &mut Vec<Vec<u8>>, raw: [u8; 32]) {
         raw.iter()
             .map(|b| format!("{b:02X}"))
             .collect::<String>()
+            .into_bytes(),
+    );
+    patterns.push(
+        raw.iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ")
             .into_bytes(),
     );
     patterns.push(format!("{raw:?}").into_bytes());
@@ -407,6 +442,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn labelled_values_do_not_hide_the_rest_of_the_line() {
+        let marker = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            redact_fields(&format!("peer tcp://{marker}@example.test:9 up")),
+            "peer tcp://<redacted>@example.test:9 up"
+        );
+        let text = format!("PrivateKey = {marker} token=\"{marker} more\" state=up");
+        assert_eq!(
+            redact_fields(&text),
+            "PrivateKey = <redacted> token=<redacted> state=up"
+        );
+    }
+
+    #[test]
     fn synthetic_key_representations_and_derived_public_are_redacted() {
         use etd_contract::v1::{OwnKeys, SecureMode, secure_mode::KeySource};
         // In-memory synthetic input, not a configured network key or fixture.
@@ -422,7 +471,11 @@ mod tests {
         };
         let mut secrets = Secrets::default();
         secrets.remember(&spec);
-        assert!(secrets.key_material);
+        assert_eq!(
+            secrets.redact(&format!("failed: {}", STANDARD.encode(raw))),
+            "failed: <redacted>"
+        );
+        assert_eq!(secrets.redact("adapter"), "adapter");
         let mut representations = Vec::new();
         key_patterns(&mut representations, raw);
         key_patterns(

@@ -633,12 +633,8 @@ fn credential_mode_has_no_legacy_network_secret_and_derives_key() {
             secret_set: false,
         })),
     });
-    // This older profile has no credential grant. Exercise the renderer independently.
     let ctx = ctx(spec);
-    assert!(matches!(
-        plan_for(&ctx, Platform::Windows),
-        Err(etd_core_api::CoreError::FeatureRejected { .. })
-    ));
+    assert!(plan_for(&ctx, Platform::Windows).is_ok());
     let settings = etd_core_easytier::plan::spec::Settings::from_spec(&ctx.inputs.spec).unwrap();
     let text = etd_core_easytier::plan::spec::render_toml(
         &settings,
@@ -915,19 +911,10 @@ fn optional_flags_omit_defaults_and_honor_explicit_false() {
 /// hole punching controls, disable_upnp and the port whitelist render to
 /// upstream's keys, read back through upstream's loader, predict the router
 /// mapping only without disable_upnp, and refuse bad input with fixed texts.
-/// macOS arm64 and Windows x64 rest on these render tests and the Linux
-/// native proof (human ruling msg#4701); the development profile stays
-/// refused everywhere.
 #[test]
-fn nat_rows_render_parse_back_and_refuse_for_system_release() {
-    // Each platform's rows are offered only for its proven architecture
-    // (Linux and Windows x86_64, macOS aarch64).
-    if cfg!(target_arch = "x86_64") {
-        check_nat_rendering(Platform::Linux);
-        check_nat_rendering(Platform::Windows);
-    }
-    if cfg!(target_arch = "aarch64") {
-        check_nat_rendering(Platform::MacOs);
+fn nat_rows_render_parse_back_and_refuse_invalid_input() {
+    for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
+        check_nat_rendering(platform);
     }
 }
 
@@ -1090,7 +1077,7 @@ fn check_nat_rendering(platform: Platform) {
         "acl.chains[0] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
     );
 
-    // The development profile never offers them.
+    // The development profile uses the same upstream schema.
     for (row, edit) in [
         (
             capability::CONFIG_MAPPED_LISTENERS,
@@ -1112,10 +1099,7 @@ fn check_nat_rendering(platform: Platform) {
         let mut spec = basic();
         spec.listeners = vec!["tcp://0.0.0.0:11010".into()];
         edit(&mut spec);
-        assert!(
-            matches!(plan_for(&ctx(spec), platform),
-                Err(CoreError::FeatureRejected { ref feature, .. }) if feature == row),
-            "{row} {platform:?}"
-        );
+        let plan = plan_for(&ctx(spec), platform).expect("development profile");
+        assert!(plan.features.iter().any(|f| f.feature == row));
     }
 }

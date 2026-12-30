@@ -20,26 +20,10 @@ pub(crate) fn configuration_for_privilege(
     privilege: Privilege,
     platform: Platform,
 ) -> Vec<FeatureVerdict> {
-    let mut verdicts = configuration_with_supported(
+    configuration_with_supported(
         spec,
         crate::profiles::config_capabilities_for_platform(profile, privilege, platform),
-    );
-    if matches!(platform, Platform::MacOs | Platform::Windows)
-        && super::spec::acl::affects_inbound_icmp(spec)
-    {
-        verdicts.push(FeatureVerdict {
-            feature: super::spec::acl::UNPROVEN_INBOUND_ICMP.to_owned(),
-            class: FeatureClass::Disabled {
-                reason: if platform == Platform::MacOs {
-                    "an in chain that can drop ICMP is not verified on macOS"
-                } else {
-                    "an in chain that can drop ICMP is not verified on Windows"
-                }
-                .into(),
-            },
-        });
-    }
-    verdicts
+    )
 }
 
 fn configuration_with_supported(

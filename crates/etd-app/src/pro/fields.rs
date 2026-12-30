@@ -77,13 +77,6 @@ fn supports_config_capability(store: &StateStore, core: Option<&CoreEntry>, name
     store.has_capability(capability::INSTANCES)
         && store.has_capability(name)
         && supports_config_version(store, name)
-        && (name != capability::CONFIG_VPN_PORTAL
-            || store.negotiated.as_ref().is_some_and(|welcome| {
-                matches!(
-                    welcome.host_mode,
-                    etd_contract::HostMode::Service | etd_contract::HostMode::ElevatedSession
-                )
-            }))
         && core.is_some_and(|entry| {
             entry.support() == CoreSupport::Profiled
                 && entry.config_capabilities.iter().any(|cap| cap == name)
@@ -443,7 +436,7 @@ mod capability_tests {
         store.negotiated.as_mut().unwrap().host_mode = HostMode::User;
         assert_eq!(
             available_config_capabilities(&store),
-            [capability::CONFIG_ACL]
+            [capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
         );
         store
             .negotiated
@@ -451,7 +444,10 @@ mod capability_tests {
             .unwrap()
             .capabilities
             .retain(|cap| cap != capability::CONFIG_ACL);
-        assert!(available_config_capabilities(&store).is_empty());
+        assert_eq!(
+            available_config_capabilities(&store),
+            [capability::CONFIG_VPN_PORTAL]
+        );
         assert!(understands_config_capability(capability::CONFIG_DNS));
     }
 }

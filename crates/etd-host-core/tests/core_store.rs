@@ -104,30 +104,31 @@ impl Drop for Root {
     }
 }
 #[tokio::test]
-async fn service_only_rows_filtered_on_list_and_portable_verification() {
+async fn profiled_operations_follow_driver_across_host_forms() {
     use etd_contract::capability;
     let (root, _) = Root::new();
-    let mut service_rows = vec![
-        capability::CONFIG_IPV6_CIDR,
-        capability::CONFIG_MANUAL_ROUTES,
-    ];
-    // This fake bundle matches neither the macOS nor the Windows proof digest.
-    if !cfg!(any(windows, target_os = "macos")) {
-        service_rows.extend([
-            capability::CONFIG_SECURE_MODE,
-            capability::CONFIG_CREDENTIAL,
-            capability::CONFIG_MANAGED_CREDENTIALS,
-        ]);
-    }
-    for (mode, expected) in [
-        (HostMode::Service, service_rows),
-        (
-            HostMode::ElevatedSession,
-            vec![capability::CONFIG_IPV6_CIDR],
-        ),
-        (HostMode::User, vec![]),
-        (HostMode::Unspecified, vec![capability::CONFIG_IPV6_CIDR]),
+    for mode in [
+        HostMode::Service,
+        HostMode::ElevatedSession,
+        HostMode::User,
+        HostMode::Unspecified,
     ] {
+        let mut expected = if mode == HostMode::User {
+            vec![]
+        } else {
+            vec![
+                capability::CONFIG_IPV6_CIDR,
+                capability::CONFIG_MANUAL_ROUTES,
+                capability::CONFIG_SECURE_MODE,
+                capability::CONFIG_CREDENTIAL,
+                capability::CONFIG_MANAGED_CREDENTIALS,
+                capability::CONFIG_ACL,
+                capability::CONFIG_VPN_PORTAL,
+            ]
+        };
+        if mode == HostMode::Unspecified {
+            expected.retain(|r| *r != capability::CONFIG_MANUAL_ROUTES);
+        }
         let store = ManifestCoreStore::new(
             root.0.clone(),
             mode,
@@ -140,9 +141,6 @@ async fn service_only_rows_filtered_on_list_and_portable_verification() {
             store.verified(None).await.unwrap().1.config_capabilities,
             expected
         );
-        // Batch B rows and the portal operations need the exact release
-        // binary (topic#118 msg#4107): a driver that lists them for any other
-        // binary gets neither, in the catalog or the verified entry.
         for entry in [
             store.list().await.unwrap().remove(0),
             store.verified(None).await.unwrap().1,
@@ -156,7 +154,20 @@ async fn service_only_rows_filtered_on_list_and_portable_verification() {
                     capability::TOML_EXPORT,
                 ]
             };
-            assert_eq!(entry.operation_capabilities.len(), toml_rows.len());
+            assert_eq!(
+                entry
+                    .operation_capabilities
+                    .iter()
+                    .any(|cap| cap == capability::QUERY_ACL_HITS),
+                mode != HostMode::Unspecified
+            );
+            assert_eq!(
+                entry
+                    .operation_capabilities
+                    .iter()
+                    .any(|cap| cap == capability::PORTAL_CLAIM_CLIENT),
+                matches!(mode, HostMode::Service | HostMode::ElevatedSession)
+            );
             assert!(
                 toml_rows
                     .iter()

@@ -311,7 +311,15 @@ pub(super) fn check_command(view: &MainView, cx: &mut Context<MainView>) -> Opti
     let model = view.controller.model.read(cx);
     let writable = model.can_apply_editor(Some(id));
     let store = &model.store;
-    store.negotiated.as_ref()?;
+    if !store
+        .negotiated
+        .as_ref()?
+        .capabilities
+        .iter()
+        .any(|row| row.starts_with("runtime."))
+    {
+        return None;
+    }
     if !writable
         || store.link != etd_app::HostLink::Connected
         || store.sync != etd_app::SyncState::Synced
@@ -363,6 +371,26 @@ pub(super) fn render(
         .filter(|c| c.instance == *id)
         .collect();
     if !has_review && changes.is_empty() {
+        if writable
+            && !session
+                .capabilities
+                .iter()
+                .any(|row| row.starts_with("runtime."))
+            && store
+                .instance(id)
+                .is_some_and(|entry| entry.desired_state() == etd_contract::Desired::Running)
+            && view.editor.has_unsaved_changes(cx)
+        {
+            return Some(
+                FluentInfoBar::new(
+                    "runtime-save-restart",
+                    InfoSeverity::Informational,
+                    t!("CD-ui.save_restart"),
+                )
+                .status()
+                .render(cx),
+            );
+        }
         return None;
     }
     let mut bar = div()

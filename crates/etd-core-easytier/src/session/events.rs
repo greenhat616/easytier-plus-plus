@@ -201,10 +201,35 @@ fn decode(raw: &str) -> (SystemTime, CoreEventKind) {
                         .unwrap_or_default();
                     CoreEventKind::ListenerFailed {
                         url,
-                        message: "kernel listener failed".into(),
+                        message: data
+                            .get(1)
+                            .and_then(Value::as_str)
+                            .unwrap_or("kernel listener failed")
+                            .to_owned(),
                     }
                 }),
             "ConfigPatched" | "CredentialChanged" => Some(other(name)),
+            "TunDeviceError"
+            | "ListenerAdded"
+            | "ConnectionAccepted"
+            | "ConnectionError"
+            | "ListenerPortMappingEstablished"
+            | "Connecting"
+            | "ConnectError"
+            | "VpnPortalStarted"
+            | "VpnPortalClientConnected"
+            | "VpnPortalClientDisconnected"
+            | "DhcpIpv6Changed"
+            | "DhcpIpv6Conflicted"
+            | "DhcpIpv4Conflicted"
+            | "PublicIpv6Changed"
+            | "PublicIpv6RoutesUpdated"
+            | "PortForwardAdded"
+            | "ProxyCidrsUpdated"
+            | "UdpBroadcastRelayStartResult" => Some(CoreEventKind::Other {
+                name: name.clone(),
+                detail: data.to_string(),
+            }),
             _ => Some(other("UnmappedEvent")),
         }
         .unwrap_or_else(|| other("UnrecognizedEvent"))

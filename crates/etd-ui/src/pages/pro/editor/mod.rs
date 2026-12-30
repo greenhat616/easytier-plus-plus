@@ -1641,6 +1641,10 @@ pub fn render_editor(
     let local = model.can_save_local_profile(view.editor.editing_instance.as_ref());
     let can_apply = model.can_apply_editor(view.editor.editing_instance.as_ref());
     let is_edit = view.editor.editing_instance.is_some();
+    let show_transfer = is_edit
+        || model
+            .store
+            .has_capability(etd_contract::capability::TOML_IMPORT);
     let title = if is_edit {
         t!("UI3-editor.edit_network_configuration")
     } else {
@@ -1794,10 +1798,8 @@ pub fn render_editor(
         .size_full()
         .overflow_hidden()
         .child(header)
-        // Check changes and TOML transfer act on a saved network, folded into
-        // one CommandBar row directly below the title bar.
         .children(
-            is_edit
+            show_transfer
                 .then(|| transfer::toolbar(view, inset.side, runtime::check_command(view, cx), cx)),
         )
         .children(runtime::render(view, window, cx))

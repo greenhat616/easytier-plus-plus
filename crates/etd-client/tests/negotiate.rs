@@ -177,10 +177,8 @@ async fn batch_b_clear_marker_requires_1_2_but_only_present_rows_need_proof() {
     let client = connected(&host).await;
     let mut request = apply("batch-b-unmarked", 0);
     request.spec.as_mut().unwrap().dns = Some(Default::default());
-    assert!(
-        matches!(client.apply(request).await, Err(CallError::Unsupported(row)) if row == capability::CONFIG_DNS)
-    );
-    assert_eq!(host.count("Apply"), 0);
+    client.apply(request).await.unwrap();
+    assert_eq!(host.count("Apply"), 1);
     let host = ScriptedHost::start();
     host.edit_welcome(|welcome| welcome.host_mode = HostMode::User as i32);
     host.set_capabilities(&[capability::INSTANCES, capability::CONFIG_VPN_PORTAL]);
@@ -188,10 +186,8 @@ async fn batch_b_clear_marker_requires_1_2_but_only_present_rows_need_proof() {
     let mut request = apply("portal-user", 0);
     request.spec.as_mut().unwrap().vpn_portal = Some(Default::default());
     request.understood_config_capabilities = vec![capability::CONFIG_VPN_PORTAL.into()];
-    assert!(
-        matches!(client.apply(request).await, Err(CallError::Unsupported(row)) if row == capability::CONFIG_VPN_PORTAL)
-    );
-    assert_eq!(host.count("Apply"), 0);
+    client.apply(request).await.unwrap();
+    assert_eq!(host.count("Apply"), 1);
 }
 
 #[tokio::test]

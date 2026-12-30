@@ -41,11 +41,17 @@ fn invalid_portable(p: PortableProblem) -> Status {
     {
         features.push(format!("toml_field={field}"));
     }
-    if let Some(row @ 1..=4096) = p.row {
+    if let Some(row) = p.row.filter(|row| (1..=1024 * 1024 + 1).contains(row)) {
         features.push(format!("toml_row={row}"));
     }
     status(ErrorDetail {
         code: ErrorCode::InvalidSpec as i32,
+        message: match (p.field, p.row) {
+            (Some(field), Some(row)) => format!("Invalid TOML field {field}, item {row}"),
+            (Some(field), None) => format!("Invalid TOML field {field}"),
+            (None, Some(row)) => format!("Invalid TOML syntax on line {row}"),
+            _ => "Invalid TOML configuration".into(),
+        },
         features,
         ..Default::default()
     })
@@ -222,15 +228,19 @@ impl ContractService {
             .await?;
         let id = instance_id(&request.get_ref().instance_id)?;
         let revision = request.get_ref().expected_revision;
-        let target = self.portable_target(&id, revision).await?;
+        let (current, items) = self.inner.ledger.desired().await.map_err(ledger_error)?;
+        if current != revision {
+            return Err(ledger_error(LedgerError::Conflict { current }));
+        }
+        let target = items.iter().find(|item| item.instance_id == id.as_str());
         let codec = self.codec()?;
         if source.as_str().len() > 1024 * 1024 {
             return Err(invalid_portable(PortableProblem::default()));
         }
         let patch = ImportDraft(codec.parse(source.as_str()).map_err(invalid_portable)?);
         drop(source);
-        let paths = self
-            .checked_import(
+        let paths = if let Some(target) = target {
+            self.checked_import(
                 &id,
                 target
                     .spec
@@ -239,8 +249,17 @@ impl ContractService {
                 &entry,
                 &patch.0,
             )
-            .await?;
-        self.portable_target(&id, revision).await?;
+            .await?
+        } else {
+            codec.validate(&patch.0).map_err(invalid_portable)?;
+            apply_patch(&NetworkSpec::default(), &patch.0)
+                .map_err(portable_error)?
+                .1
+        };
+        let current = self.inner.ledger.desired().await.map_err(ledger_error)?.0;
+        if current != revision {
+            return Err(ledger_error(LedgerError::Conflict { current }));
+        }
         self.guard(&request, "ImportToml")?;
         Ok(ImportTomlResponse {
             patch: Some(patch.take()),
@@ -337,9 +356,6 @@ impl ContractService {
                 .selected_operation_profile(capability::TOML_COMMIT)
                 .await?;
             let target = service.portable_target(&id, expected).await?;
-            if target.desired() != Desired::Stopped {
-                return Err(portable_error(PortableLedgerError::Busy));
-            }
             let patch = body
                 .patch
                 .as_ref()
@@ -356,12 +372,52 @@ impl ContractService {
                 )
                 .await?;
             service.guard(&request, "CommitTomlImport")?;
-            let receipt = service
-                .inner
-                .ledger
-                .commit_toml(expected, rec, &id, patch.clone())
-                .await
+            let receipt = if target.desired() == Desired::Running {
+                let (merged, _) = apply_patch(
+                    target
+                        .spec
+                        .as_ref()
+                        .ok_or_else(|| invalid("Missing saved configuration"))?,
+                    patch,
+                )
                 .map_err(portable_error)?;
+                let plan = service.plan(id.clone(), Some(merged.clone()), true).await?;
+                if plan.revision != expected {
+                    return Err(ledger_error(LedgerError::Conflict {
+                        current: plan.revision,
+                    }));
+                }
+                let mut next = target;
+                next.spec = Some(
+                    plan.generation
+                        .as_ref()
+                        .map_or(merged, |g| g.inputs.spec.clone()),
+                );
+                service.guard(&request, "CommitTomlImport")?;
+                service
+                    .inner
+                    .ledger
+                    .commit(
+                        expected,
+                        ChangeSet {
+                            request: rec,
+                            changes: vec![Change::PutInstance {
+                                instance: Box::new(next),
+                                claims: plan.claims,
+                            }],
+                            generations: plan.generation.into_iter().collect(),
+                        },
+                    )
+                    .await
+                    .map_err(ledger_error)?
+            } else {
+                service
+                    .inner
+                    .ledger
+                    .commit_toml(expected, rec, &id, patch.clone())
+                    .await
+                    .map_err(portable_error)?
+            };
             let _ = service
                 .inner
                 .handle

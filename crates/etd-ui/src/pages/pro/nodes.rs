@@ -3,7 +3,7 @@
 use super::network::{query_error_for, render_management_unavailable, selected_entry};
 use crate::kit::theme_transition::Move;
 use crate::{
-    UiModel,
+    UiController,
     i18n::t,
     kit::{
         controls::dropdown_button,
@@ -38,13 +38,18 @@ pub(crate) fn render_with_scroll(
         .flex()
         .flex_col()
         .gap_3()
-        .child(panel(view.controller.model.read(cx), reveal_scroll, cx))
+        .child(panel(&view.controller, reveal_scroll, cx))
         .child(super::sessions::connections(&view.controller, cx))
         .into_any_element()
 }
 
 #[inline(never)]
-pub(crate) fn panel(model: &UiModel, reveal_scroll: Option<ScrollHandle>, cx: &App) -> AnyElement {
+pub(crate) fn panel(
+    controller: &UiController,
+    reveal_scroll: Option<ScrollHandle>,
+    cx: &App,
+) -> AnyElement {
+    let model = controller.model.read(cx);
     let page = div()
         .id("page-nodes")
         .test_support()
@@ -111,7 +116,12 @@ pub(crate) fn panel(model: &UiModel, reveal_scroll: Option<ScrollHandle>, cx: &A
         .and_then(|w| w.nodes.as_deref())
     {
         Some(nodes) => page
-            .child(members::full_rows(entry.id.as_str(), nodes, reveal_scroll))
+            .child(members::full_rows(
+                entry.id.as_str(),
+                nodes,
+                reveal_scroll,
+                controller.clone(),
+            ))
             .into_any_element(),
         None => page
             .child(loading_state(
@@ -259,6 +269,7 @@ impl NodeTable {
     pub(crate) fn render(
         &self,
         snapshots: &[members::MemberRow],
+        controller: Option<&UiController>,
         movement: Move,
         reveal_scroll: Option<ScrollHandle>,
         window: &mut Window,
@@ -283,10 +294,9 @@ impl NodeTable {
                     (SharedString::from(c.metadata().1), SharedString::from(val))
                 })
                 .collect::<Vec<_>>();
-            fields.push((
-                SharedString::default(),
-                t!("UI3-detail.nodes.connection_detail_unavailable").into(),
-            ));
+            if let Some(controller) = controller {
+                fields.extend(super::sessions::node_details(controller, node.peer_id, cx));
+            }
             rows.push((
                 format!("node-row-{}", node.peer_id).into(),
                 table::Row {
@@ -339,6 +349,7 @@ impl NodeTable {
             .min(px(40. + snapshots.len().min(12) as f32 * 36.))
             .max(px(60.));
         let table = LiveTable {
+            on_select: controller.and_then(|c| super::sessions::node_selection(c, snapshots, cx)),
             id: "nodes-table",
             scope: self.room.clone(),
             columns,

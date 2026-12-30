@@ -281,8 +281,12 @@ fn diagnostic_role_epoch_and_peer_scope(cx: &mut TestAppContext) {
     .unwrap();
     cx.update(|cx| h.controller.select_detail_tab(DetailTab::Nodes, cx));
     cx.update_window(h.window, |_, w, cx| {
-        reveal(w, "detail-scroll-1", "cc-peer-picker", cx);
-        w.click(("cc-peer-list", 0usize), cx);
+        w.click("node-row-7", cx);
+        w.render_frame(cx);
+        assert!(w.elements().iter().any(|node| {
+            node.label()
+                .is_some_and(|s| s.contains("192.0.2.10:11010") && s.contains("2001:db8::7"))
+        }));
     })
     .unwrap();
     assert!(h.drain_commands().iter().any(|c| matches!(c,UserCommand::WatchDiagnostics(Some(w)) if w.connections==Some(PEER) && w.kinds().count()==1)));
@@ -322,7 +326,7 @@ fn diagnostic_role_epoch_and_peer_scope(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn partial_proxy_sources_and_missing_core_support(cx: &mut TestAppContext) {
+fn partial_proxy_sources_survive_missing_catalog_rows(cx: &mut TestAppContext) {
     let h = TestHarness::new(
         cx,
         Box::new(FakeTray::available().0),
@@ -345,15 +349,14 @@ fn partial_proxy_sources_and_missing_core_support(cx: &mut TestAppContext) {
     .unwrap();
     h.push_store(fixture(Scene::Unavailable), cx);
     cx.update_window(h.window, |_, w, cx| {
-        reveal(w, "detail-scroll-0", "cc-status", cx);
-        assert!(w.find("cc-status").visible());
-        assert!(w.try_find("cc-proxy").is_none());
+        reveal(w, "detail-scroll-0", "cc-proxy", cx);
+        assert!(w.find("cc-proxy").visible());
     })
     .unwrap();
 }
 
 #[gpui_kit::test]
-fn stale_sample_is_labeled_and_catalog_retry_requests_inventory(cx: &mut TestAppContext) {
+fn stale_sample_remains_visible_when_catalog_fails(cx: &mut TestAppContext) {
     use etd_app::{Failure, LocalFailure, pro::diagnostics::DiagnosticError};
     let h = TestHarness::new(
         cx,
@@ -393,13 +396,12 @@ fn stale_sample_is_labeled_and_catalog_retry_requests_inventory(cx: &mut TestApp
     h.push_store(store, cx);
     h.drain_commands();
     cx.update_window(h.window, |_, w, cx| {
-        reveal(w, "detail-scroll-0", "cc-status", cx);
-        assert!(w.try_find("cc-local-fields").is_none());
-        w.click((gpui_kit::ElementId::from("cc-status"), "retry"), cx);
+        reveal(w, "detail-scroll-0", "cc-local-fields", cx);
+        assert!(w.find("cc-local-fields").visible());
     })
     .unwrap();
     assert!(
-        h.drain_commands()
+        !h.drain_commands()
             .iter()
             .any(|cmd| matches!(cmd, UserCommand::LoadCores))
     );
@@ -454,7 +456,7 @@ pub(super) fn capture(
             ("available", Scene::Available, "cc-local"),
             ("partial", Scene::Partial, "cc-proxy"),
             ("viewer", Scene::Viewer, "cc-acl"),
-            ("unavailable", Scene::Unavailable, "cc-status"),
+            ("missing-catalog", Scene::Unavailable, "cc-proxy"),
         ] {
             app.update(|cx| {
                 controller.apply_store(fixture(scene), cx);

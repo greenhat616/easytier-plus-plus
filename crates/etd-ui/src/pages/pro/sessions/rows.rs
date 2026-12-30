@@ -25,7 +25,7 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 
-fn socket(endpoint: Option<&SocketEndpoint>) -> String {
+pub(super) fn socket(endpoint: Option<&SocketEndpoint>) -> String {
     endpoint
         .and_then(|e| {
             Some(SocketAddr::new(
@@ -380,6 +380,7 @@ fn table(
         })
         .collect();
     DiagnosticTable(LiveTable {
+        on_select: None,
         id,
         scope,
         height,

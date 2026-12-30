@@ -158,46 +158,47 @@ fn validate(
     endpoint: SocketAddr,
     key: &PortalServerKey,
 ) -> Result<(), CoreError> {
-    if template.len() > 16384
-        || !template.is_ascii()
-        || template.bytes().any(|b| b.is_ascii_control() && b != b'\n')
-    {
+    // WireGuard accepts whitespace, comments and any field order within
+    // a section. Do not pass executable hooks from a management reply.
+    if template.len() > 16384 || template.contains('\0') {
         return Err(unavailable());
     }
-    let mut lines = template.lines();
-    let mut next = || lines.next().ok_or_else(unavailable);
-    if next()? != "[Interface]" {
+    let mut section = "";
+    let mut fields = std::collections::BTreeMap::new();
+    for raw in template.lines() {
+        let line = raw.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            match (section, line) {
+                ("", "[Interface]") | ("[Interface]", "[Peer]") => section = line,
+                _ => return Err(unavailable()),
+            }
+            continue;
+        }
+        let (name, value) = line.split_once('=').ok_or_else(unavailable)?;
+        let (name, value) = (name.trim(), value.trim());
+        let valid = match (section, name) {
+            ("[Interface]", "PrivateKey") | ("[Peer]", "PublicKey" | "Endpoint") => true,
+            ("[Interface]", "Address") => value == format!("{ip}/32"),
+            ("[Peer]", "AllowedIPs") => value.split(',').all(|s| valid_prefix(s.trim())),
+            ("[Peer]", "PersistentKeepalive") => value.parse::<u16>().is_ok(),
+            _ => false,
+        };
+        if !valid || fields.insert(name, value).is_some() {
+            return Err(unavailable());
+        }
+    }
+    if !fields.contains_key("Address") || !fields.contains_key("AllowedIPs") {
         return Err(unavailable());
     }
-    let private = decode_key(
-        next()?
-            .strip_prefix("PrivateKey = ")
-            .ok_or_else(unavailable)?,
-    )?;
-    if next()? != format!("Address = {ip}/32") || !next()?.is_empty() || next()? != "[Peer]" {
-        return Err(unavailable());
-    }
-    let server = decode_key(
-        next()?
-            .strip_prefix("PublicKey = ")
-            .ok_or_else(unavailable)?,
-    )?;
+    let read_key = |name: &str| decode_key(fields.get(name).ok_or_else(unavailable)?);
+    let private = read_key("PrivateKey")?;
+    let server = read_key("PublicKey")?;
     validate_key_identities(&private, &PublicKey::from(*server), key)?;
-    let routes = next()?
-        .strip_prefix("AllowedIPs = ")
-        .ok_or_else(unavailable)?;
-    if !routes.split(", ").all(valid_prefix) {
-        return Err(unavailable());
-    }
-    let address = next()?
-        .strip_prefix("Endpoint = ")
-        .and_then(|s| s.strip_suffix(" # replace wildcard with the public address"))
-        .and_then(|s| s.parse::<SocketAddr>().ok());
-    if address != Some(endpoint) {
+    if fields.get("Endpoint").and_then(|s| s.parse().ok()) != Some(endpoint) {
         return Err(invalid_endpoint());
-    }
-    if next()? != "PersistentKeepalive = 25" || lines.next().is_some() {
-        return Err(unavailable());
     }
     Ok(())
 }
@@ -275,14 +276,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ambiguous_or_unusable_templates_before_consumption() {
+    fn accepts_crlf_and_wildcard_listener() {
+        let (mut info, wanted, key) = reply();
+        info.listener = Some("wg://0.0.0.0:51820".into());
+        let config = &mut info.clients[1].client_config;
+        *config = config
+            .replace("192.168.1.2:51820", "0.0.0.0:51820")
+            .replace(" = ", "=")
+            .replace('\n', "\r\n");
+        assert!(select(info, &wanted, &key).is_ok());
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_unusable_templates() {
         for (from, to) in [
             ("10.0.0.2/32", "10.0.0.3/32"),
             ("AllowedIPs = 10.0.0.0/24", "AllowedIPs = bad"),
             ("192.168.1.2:51820", "0.0.0.0:51820"),
             ("PersistentKeepalive = 25", "PostUp = bad"),
             ("[Peer]", "[Peer]\n[Peer]"),
-            ("25\n", "25\r\n"),
         ] {
             let (mut info, wanted, key) = reply();
             info.clients[1].client_config = info.clients[1].client_config.replace(from, to);

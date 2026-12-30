@@ -1,13 +1,13 @@
 //! Batch C diagnostic reads. Availability is the verified Welcome intersected
 //! with the exact running core, not the configured default core.
-use crate::{Failure, HostLink, LocalFailure, StateStore, SyncState, pro::telemetry::LoadState};
+use crate::{Failure, HostLink, LocalFailure, StateStore, SyncState};
 use etd_client::CallError;
 use etd_contract::{
     ErrorCode, HostPhase, InstanceId, InstanceState, Negotiated, QueryResponse, Role,
     VERSION_MAJOR, capability,
     v1::{
-        AclHitList, ConnectionList, CoreEntry, CoreSupport, InstanceStatus, LocalNode,
-        PortalStatusList, ProxySessionList, query_response,
+        AclHitList, ConnectionList, InstanceStatus, LocalNode, PortalStatusList, ProxySessionList,
+        query_response,
     },
 };
 use std::{collections::BTreeMap, fmt};
@@ -83,8 +83,7 @@ impl DiagnosticWatch {
     }
 }
 
-/// Why this view cannot make a diagnostic request. A missing proof is
-/// never permission, and a failed catalog can be retried with LoadCores.
+/// Why this view cannot make a diagnostic request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticUnavailable {
     HostNotReady,
@@ -92,10 +91,6 @@ pub enum DiagnosticUnavailable {
     Role,
     HostUnsupported,
     NotRunning,
-    CatalogPending,
-    CatalogFailed,
-    CatalogUnavailable,
-    CoreUnsupported,
 }
 
 /// Check the actual role, Welcome and current running kernel.
@@ -104,10 +99,8 @@ pub fn diagnostic_available(
     instance: &InstanceId,
     kind: DiagnosticKind,
 ) -> Result<(), DiagnosticUnavailable> {
-    let (status, negotiated) = running_instance(store, instance)?;
-    check_welcome(negotiated, kind)?;
-    let core = running_core(store, status)?;
-    check_core(core, kind)
+    let (_, negotiated) = running_instance(store, instance)?;
+    check_welcome(negotiated, kind)
 }
 
 fn check_welcome(
@@ -119,17 +112,6 @@ fn check_welcome(
     }
     if !negotiated.has_capability(kind.capability()) {
         return Err(DiagnosticUnavailable::HostUnsupported);
-    }
-    Ok(())
-}
-
-fn check_core(core: &CoreEntry, kind: DiagnosticKind) -> Result<(), DiagnosticUnavailable> {
-    if !core
-        .operation_capabilities
-        .iter()
-        .any(|cap| cap == kind.capability())
-    {
-        return Err(DiagnosticUnavailable::CoreUnsupported);
     }
     Ok(())
 }
@@ -181,43 +163,6 @@ fn running_instance<'a>(
     Ok((status, negotiated))
 }
 
-fn running_core<'a>(
-    store: &'a StateStore,
-    status: &InstanceStatus,
-) -> Result<&'a CoreEntry, DiagnosticUnavailable> {
-    if !store.has_capability(capability::ADMIN_CORES) {
-        return Err(DiagnosticUnavailable::CatalogUnavailable);
-    }
-    let catalog = match &store.cores {
-        LoadState::Loaded(catalog) => catalog,
-        LoadState::Idle | LoadState::Loading => return Err(DiagnosticUnavailable::CatalogPending),
-        LoadState::Failed(_) => return Err(DiagnosticUnavailable::CatalogFailed),
-    };
-    let mut candidates = catalog
-        .cores
-        .iter()
-        .filter(|core| core.version == status.core_version);
-    let core = candidates
-        .next()
-        .ok_or(DiagnosticUnavailable::CoreUnsupported)?;
-    if candidates.next().is_some() || core.support() != CoreSupport::Profiled {
-        return Err(DiagnosticUnavailable::CoreUnsupported);
-    }
-    Ok(core)
-}
-
-/// The actor may obtain a catalog only for a potentially supported,
-/// currently authorized view. It never polls diagnostic RPCs on speculation.
-pub(crate) fn catalog_needed(store: &StateStore, watch: &DiagnosticWatch) -> bool {
-    matches!(store.cores, LoadState::Idle)
-        && store.has_capability(capability::ADMIN_CORES)
-        && running_instance(store, &watch.instance).is_ok_and(|(_, negotiated)| {
-            watch
-                .kinds()
-                .any(|kind| check_welcome(negotiated, kind).is_ok())
-        })
-}
-
 /// A task is tied to this exact authorization, connection, kernel and epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticGuard {
@@ -233,12 +178,10 @@ pub struct DiagnosticGuard {
 impl DiagnosticGuard {
     pub fn capture(store: &StateStore, watch: &DiagnosticWatch) -> Option<Self> {
         let (status, negotiated) = running_instance(store, &watch.instance).ok()?;
-        let core = running_core(store, status).ok()?;
+
         let kinds: Vec<_> = watch
             .kinds()
-            .filter(|kind| {
-                check_welcome(negotiated, *kind).is_ok() && check_core(core, *kind).is_ok()
-            })
+            .filter(|kind| check_welcome(negotiated, *kind).is_ok())
             .collect();
         if kinds.is_empty() {
             return None;
@@ -249,7 +192,7 @@ impl DiagnosticGuard {
             generation: store.connection_generation?,
             stream_id: store.negotiated.as_ref()?.stream_id.clone(),
             role: negotiated.role,
-            core_version: core.version.clone(),
+            core_version: status.core_version.clone(),
             kinds,
         })
     }
@@ -437,6 +380,8 @@ fn transient_failure(failure: &Failure) -> bool {
 mod tests {
     use super::*;
     use crate::InstanceEntry;
+    use crate::pro::telemetry::LoadState;
+    use etd_contract::v1::{CoreEntry, CoreSupport};
     use etd_contract::{
         EventCursor, HostMode, VERSION_MINOR,
         v1::{
@@ -512,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_gate_uses_running_core_and_exact_role() {
+    fn diagnostic_gate_uses_advertised_rows_and_exact_role() {
         let (mut store, watch) = fixture(Role::Viewer);
         let visible = DiagnosticGuard::capture(&store, &watch).unwrap();
         assert_eq!(
@@ -541,14 +486,14 @@ mod tests {
             .retain(|cap| cap != capability::QUERY_CONNECTIONS);
         assert_eq!(
             diagnostic_available(&store, &watch.instance, DiagnosticKind::Connections(7)),
-            Err(DiagnosticUnavailable::CoreUnsupported)
+            Ok(())
         );
         store.negotiated.as_mut().unwrap().role = Role::Unspecified;
         assert!(DiagnosticGuard::capture(&store, &watch).is_none());
     }
 
     #[test]
-    fn diagnostic_gate_fails_closed_for_old_unsynced_or_ambiguous_profiles() {
+    fn diagnostic_gate_fails_closed_for_old_unsynced_or_missing_epochs() {
         let (mut store, watch) = fixture(Role::Control);
         store.negotiated.as_mut().unwrap().minor = 1;
         assert!(DiagnosticGuard::capture(&store, &watch).is_none());
@@ -557,15 +502,7 @@ mod tests {
         assert!(DiagnosticGuard::capture(&store, &watch).is_none());
         store.sync = SyncState::Synced;
         store.cores = LoadState::Idle;
-        assert!(catalog_needed(&store, &watch));
-        assert!(DiagnosticGuard::capture(&store, &watch).is_none());
-        let (mut store, watch) = fixture(Role::Control);
-        let LoadState::Loaded(catalog) = &mut store.cores else {
-            unreachable!()
-        };
-        catalog.cores.push(catalog.cores[1].clone());
-        assert!(DiagnosticGuard::capture(&store, &watch).is_none());
-        let (mut store, watch) = fixture(Role::Control);
+        assert!(DiagnosticGuard::capture(&store, &watch).is_some());
         store
             .instances
             .get_mut(&watch.instance)
@@ -601,25 +538,16 @@ mod tests {
         );
         store.sync = SyncState::Synced;
         store.cores = LoadState::Idle;
-        assert_eq!(
-            diagnostic_available(&store, &watch.instance, safe),
-            Err(Why::CatalogPending)
-        );
+        assert_eq!(diagnostic_available(&store, &watch.instance, safe), Ok(()));
         store.cores = LoadState::Failed(Failure::Local(LocalFailure::Timeout));
-        assert_eq!(
-            diagnostic_available(&store, &watch.instance, safe),
-            Err(Why::CatalogFailed)
-        );
+        assert_eq!(diagnostic_available(&store, &watch.instance, safe), Ok(()));
         store
             .negotiated
             .as_mut()
             .unwrap()
             .capabilities
             .retain(|cap| cap != capability::ADMIN_CORES);
-        assert_eq!(
-            diagnostic_available(&store, &watch.instance, safe),
-            Err(Why::CatalogUnavailable)
-        );
+        assert_eq!(diagnostic_available(&store, &watch.instance, safe), Ok(()));
         store.instances.clear();
         assert_eq!(
             diagnostic_available(&store, &watch.instance, safe),

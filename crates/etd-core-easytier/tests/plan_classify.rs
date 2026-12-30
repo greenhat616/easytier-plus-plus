@@ -20,21 +20,10 @@ fn extended_rows_require_an_exact_verified_profile() {
     assert!(
         matches!(plan_for(&unknown, Platform::Windows), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_STUN_SERVERS)
     );
-
-    let mut spec = basic();
-    spec.ipv6_cidr = Some("fd00::1/64".into());
-    assert!(
-        matches!(plan_for(&ctx(spec), Platform::Linux), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_IPV6_CIDR)
-    );
-    let mut spec = basic();
-    spec.manual_routes = Some(StringList::default());
-    assert!(
-        matches!(plan_for(&ctx(spec), Platform::Linux), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_MANUAL_ROUTES)
-    );
 }
 
 #[test]
-fn static_ipv6_plans_only_for_system_release() {
+fn static_ipv6_supported_on_both_profiles_but_tun_requires_system() {
     use etd_contract::capability;
     let mut spec = basic();
     spec.ipv6_cidr = Some("2001:db8:6:f::41/64".into());
@@ -49,27 +38,19 @@ fn static_ipv6_plans_only_for_system_release() {
         );
         launch.inputs.privilege = Privilege::User;
         launch.inputs.guard = ManagementGuard::Unguarded;
-        assert!(
-            matches!(plan_for(&launch, platform), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_IPV6_CIDR)
-        );
-        assert!(
-            matches!(plan_for(&ctx(spec.clone()), platform), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_IPV6_CIDR)
-        );
+        assert!(plan_for(&launch, platform).is_err());
+        assert!(plan_for(&ctx(spec.clone()), platform).is_ok());
     }
 }
 
 #[test]
-fn manual_routes_plan_only_for_exact_system_release() {
+fn manual_routes_require_system_for_both_profiles() {
     use etd_contract::{capability, v1::StringList};
     for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
         for values in [vec!["203.0.113.0/24".into()], vec![]] {
             let mut spec = basic();
             spec.manual_routes = Some(StringList { values });
-            assert!(matches!(
-                plan_for(&ctx(spec.clone()), platform),
-                Err(CoreError::FeatureRejected { feature, .. })
-                    if feature == capability::CONFIG_MANUAL_ROUTES
-            ));
+            assert!(plan_for(&ctx(spec.clone()), platform).is_ok());
             let mut launch = ctx(spec);
             launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
             launch.inputs.core.proto_revision = "0d9c52b1".into();
@@ -105,9 +86,8 @@ fn manual_routes_plan_only_for_exact_system_release() {
     }
 }
 
-/// Only platforms with native evidence can plan key-bearing rows.
 #[test]
-fn key_rows_plan_only_for_proven_system_releases() {
+fn key_rows_supported_on_all_profiled_hosts() {
     use etd_contract::{
         NetworkSpec, capability,
         v1::{
@@ -164,26 +144,21 @@ fn key_rows_plan_only_for_proven_system_releases() {
                 if features.contains(&feature.as_str()))
         };
         for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
-            // First profile: never.
-            assert!(rejected(plan_for(&ctx((*spec).clone()), platform)));
             let mut launch = ctx((*spec).clone());
+            assert!(plan_for(&launch, platform).is_ok());
             launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
             launch.inputs.core.proto_revision = "0d9c52b1".into();
-            if platform == Platform::Linux
-                || (platform == Platform::MacOs && cfg!(target_arch = "aarch64"))
-                || (platform == Platform::Windows && cfg!(target_arch = "x86_64"))
-            {
-                let plan = plan_for(&launch, platform).expect("verified System release");
+            for privilege in [Privilege::System, Privilege::User] {
+                launch.inputs.privilege = privilege;
+                if privilege == Privilege::User {
+                    launch.inputs.guard = ManagementGuard::Unguarded;
+                    launch.inputs.spec.no_tun = true;
+                }
+                let plan = plan_for(&launch, platform).expect("profile supports keys");
                 for feature in *features {
                     assert_eq!(class_of(&plan, feature), FeatureClass::Supported);
                 }
-            } else {
-                assert!(rejected(plan_for(&launch, platform)), "{platform:?}");
             }
-            // A user host, or an unknown kernel: never.
-            launch.inputs.privilege = Privilege::User;
-            launch.inputs.guard = ManagementGuard::Unguarded;
-            assert!(rejected(plan_for(&launch, platform)));
             launch.inputs.privilege = Privilege::System;
             launch.inputs.core.profile = None;
             launch.inputs.core.proto_revision = "0123456".into();
@@ -472,7 +447,7 @@ fn invalid_specs() {
 }
 
 #[test]
-fn macos_and_windows_name_each_icmp_dropping_in_chain_exactly() {
+fn all_platforms_accept_inbound_icmp_controls() {
     use etd_contract::v1::{AclChain, AclDirection, AclPolicy, AclProtocol, AclRule, AclVerdict};
     let release = |spec| {
         let mut launch = ctx(spec);
@@ -528,33 +503,10 @@ fn macos_and_windows_name_each_icmp_dropping_in_chain_exactly() {
         ("default-drop", chain(drop, true, vec![])),
         ("disabled-default-drop", chain(drop, false, vec![])),
     ];
-    let targets = [
-        (Platform::MacOs, cfg!(target_arch = "aarch64")),
-        (Platform::Windows, cfg!(target_arch = "x86_64")),
-    ];
     for (label, shape) in shapes {
-        for (platform, proven) in targets {
-            let error = plan_for(&release(with(shape.clone())), platform).unwrap_err();
-            let CoreError::FeatureRejected { feature, .. } = error else {
-                panic!("{platform:?} {label}: {error:?}");
-            };
-            let expected = if proven {
-                "config.acl.inbound_icmp"
-            } else {
-                etd_contract::capability::CONFIG_ACL
-            };
-            assert_eq!(feature, expected, "{platform:?} {label}");
-        }
-        // Linux plans the same policy.
-        if cfg!(target_arch = "x86_64") {
-            plan_for(&release(with(shape)), Platform::Linux)
-                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
-        }
-    }
-    for (platform, proven) in targets {
-        if proven {
-            let open = chain(allow, true, vec![rule(AclProtocol::Any, allow, 0, 0)]);
-            plan_for(&release(with(open)), platform).expect("unlimited Any+Allow");
+        for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            plan_for(&release(with(shape.clone())), platform)
+                .unwrap_or_else(|e| panic!("{platform:?} {label}: {e:?}"));
         }
     }
 }

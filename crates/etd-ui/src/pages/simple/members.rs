@@ -104,7 +104,7 @@ impl Render for MembersWindow {
             self.title = current_title;
         }
         let content = if pro {
-            crate::pages::pro::nodes::panel(model, reveal_scroll, cx)
+            crate::pages::pro::nodes::panel(&self.controller, reveal_scroll, cx)
         } else {
             list(&self.controller.model, cx)
         };
@@ -238,6 +238,7 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                 });
             return panel
                 .child(MemberRows {
+                    controller: None,
                     columns: Columns::Simple,
                     room,
                     nodes,
@@ -305,8 +306,10 @@ pub(crate) fn full_rows(
     room: &str,
     nodes: &[Node],
     reveal_scroll: Option<gpui_kit::ScrollHandle>,
+    controller: UiController,
 ) -> AnyElement {
     MemberRows {
+        controller: Some(controller),
         room: room.to_owned().into(),
         columns: Columns::Full,
         nodes: nodes.to_vec(),
@@ -318,6 +321,7 @@ pub(crate) fn full_rows(
 
 #[derive(IntoElement)]
 struct MemberRows {
+    controller: Option<UiController>,
     columns: Columns,
     room: SharedString,
     nodes: Vec<Node>,
@@ -444,7 +448,14 @@ impl gpui_kit::RenderOnce for MemberRows {
                 }
                 (state.rows.clone(), state.movement)
             };
-            return table.render(&snapshots, movement, self.reveal_scroll, window, cx);
+            return table.render(
+                &snapshots,
+                self.controller.as_ref(),
+                movement,
+                self.reveal_scroll,
+                window,
+                cx,
+            );
         }
         let motion = motion.read(cx);
         let heading = t!("UI3-detail.members.online", count = count);
@@ -601,6 +612,7 @@ mod tests {
                 })
                 .collect();
             MemberRows {
+                controller: None,
                 room: "test-room".into(),
                 columns: Columns::Simple,
                 nodes,
@@ -744,6 +756,7 @@ mod tests {
                             ScrollSize::Full,
                             &scroll,
                             div().p_4().child(MemberRows {
+                                controller: None,
                                 room: "scroll-room".into(),
                                 columns: Columns::Simple,
                                 nodes,

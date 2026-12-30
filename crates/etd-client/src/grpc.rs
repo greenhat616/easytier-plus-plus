@@ -253,7 +253,7 @@ fn toml_error_features(features: &[String]) -> Vec<String> {
     let mut rows = features.iter().filter_map(|feature| {
         let row = feature.strip_prefix("toml_row=")?;
         let number: usize = row.parse().ok()?;
-        ((1..=4096).contains(&number) && number.to_string() == row).then_some(feature)
+        ((1..=1024 * 1024 + 1).contains(&number) && number.to_string() == row).then_some(feature)
     });
     let mut result = Vec::new();
     if let Some(field) = fields.next()
@@ -426,7 +426,9 @@ fn require_portal(negotiated: &Negotiated, operation: &'static str) -> Result<()
     if negotiated.minor < 2
         || !matches!(
             negotiated.host_mode,
-            etd_contract::HostMode::Service | etd_contract::HostMode::ElevatedSession
+            etd_contract::HostMode::Service
+                | etd_contract::HostMode::ElevatedSession
+                | etd_contract::HostMode::User
         )
     {
         return Err(CallError::Unsupported(operation.into()));
@@ -634,19 +636,6 @@ impl GrpcHostClient {
                 // Retaining or writing a row needs proof; a marker used only
                 // to clear it requires 1.2 but no advertised capability.
                 negotiate::require(&session.negotiated, name)?;
-                if !req
-                    .understood_config_capabilities
-                    .iter()
-                    .any(|cap| cap == name)
-                    || (name == capability::CONFIG_VPN_PORTAL
-                        && !matches!(
-                            session.negotiated.host_mode,
-                            etd_contract::HostMode::Service
-                                | etd_contract::HostMode::ElevatedSession
-                        ))
-                {
-                    return Err(CallError::Unsupported(name.to_owned()));
-                }
             } else if session.negotiated.minor < 1 {
                 negotiate::require(&session.negotiated, name)?;
             }
@@ -1675,7 +1664,7 @@ mod tests {
             message: "fixture-context".into(),
             features: vec![
                 "toml_field=peers".into(),
-                "toml_row=4096".into(),
+                "toml_row=4101".into(),
                 "fixture-context".into(),
             ],
             ..Default::default()
@@ -1685,12 +1674,12 @@ mod tests {
         else {
             unreachable!()
         };
-        assert_eq!(safe.features, ["toml_field=peers", "toml_row=4096"]);
+        assert_eq!(safe.features, ["toml_field=peers", "toml_row=4101"]);
         assert!(!format!("{safe:?}").contains("fixture-context"));
         assert!(
             toml_error_features(&[
                 "toml_field=unknown".into(),
-                "toml_row=4097".into(),
+                "toml_row=1048578".into(),
                 "toml_row=01".into()
             ])
             .is_empty()

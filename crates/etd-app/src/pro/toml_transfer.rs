@@ -125,21 +125,28 @@ impl TomlGuard {
         if !n.has_capability(operation.capability()) {
             return Err(Why::HostUnsupported);
         }
-        let entry = store.instance(instance).ok_or(Why::InstanceNotFound)?;
-        entry
-            .desired
-            .as_ref()
-            .and_then(|desired| desired.spec.as_ref())
-            .ok_or(Why::InstanceNotFound)?;
-        // Stopped means reclaim completed in the authoritative host state.
-        if operation == TomlOperation::Commit
-            && (entry.desired_state() != Desired::Stopped
-                || entry
-                    .status
-                    .as_ref()
-                    .is_none_or(|status| status.state() != InstanceState::Stopped))
-        {
-            return Err(Why::NotStopped);
+        if operation != TomlOperation::Import {
+            let entry = store.instance(instance).ok_or(Why::InstanceNotFound)?;
+            entry
+                .desired
+                .as_ref()
+                .and_then(|d| d.spec.as_ref())
+                .ok_or(Why::InstanceNotFound)?;
+            if operation == TomlOperation::Commit
+                && !matches!(
+                    (
+                        entry.desired_state(),
+                        entry.status.as_ref().map(|s| s.state())
+                    ),
+                    (Desired::Stopped, Some(InstanceState::Stopped))
+                        | (
+                            Desired::Running,
+                            Some(InstanceState::ReadyBasic | InstanceState::ReadyFull)
+                        )
+                )
+            {
+                return Err(Why::NotStopped);
+            }
         }
         if !n.has_capability(capability::ADMIN_CORES) {
             return Err(Why::CatalogUnavailable);
@@ -264,7 +271,7 @@ fn safe_uri(value: &str) -> bool {
         || value
             .bytes()
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        || value.contains(['@', '%', '\\', '?', '#'])
+        || value.contains(['@', '%', '\\', '#'])
     {
         return false;
     }
@@ -273,7 +280,7 @@ fn safe_uri(value: &str) -> bool {
     let Some((_, address)) = value.split_once("://") else {
         return false;
     };
-    let authority = address.split('/').next().unwrap_or_default();
+    let authority = address.split(['/', '?']).next().unwrap_or_default();
     if authority.is_empty()
         || !authority
             .bytes()
@@ -281,11 +288,17 @@ fn safe_uri(value: &str) -> bool {
     {
         return false;
     }
-    if address.split_once('/').is_some_and(|(_, path)| {
-        !path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'-'))
-    }) {
+    if address
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .split_once('/')
+        .is_some_and(|(_, path)| {
+            !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'-'))
+        })
+    {
         return false;
     }
     let Ok(uri) = Url::parse(value) else {
@@ -300,12 +313,18 @@ fn safe_uri(value: &str) -> bool {
     };
     matches!(
         uri.scheme(),
-        "tcp" | "udp" | "quic" | "ws" | "wss" | "wg" | "kcp"
+        "tcp" | "udp" | "quic" | "ws" | "wss" | "wg" | "faketcp" | "http" | "https" | "txt" | "srv"
     ) && safe_host
-        && uri.port_or_known_default().is_some_and(|port| port != 0)
+        && (matches!(uri.scheme(), "txt" | "srv")
+            || uri.port_or_known_default().is_some_and(|port| port != 0))
         && uri.username().is_empty()
         && uri.password().is_none()
-        && uri.query().is_none()
+        && !uri.query_pairs().any(|(key, _)| {
+            let key = key.to_ascii_lowercase();
+            ["secret", "password", "token", "key", "auth", "credential"]
+                .iter()
+                .any(|word| key.contains(word))
+        })
         && uri.fragment().is_none()
 }
 
@@ -441,6 +460,46 @@ impl ImportPreview {
             changed,
             guard: guard.clone(),
         })
+    }
+
+    /// Copy only the public fields present in a validated preview into a new local draft.
+    pub fn apply_to_draft(&self, spec: &mut etd_contract::NetworkSpec) {
+        use etd_contract::v1::network_spec::Ipv4;
+        let p = &self.patch;
+        if let Some(name) = &p.hostname {
+            spec.hostname.clone_from(name);
+        }
+        if let Some(mode) = &p.ipv4_mode {
+            spec.ipv4 = Some(match mode {
+                toml_patch::Ipv4Mode::Ipv4Cidr(ip) => Ipv4::Ipv4Cidr(ip.clone()),
+                toml_patch::Ipv4Mode::Dhcp(v) => Ipv4::Dhcp(*v),
+            });
+        }
+        if let Some(ip) = &p.ipv6_cidr {
+            spec.ipv6_cidr = (!ip.is_empty()).then(|| ip.clone());
+        }
+        if let Some(rows) = &p.peers {
+            spec.peers.clone_from(&rows.values);
+        }
+        if let Some(rows) = &p.listeners {
+            spec.listeners.clone_from(&rows.values);
+            spec.no_listener = rows.values.is_empty();
+        }
+        if let Some(rows) = &p.proxy_cidrs {
+            spec.proxy_cidrs.clone_from(&rows.values);
+        }
+        if let Some(rows) = &p.port_forwards {
+            spec.port_forwards.clone_from(&rows.rules);
+        }
+        if let Some(mtu) = p.mtu {
+            spec.mtu = mtu;
+        }
+        if let Some(v) = p.disable_relay_data {
+            spec.flags.get_or_insert_default().disable_relay_data = v;
+        }
+        if let Some(v) = p.prefer_peer_relay {
+            spec.flags.get_or_insert_default().prefer_peer_relay = v;
+        }
     }
 
     pub fn commit_availability(&self, store: &StateStore) -> Result<(), TomlUnavailable> {
@@ -674,6 +733,10 @@ impl PortableDocument {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TomlFailure {
+    Syntax {
+        line: usize,
+        column: usize,
+    },
     TooLarge,
     InvalidResponse,
     /// One-based position in a typed address row; never the address text.
@@ -698,7 +761,7 @@ fn error_coordinates(features: &[String]) -> (Option<(&str, TomlField)>, Option<
     let mut rows = features.iter().filter_map(|feature| {
         let row = feature.strip_prefix("toml_row=")?;
         let number: usize = row.parse().ok()?;
-        ((1..=4096).contains(&number) && number.to_string() == row).then_some(number)
+        ((1..=TOML_MAX_BYTES + 1).contains(&number) && number.to_string() == row).then_some(number)
     });
     let field = fields.next().filter(|_| fields.next().is_none());
     let row = rows.next().filter(|_| rows.next().is_none());
@@ -718,6 +781,29 @@ fn safe_error_features(features: &[String]) -> Vec<String> {
 }
 
 impl TomlFailure {
+    /// Derive a character column from the transient input. Parser text may
+    /// include credentials and never enters the model.
+    pub(crate) fn from_import(error: Failure, source: &str) -> Self {
+        let failure = Self::from_request(error);
+        if matches!(failure, Self::RejectedLocation { field: None, .. })
+            && let Err(error) = toml::from_str::<toml::Table>(source)
+            && let Some(span) = error.span()
+            && let Some(before) = source.get(..span.start)
+        {
+            return Self::Syntax {
+                line: before.matches('\n').count() + 1,
+                column: before
+                    .rsplit('\n')
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .count()
+                    + 1,
+            };
+        }
+        failure
+    }
+
     pub(crate) fn from_request(failure: Failure) -> Self {
         if let Failure::Call(CallError::Rejected(detail)) = &failure
             && detail.code() == ErrorCode::InvalidSpec
@@ -872,7 +958,48 @@ mod tests {
     }
 
     #[test]
-    fn toml_import_preserves_presence_and_requires_exact_stopped_confirm() {
+    fn syntax_failure_reports_coordinates_without_source_text() {
+        let failure = Failure::Call(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::InvalidSpec as i32,
+            features: vec!["toml_row=2".into()],
+            ..Default::default()
+        }));
+        assert_eq!(
+            TomlFailure::from_import(failure, "hostname='desk'\n[flags"),
+            TomlFailure::Syntax { line: 2, column: 7 }
+        );
+    }
+
+    #[test]
+    fn draft_preview_changes_only_present_fields_without_committing() {
+        let store = fixture();
+        let id = InstanceId("draft".into());
+        let guard = TomlGuard::capture(&store, &id, TomlOperation::Import).unwrap();
+        let preview = ImportPreview::from_response(
+            1,
+            &guard,
+            ImportTomlResponse {
+                patch: Some(TomlPatch {
+                    mtu: Some(1280),
+                    ..Default::default()
+                }),
+                changed_paths: vec!["flags.mtu".into()],
+                revision: store.revision,
+            },
+        )
+        .unwrap();
+        let mut spec = etd_contract::NetworkSpec {
+            hostname: "desk".into(),
+            ..Default::default()
+        };
+        preview.apply_to_draft(&mut spec);
+        assert_eq!(spec.mtu, 1280);
+        assert_eq!(spec.hostname, "desk");
+        assert!(!preview.can_commit(&store));
+    }
+
+    #[test]
+    fn toml_import_preserves_presence_and_checks_transition_state() {
         let mut store = fixture();
         let id = InstanceId("fixture".into());
         let guard = TomlGuard::capture(&store, &id, TomlOperation::Import).unwrap();
@@ -987,7 +1114,7 @@ mod tests {
         };
         let unsafe_patch = TomlPatch {
             peers: Some(StringList {
-                values: vec!["tcp://example.test:1234?query=1".into()],
+                values: vec!["tcp://example.test:1234?token=1".into()],
             }),
             ..Default::default()
         };
@@ -1113,9 +1240,9 @@ unknown = false",
             );
         }
         for invalid in [
-            r#"listeners = ["tcp://example.test:1234?query=1"]"#,
+            r#"listeners = ["tcp://example.test:1234?token=1"]"#,
             r#"listeners = ["tcp://[fe80::1%25zone]:1234"]"#,
-            r#"listeners = ["faketcp://example.test:1234"]"#,
+            r#"listeners = ["unknown://example.test:1234"]"#,
             r#"listeners = ["wss://example.test:443/unsupported:segment/../ws"]"#,
             r#"listeners = ["wss:////example.test:443/ws"]"#,
         ] {

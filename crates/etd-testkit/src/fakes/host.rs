@@ -521,12 +521,12 @@ impl FakeHostClient {
                 Some(
                     inner
                         .portal_configs
-                        .remove(&(request.instance_id.clone(), request.device_name.clone()))
+                        .get(&(request.instance_id.clone(), request.device_name.clone()))
+                        .cloned()
                         .ok_or_else(|| {
                             CallError::Rejected(ErrorDetail {
-                                code: ErrorCode::PortalConfigConsumed as i32,
-                                message: "device configuration already consumed or unavailable"
-                                    .into(),
+                                code: ErrorCode::FeatureRejected as i32,
+                                message: "device configuration unavailable".into(),
                                 ..Default::default()
                             })
                         })?,
@@ -596,7 +596,7 @@ impl FakeHostClient {
         if negotiated.minor < 2
             || !matches!(
                 negotiated.host_mode,
-                HostMode::Service | HostMode::ElevatedSession
+                HostMode::Service | HostMode::ElevatedSession | HostMode::User
             )
             || !negotiated.has_capability(capability_name)
             || !negotiated.has_capability(capability::CONFIG_VPN_PORTAL)

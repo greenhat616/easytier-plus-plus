@@ -238,30 +238,21 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
     Ok(core)
 }
 
-/// Configuration rows whose acceptance evidence covers only the system
-/// service host. The adapter and the verified catalog narrow these by target.
-pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
-    etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL,
+const SYSTEM_ROWS: &[&str] = &[
     etd_contract::capability::CONFIG_MANUAL_ROUTES,
-    etd_contract::capability::CONFIG_SECURE_MODE,
-    etd_contract::capability::CONFIG_CREDENTIAL,
-    etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
-    // Batch B service proofs are target-specific (topics #118 and #120).
-    etd_contract::capability::CONFIG_ACL,
     etd_contract::capability::CONFIG_DNS,
-    etd_contract::capability::CONFIG_VPN_PORTAL,
 ];
 
-/// The driver's rows this host form may advertise: [`SERVICE_ONLY_ROWS`]
-/// only on the system service host, and DNS zones only where the system
-/// resolver can apply them. The core store and the running profile both use
-/// this, so the two lists agree.
+fn system_host(mode: HostMode) -> bool {
+    matches!(mode, HostMode::Service | HostMode::ElevatedSession)
+}
+
 pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<String> {
     let dns = rows.contains(&etd_contract::capability::CONFIG_DNS)
-        && mode == HostMode::Service
+        && system_host(mode)
         && system_resolver_supports_dns();
     rows.into_iter()
-        .filter(|row| !SERVICE_ONLY_ROWS.contains(row) || mode == HostMode::Service)
+        .filter(|row| !SYSTEM_ROWS.contains(row) || system_host(mode))
         .filter(|row| *row != etd_contract::capability::CONFIG_DNS || dns)
         .map(str::to_owned)
         .collect()
@@ -304,17 +295,14 @@ fn system_resolver_supports_dns() -> bool {
 
 /// Check host-form capabilities and the privileged Linux TUN prerequisite.
 pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
-    // The adapter sees System privilege on both Service and ElevatedSession.
-    // Manual-route and key-row evidence applies only to Service. Enforce this
-    // for both fresh planning and replay, including a present-empty list.
-    if mode != HostMode::Service
+    if !system_host(mode)
         && let Some(feature) = etd_contract::configured_capabilities(spec)
             .into_iter()
-            .find(|row| SERVICE_ONLY_ROWS.contains(row))
+            .find(|row| SYSTEM_ROWS.contains(row))
     {
         return Err(PlanFailure::Prerequisite {
             feature: feature.into(),
-            reason: "requires the system service host".into(),
+            reason: "requires a privileged host".into(),
         });
     }
     if cfg!(target_os = "linux")
@@ -614,49 +602,19 @@ async fn launch_for(
     replay: bool,
 ) -> Result<LaunchPlan, PlanFailure> {
     let driver = &ctx.deps.core;
-    // The driver classifies by profile and privilege. Rows whose proof pins a
-    // binary must also match the verified catalog, including on boot and replay:
-    // the release-only rows and the digest-pinned macOS and Windows key rows.
-    let required: Vec<_> = etd_contract::configured_capabilities(&lctx.inputs.spec)
-        .into_iter()
-        .filter(|row| {
-            crate::core_store::manifest::operations::RELEASE_ONLY_ROWS.contains(row)
-                || cfg!(any(windows, target_os = "macos"))
-                    && crate::core_store::manifest::operations::KEY_ROWS.contains(row)
-        })
-        .collect();
-    if !required.is_empty() {
-        let digest: String = core.sha256.iter().map(|b| format!("{b:02x}")).collect();
-        let entries = ctx
-            .deps
-            .core_store
-            .list()
-            .await
-            .map_err(PlanFailure::Store)?;
-        let entry = entries.iter().find(|entry| {
-            entry.support() == etd_contract::v1::CoreSupport::Profiled
-                && entry.version == core.descriptor.version
-                && entry.proto_revision == core.descriptor.proto_revision
-                && entry.sha256 == digest
-        });
-        for row in required {
-            if !matches!(core.usage, CoreUsage::Profiled(_))
-                || !entry.is_some_and(|e| e.config_capabilities.iter().any(|cap| cap == row))
-            {
-                return Err(PlanFailure::Prerequisite {
-                    feature: row.into(),
-                    reason: "requires the verified system service release".into(),
-                });
-            }
-        }
-    }
     let result = if let Some(portal) = &lctx.inputs.spec.vpn_portal {
-        if !matches!(ctx.deps.mode, HostMode::Service | HostMode::ElevatedSession)
-            || lctx.inputs.privilege != Privilege::System
-            || lctx.inputs.guard != ManagementGuard::Fence
-            || ctx.deps.fence.is_none()
+        let guarded = match (ctx.deps.mode, lctx.inputs.privilege, lctx.inputs.guard) {
+            (HostMode::User, Privilege::User, ManagementGuard::Unguarded) => true,
+            (
+                HostMode::Service | HostMode::ElevatedSession,
+                Privilege::System,
+                ManagementGuard::Fence,
+            ) => ctx.deps.fence.is_some(),
+            _ => false,
+        };
+        if !guarded
             || !driver
-                .config_capabilities(&core.descriptor, Privilege::System)
+                .config_capabilities(&core.descriptor, lctx.inputs.privilege)
                 .contains(&etd_contract::capability::CONFIG_VPN_PORTAL)
         {
             return Err(PlanFailure::Prerequisite {
@@ -682,24 +640,10 @@ async fn launch_for(
         driver.plan_launch(lctx)
     };
     let plan = result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
-    if ctx.deps.mode == HostMode::Service && plan.exclusive.iter().any(|r| r == "windows.magic_dns")
-    {
+    if system_host(ctx.deps.mode) && plan.exclusive.iter().any(|r| r == "windows.magic_dns") {
         super::prereq::check_nrpt(ctx.dns_policy.as_deref(), lctx.inputs.spec.dns.as_ref()).await?;
     }
     if plan.exclusive.iter().any(|r| r == MACOS_MAGIC_DNS) {
-        // The adapter admits macOS Magic DNS as a single writer; only the
-        // exact arm64 release on the system service has its proof
-        // (topic#120), checked at every plan and replay.
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            || ctx.deps.mode != HostMode::Service
-            || !matches!(core.usage, CoreUsage::Profiled(_))
-            || !crate::core_store::manifest::operations::macos_arm64_release(&core.sha256)
-        {
-            return Err(PlanFailure::Prerequisite {
-                feature: "magic_dns".into(),
-                reason: "requires the verified system service release".into(),
-            });
-        }
         check_resolver_files(&plan.effects)?;
     }
     Ok(plan)
@@ -754,239 +698,29 @@ fn resolver_file_admissible(path: &std::path::Path) -> std::io::Result<bool> {
     Ok(head == RESOLVER_MARKER)
 }
 
-/// The adapter's fixed ACL shape refusals (`etd-core-easytier`
-/// `plan::spec::acl`), the only feature names besides contract rows that a
-/// key-bearing plan error may carry.
-const ACL_SHAPES: &[&str] = &[
-    "config.acl.destination_groups",
-    "config.acl.source_ports",
-    "config.acl.forward_protocol",
-    "config.acl.outbound_protocol",
-    "config.acl.chain_default",
-    "config.acl.inbound_icmp",
-];
-
-/// The adapter's portal errors (`etd-core-easytier` `plan::spec::portal`),
-/// fixed text only. A portal makes every spec key-bearing, so anything else
-/// is withheld; these carry no user data and survive (msg#4106, msg#4482).
-const PORTAL_NETWORK_MISSING: &str =
-    "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP";
-const PORTAL_DEVICE_OUTSIDE: &str =
-    "virtual_ipv4_cidr must be a free host address inside the network's IPv4 range";
-/// Whole-portal errors.
-const PORTAL_FIXED: &[&str] = &[
-    PORTAL_NETWORK_MISSING,
-    "vpn_portal requires a nonempty network secret",
-    "vpn_portal.devices supports at most 64 devices",
-    "vpn_portal.listen_socket requires a UDP socket address with a nonzero port",
-];
-/// Per-device errors, after `vpn_portal.devices[i].`.
-const PORTAL_DEVICE_FIXED: &[&str] = &[
-    PORTAL_DEVICE_OUTSIDE,
-    "name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit",
-    "name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens",
-    "name duplicates another device",
-    "virtual_ipv4_cidr requires IPv4 address/prefix",
-    "virtual_ipv4_cidr requires a unique unicast device address",
-];
-/// Per-group errors, after `vpn_portal.devices[i].groups[j] `.
-const PORTAL_GROUP_FIXED: &[&str] = &[
-    "requires a distinct nonempty group name",
-    "must name a group declared in acl.declares",
-];
-
-fn decimal_index(text: &str) -> Option<usize> {
-    text.bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| text.parse().ok())?
-}
-
-/// Rebuild a portal error from fixed text and indices checked against the
-/// spec, so it survives a key-bearing spec without echoing user data.
-fn portal_device_error(message: &str, portal: &etd_contract::v1::PortalSpec) -> Option<String> {
-    if let Some(fixed) = PORTAL_FIXED.iter().find(|fixed| **fixed == message) {
-        return Some((*fixed).into());
-    }
-    let (index, rest) = message
-        .strip_prefix("vpn_portal.devices[")?
-        .split_once(']')?;
-    let i = decimal_index(index)?;
-    let device = portal.devices.get(i)?;
-    if let Some(rest) = rest.strip_prefix('.')
-        && let Some(fixed) = PORTAL_DEVICE_FIXED.iter().find(|fixed| **fixed == rest)
-    {
-        return Some(format!("vpn_portal.devices[{i}].{fixed}"));
-    }
-    let (group, reason) = rest.strip_prefix(".groups[")?.split_once("] ")?;
-    let j = decimal_index(group)?;
-    let reason = PORTAL_GROUP_FIXED.iter().find(|fixed| **fixed == reason)?;
-    (j < device.groups.len()).then(|| format!("vpn_portal.devices[{i}].groups[{j}] {reason}"))
-}
-
-/// The adapter's fixed texts for mapped listeners and port whitelists
-/// (`etd-core-easytier` `plan::spec::extended`, `plan::spec::acl`), kept for
-/// key-bearing specs when the spec uses the field (topic#128). Field names
-/// and reasons only: never a URL, port or chain name.
-fn public_nat_error(message: &str, spec: &NetworkSpec) -> Option<String> {
-    const MAPPED: &[&str] = &[
-        "mapped_listeners: invalid URL",
-        "mapped_listeners: requires a supported listener protocol and an advertised host and port",
-    ];
-    const WHITELIST: &[&str] = &["invalid port", "reversed range"];
-    const CONFLICT: &str =
-        " is an enabled inbound chain. A port whitelist already creates an inbound chain.";
-    if !spec.mapped_listeners.is_empty()
-        && let Some(fixed) = MAPPED.iter().find(|fixed| **fixed == message)
-    {
-        return Some((*fixed).into());
-    }
-    for (field, ports) in [
-        ("tcp_whitelist", &spec.tcp_whitelist),
-        ("udp_whitelist", &spec.udp_whitelist),
-    ] {
-        if let Some(reason) = message
-            .strip_prefix(field)
-            .and_then(|rest| rest.strip_prefix(": "))
-            && !ports.is_empty()
-            && let Some(fixed) = WHITELIST.iter().find(|fixed| **fixed == reason)
-        {
-            return Some(format!("{field}: {fixed}"));
-        }
-    }
-    let (index, rest) = message.strip_prefix("acl.chains[")?.split_once(']')?;
-    let i = decimal_index(index)?;
-    (rest == CONFLICT
-        && i.to_string() == index
-        && (!spec.tcp_whitelist.is_empty() || !spec.udp_whitelist.is_empty())
-        && spec.acl.as_ref().is_some_and(|acl| i < acl.chains.len()))
-    .then(|| format!("acl.chains[{i}]{CONFLICT}"))
-}
-
-/// Only adapter-defined paths and reasons may bypass key-material redaction.
-fn public_dns_error(message: &str, dns: &etd_contract::v1::DnsSpec) -> Option<String> {
-    fn indexed(path: &str) -> Option<(usize, &str)> {
-        let (digits, tail) = path.split_once("].")?;
-        let index = decimal_index(digits)?;
-        (index.to_string() == digits).then_some((index, tail))
-    }
-    fn suffix(reason: &str) -> Option<&'static str> {
-        [
-            "invalid DNS suffix",
-            "DNS suffix must have at least two labels",
-            "not usable as a macOS resolver file name",
-        ]
-        .into_iter()
-        .find(|fixed| *fixed == reason)
-    }
-
-    match message {
-        "dns: Magic DNS must be on" => return Some("dns: Magic DNS must be on".into()),
-        "dns: invalid DNS configuration" => return Some("dns: invalid DNS configuration".into()),
-        "dns: invalid NRPT domain" => return Some("dns: invalid NRPT domain".into()),
-        _ => {}
-    }
-    if let Some(reason) = message.strip_prefix("dns.domain: ") {
-        dns.domain.as_ref()?;
-        return Some(format!("dns.domain: {}", suffix(reason)?));
-    }
-    let (i, field) = indexed(message.strip_prefix("dns.zones[")?)?;
-    let zone = dns.zones.get(i)?;
-    if let Some(reason) = field.strip_prefix("origin: ") {
-        let fixed = match reason {
-            "invalid zone origin" => "invalid zone origin",
-            "duplicate zone origin" => "duplicate zone origin",
-            _ => suffix(reason)?,
-        };
-        return Some(format!("dns.zones[{i}].origin: {fixed}"));
-    }
-    if field == "ttl_seconds exceeds 2147483647" {
-        return Some(format!("dns.zones[{i}].ttl_seconds exceeds 2147483647"));
-    }
-    let (j, field) = indexed(field.strip_prefix("records[")?)?;
-    zone.records.get(j)?;
-    let fixed = [
-        "owner: invalid DNS record owner",
-        "owner: record owner is required",
-        "owner: record owner is outside the zone",
-        "type must be A, AAAA or CNAME",
-        "type: invalid DNS record type",
-        "type: a CNAME must be the only record at its owner",
-        "value: expected one IPv4 address",
-        "value: expected one IPv6 address",
-        "value: expected one CNAME target name",
-        "value: invalid DNS record value",
-        "value: duplicate record",
-        "ttl_seconds exceeds 2147483647",
-        "ttl_seconds: invalid DNS TTL",
-        "ttl_seconds: records with the same owner and type must have the same TTL",
-    ]
-    .into_iter()
-    .find(|fixed| *fixed == field)?;
-    Some(format!("dns.zones[{i}].records[{j}].{fixed}"))
-}
-
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
     let mut secrets = super::logs::Secrets::default();
     secrets.remember(spec);
-    let configured = etd_contract::configured_capabilities(spec);
-    // A configured contract row, or one of the adapter's fixed ACL shape names
-    // when the ACL row is configured. Nothing else names a feature.
-    let named = |value: &str| {
-        configured.contains(&value)
-            || (configured.contains(&etd_contract::capability::CONFIG_ACL)
-                && ACL_SHAPES.contains(&value))
-    };
-    let stable_feature = |value: String| {
-        if !secrets.key_material || named(&value) {
-            value
-        } else {
-            "kernel.configuration".into()
-        }
-    };
     PlanFailure::Core(match error {
-        CoreError::InvalidSpec(message)
-            if spec.vpn_portal.is_some()
-                && message
-                    == "vpn_portal.listen_socket requires a concrete local address reachable by devices and a nonzero UDP port" =>
-        {
-            CoreError::InvalidSpec(message)
-        }
-        CoreError::InvalidSpec(message)
-            if let Some(public) = spec
-                .vpn_portal
-                .as_ref()
-                .and_then(|portal| portal_device_error(&message, portal)) =>
-        {
-            CoreError::InvalidSpec(public)
-        }
-        CoreError::InvalidSpec(message)
-            if let Some(public) = spec
-                .dns
-                .as_ref()
-                .and_then(|dns| public_dns_error(&message, dns)) =>
-        {
-            CoreError::InvalidSpec(public)
-        }
-        CoreError::InvalidSpec(message) if let Some(public) = public_nat_error(&message, spec) => {
-            CoreError::InvalidSpec(public)
-        }
         CoreError::InvalidSpec(message) => CoreError::InvalidSpec(secrets.redact(&message)),
         CoreError::FeatureRejected { feature, reason } => CoreError::FeatureRejected {
-            feature: stable_feature(feature),
+            feature: secrets.redact(&feature),
             reason: secrets.redact(&reason),
         },
         CoreError::UnmodelledEffects { features } => CoreError::UnmodelledEffects {
-            features: features.into_iter().map(stable_feature).collect(),
+            features: features
+                .into_iter()
+                .map(|name| secrets.redact(&name))
+                .collect(),
         },
         CoreError::GuardUnavailable(guard) => CoreError::GuardUnavailable(guard),
         CoreError::NoProfile { version } => CoreError::NoProfile {
-            version: if secrets.key_material {
-                "unavailable".into()
-            } else {
-                version
-            },
+            version: secrets.redact(&version),
         },
-        _ if secrets.key_material => CoreError::Unsupported("kernel planning failed".into()),
+        CoreError::Identify(s) => CoreError::Identify(secrets.redact(&s)),
+        CoreError::Connect(s) => CoreError::Connect(secrets.redact(&s)),
+        CoreError::Rpc(s) => CoreError::Rpc(secrets.redact(&s)),
+        CoreError::Unsupported(s) => CoreError::Unsupported(secrets.redact(&s)),
         other => other,
     })
 }
@@ -1332,7 +1066,7 @@ nameserver 192.0.2.1
     use super::*;
 
     #[test]
-    fn only_the_service_host_keeps_service_only_rows() {
+    fn manual_routes_need_system_privilege() {
         use etd_contract::capability;
         let rows = vec![
             capability::CONFIG_IPV6_CIDR,
@@ -1348,16 +1082,16 @@ nameserver 192.0.2.1
             HostMode::Unspecified,
         ] {
             let kept = host_form_rows(mode, rows.clone());
-            if mode == HostMode::Service {
+            if system_host(mode) {
                 assert_eq!(kept, rows);
             } else {
-                assert_eq!(kept, [capability::CONFIG_IPV6_CIDR]);
+                assert_eq!(kept, [rows[0], rows[2], rows[3], rows[4]]);
             }
         }
     }
 
     #[test]
-    fn batch_b_rows_require_the_service_host_and_dns_a_resolver() {
+    fn only_dns_needs_system_and_resolver() {
         use etd_contract::{
             capability,
             v1::{AclPolicy, DnsSpec, PortalSpec},
@@ -1401,19 +1135,18 @@ nameserver 192.0.2.1
             HostMode::Unspecified,
         ] {
             let kept = host_form_rows(mode, rows.clone());
-            let expected: Vec<&str> = if mode == HostMode::Service {
+            let expected: Vec<&str> = if system_host(mode) {
                 rows.iter()
                     .copied()
                     .filter(|row| *row != capability::CONFIG_DNS || resolver)
                     .collect()
             } else {
-                Vec::new()
+                vec![rows[0], rows[2]]
             };
             assert_eq!(kept, expected, "{mode:?}");
             for (spec, row) in &specs {
                 let result = check_prerequisites(mode, spec);
-                let allowed =
-                    mode == HostMode::Service && (*row != capability::CONFIG_DNS || resolver);
+                let allowed = *row != capability::CONFIG_DNS || system_host(mode) && resolver;
                 match result {
                     Ok(()) => assert!(allowed, "{row} {mode:?}"),
                     Err(PlanFailure::Prerequisite { feature, .. }) => {
@@ -1427,62 +1160,7 @@ nameserver 192.0.2.1
     }
 
     #[test]
-    fn key_rows_require_service_host_on_plan_and_replay() {
-        use etd_contract::{
-            capability,
-            v1::{
-                CredentialJoin, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
-                secure_mode::KeySource,
-            },
-        };
-        // Inert placeholders: the prerequisite looks at presence only.
-        let own = SecureMode {
-            key_source: Some(KeySource::OwnKeys(OwnKeys::default())),
-        };
-        let credential = SecureMode {
-            key_source: Some(KeySource::Credential(CredentialJoin::default())),
-        };
-        let managed = ManagedCredentials {
-            values: vec![ManagedCredential::default()],
-        };
-        let cases = [
-            (Some(own), None, capability::CONFIG_SECURE_MODE),
-            (Some(credential), None, capability::CONFIG_SECURE_MODE),
-            (None, Some(managed), capability::CONFIG_MANAGED_CREDENTIALS),
-            (
-                None,
-                Some(ManagedCredentials::default()),
-                capability::CONFIG_MANAGED_CREDENTIALS,
-            ),
-        ];
-        for mode in [
-            HostMode::Service,
-            HostMode::User,
-            HostMode::ElevatedSession,
-            HostMode::Unspecified,
-        ] {
-            for (secure_mode, managed_credentials, row) in cases.clone() {
-                let spec = NetworkSpec {
-                    no_tun: true,
-                    secure_mode,
-                    managed_credentials,
-                    ..Default::default()
-                };
-                let result = check_prerequisites(mode, &spec);
-                if mode == HostMode::Service {
-                    assert!(result.is_ok());
-                } else {
-                    assert!(matches!(
-                        result,
-                        Err(PlanFailure::Prerequisite { feature, .. }) if feature == row
-                    ));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn manual_routes_require_service_host_on_plan_and_replay() {
+    fn manual_routes_require_system_host_on_plan_and_replay() {
         use etd_contract::{capability, v1::StringList};
         let mut spec = NetworkSpec {
             // Exercise the host-form prerequisite independently of the
@@ -1499,7 +1177,7 @@ nameserver 192.0.2.1
             for routes in [vec!["203.0.113.0/24".into()], vec![]] {
                 spec.manual_routes = Some(StringList { values: routes });
                 let result = check_prerequisites(mode, &spec);
-                if mode == HostMode::Service {
+                if system_host(mode) {
                     assert!(result.is_ok());
                 } else {
                     assert!(matches!(
@@ -1574,310 +1252,26 @@ nameserver 192.0.2.1
     }
 
     #[test]
-    fn key_bearing_plan_errors_never_keep_opaque_diagnostics() {
-        use base64::{
-            Engine as _,
-            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-        };
-        use etd_contract::v1::{
-            CredentialJoin, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
-            secure_mode::KeySource,
-        };
-        let raw = std::array::from_fn(|i| (i + 19) as u8);
-        let key = STANDARD.encode(raw);
-        let public = URL_SAFE_NO_PAD.encode(
-            x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(raw)).to_bytes(),
-        );
-        let inputs = [
-            NetworkSpec {
-                secure_mode: Some(SecureMode {
-                    key_source: Some(KeySource::OwnKeys(OwnKeys {
-                        private_key: Some(key.clone()),
-                        ..Default::default()
-                    })),
-                }),
-                ..Default::default()
-            },
-            NetworkSpec {
-                secure_mode: Some(SecureMode {
-                    key_source: Some(KeySource::Credential(CredentialJoin {
-                        secret: Some(key.clone()),
-                        secret_set: false,
-                    })),
-                }),
-                ..Default::default()
-            },
-            NetworkSpec {
-                managed_credentials: Some(ManagedCredentials {
-                    values: vec![ManagedCredential {
-                        credential_secret: Some(key.clone()),
-                        ..Default::default()
-                    }],
-                }),
-                ..Default::default()
-            },
-        ];
-        // An opaque representation intentionally unlike the remembered key.
-        let opaque = format!(
-            "{public}\n{}",
-            key.chars()
-                .map(|c| format!("\\u{:04x}", u32::from(c)))
-                .collect::<String>()
-        );
-        for spec in inputs {
-            let failure = core_plan_error(CoreError::InvalidSpec(opaque.clone()), &spec);
-            let detail = failure.detail(&InstanceId("instance".into()));
-            assert_eq!(detail.code(), ErrorCode::InvalidSpec);
-            assert!(!detail.message.contains(&opaque));
-            let failure = core_plan_error(
-                CoreError::FeatureRejected {
-                    feature: opaque.clone(),
-                    reason: opaque.clone(),
-                },
-                &spec,
-            );
-            let detail = failure.detail(&InstanceId("instance".into()));
-            assert_eq!(detail.features, ["kernel.configuration"]);
-            assert!(!detail.message.contains(&opaque));
-        }
-        // A key-bearing ACL keeps the named shape refusal of its own row, and
-        // nothing that merely looks like one.
-        let acl = NetworkSpec {
-            acl: Some(etd_contract::v1::AclPolicy {
-                declares: vec![etd_contract::v1::AclDeclaration {
-                    name: "g".into(),
-                    secret: Some(key.clone()),
-                    secret_set: false,
-                }],
-                ..Default::default()
-            }),
+    fn plan_errors_keep_context_and_redact_credentials() {
+        let marker = uuid::Uuid::new_v4().to_string();
+        let spec = NetworkSpec {
+            network_secret: Some(marker.clone()),
+            acl: Some(Default::default()),
             ..Default::default()
         };
-        for (feature, kept) in [
-            ("config.acl.source_ports", true),
-            ("config.acl.chain_default", true),
-            ("config.acl.inbound_icmp", true),
-            ("config.acl", true),
-            ("config.acl.source_portz", false),
-            ("config.acl.Source", false),
-            ("config.acl.", false),
-            ("config.dns.zones", false),
-            ("config.aclx.source_ports", false),
+        for error in [
+            CoreError::InvalidSpec(format!("acl: {marker}")),
+            CoreError::Rpc(format!("acl: {marker}")),
+            CoreError::FeatureRejected {
+                feature: "config.acl".into(),
+                reason: format!("acl: {marker}"),
+            },
         ] {
-            let failure = core_plan_error(
-                CoreError::FeatureRejected {
-                    feature: feature.into(),
-                    reason: "inert".into(),
-                },
-                &acl,
-            );
-            let detail = failure.detail(&InstanceId("instance".into()));
-            let expected = if kept {
-                feature
-            } else {
-                "kernel.configuration"
+            let PlanFailure::Core(redacted) = core_plan_error(error, &spec) else {
+                unreachable!()
             };
-            assert_eq!(detail.features, [expected], "{feature}");
-            let failure = core_plan_error(
-                CoreError::UnmodelledEffects {
-                    features: vec![feature.into()],
-                },
-                &acl,
-            );
-            let detail = failure.detail(&InstanceId("instance".into()));
-            assert_eq!(detail.features, [expected], "{feature}");
-        }
-    }
-
-    #[test]
-    fn key_bearing_dns_refusals_preserve_only_fixed_reasons_and_existing_positions() {
-        use etd_contract::v1::{DnsSpec, DnsZone};
-        let mut spec = NetworkSpec {
-            vpn_portal: Some(Default::default()),
-            dns: Some(DnsSpec {
-                domain: Some("example.test".into()),
-                zones: vec![DnsZone {
-                    records: vec![Default::default()],
-                    ..Default::default()
-                }],
-            }),
-            ..Default::default()
-        };
-        let detail = |spec: &NetworkSpec, message: &str| {
-            core_plan_error(CoreError::InvalidSpec(message.into()), spec)
-                .detail(&InstanceId("test".into()))
-        };
-        for message in [
-            "dns.domain: not usable as a macOS resolver file name",
-            "dns.zones[0].origin: not usable as a macOS resolver file name",
-            "dns: Magic DNS must be on",
-            "dns: invalid NRPT domain",
-            "dns.zones[0].origin: duplicate zone origin",
-            "dns.zones[0].ttl_seconds exceeds 2147483647",
-            "dns.zones[0].records[0].value: expected one IPv6 address",
-            "dns.zones[0].records[0].type must be A, AAAA or CNAME",
-            "dns.zones[0].records[0].ttl_seconds: records with the same owner and type must have the same TTL",
-        ] {
-            let kept = detail(&spec, message);
-            assert_eq!(kept.code(), ErrorCode::InvalidSpec);
-            assert_eq!(kept.message, format!("invalid network spec: {message}"));
-        }
-        let withheld = detail(&spec, "unrecognized diagnostic").message;
-        for message in [
-            "dns.domain: not usable as a macOS resolver file name: example.test",
-            "dns: invalid NRPT domain: example.test",
-            "dns.zones[1].origin: not usable as a macOS resolver file name",
-            "dns.zones[0].records[1].value: duplicate record",
-            "dns.zones[+0].origin: invalid zone origin",
-            "dns.zones[00].origin: invalid zone origin",
-            "dns.zones[0].records[0].owner: duplicate record",
-            "dns.zones[0].records[0].value: example.test",
-        ] {
-            assert_eq!(detail(&spec, message).message, withheld);
-        }
-        spec.dns = None;
-        assert_eq!(detail(&spec, "dns: Magic DNS must be on").message, withheld);
-    }
-
-    #[test]
-    fn nat_row_errors_survive_a_key_bearing_spec_without_values() {
-        use etd_contract::v1::{AclChain, AclPolicy, PortalSpec};
-        let spec = NetworkSpec {
-            network_secret: Some("network-secret".into()),
-            // A portal makes the spec key-bearing.
-            vpn_portal: Some(PortalSpec::default()),
-            mapped_listeners: vec!["tcp://secret-host.example:5001".into()],
-            tcp_whitelist: vec!["70000".into()],
-            udp_whitelist: vec!["9-8".into()],
-            acl: Some(AclPolicy {
-                chains: vec![AclChain::default(), AclChain::default()],
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let detail = |spec: &NetworkSpec, message: &str| {
-            core_plan_error(CoreError::InvalidSpec(message.into()), spec)
-                .detail(&InstanceId("instance".into()))
-                .message
-        };
-        for kept in [
-            "mapped_listeners: invalid URL",
-            "mapped_listeners: requires a supported listener protocol and an advertised host and port",
-            "tcp_whitelist: invalid port",
-            "tcp_whitelist: reversed range",
-            "udp_whitelist: invalid port",
-            "udp_whitelist: reversed range",
-            "acl.chains[1] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
-        ] {
-            let message = detail(&spec, kept);
-            assert_eq!(message.matches(kept).count(), 1, "{kept}");
-            assert!(!message.contains("network-secret") && !message.contains("secret-host"));
-        }
-        for withheld in [
-            "mapped_listeners: invalid URL tcp://secret-host.example:5001",
-            "tcp_whitelist: invalid port 70000",
-            "acl.chains[2] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
-            "acl.chains[01] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
-        ] {
-            let message = detail(&spec, withheld);
-            assert!(!message.contains("mapped_listeners") && !message.contains("whitelist"));
-            assert!(!message.contains("secret-host") && !message.contains("70000"));
-        }
-        // A text is kept only when the spec uses that field.
-        let unused = NetworkSpec {
-            mapped_listeners: vec![],
-            tcp_whitelist: vec![],
-            udp_whitelist: vec![],
-            ..spec
-        };
-        for text in [
-            "mapped_listeners: invalid URL",
-            "tcp_whitelist: invalid port",
-            "acl.chains[1] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
-        ] {
-            assert!(!detail(&unused, text).contains(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn portal_device_errors_survive_a_key_bearing_spec_without_the_address() {
-        use etd_contract::v1::{PortalDevice, PortalSpec};
-        let address = "203.0.113.77/24";
-        let spec = NetworkSpec {
-            vpn_portal: Some(PortalSpec {
-                devices: vec![
-                    PortalDevice {
-                        name: "a".into(),
-                        virtual_ipv4_cidr: "192.0.2.45/28".into(),
-                        groups: vec![],
-                    },
-                    PortalDevice {
-                        name: "b".into(),
-                        virtual_ipv4_cidr: address.into(),
-                        groups: vec![],
-                    },
-                ],
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let detail = |message: String| {
-            core_plan_error(CoreError::InvalidSpec(message), &spec)
-                .detail(&InstanceId("instance".into()))
-        };
-        let kept = detail(format!("vpn_portal.devices[1].{PORTAL_DEVICE_OUTSIDE}"));
-        assert_eq!(kept.code(), ErrorCode::InvalidSpec);
-        assert!(
-            kept.message
-                .contains("vpn_portal.devices[1].virtual_ipv4_cidr")
-        );
-        assert!(!kept.message.contains("203.0.113.77"));
-        assert!(
-            detail(PORTAL_NETWORK_MISSING.into())
-                .message
-                .contains(PORTAL_NETWORK_MISSING)
-        );
-        // Every fixed portal text reaches the client, with checked indices.
-        let mut spec = spec;
-        spec.vpn_portal.as_mut().unwrap().devices[1].groups = vec!["secret-group".into()];
-        spec.network_secret = Some("network-secret".into());
-        let detail = |message: String| {
-            core_plan_error(CoreError::InvalidSpec(message), &spec)
-                .detail(&InstanceId("instance".into()))
-        };
-        let kept = [
-            "vpn_portal requires a nonempty network secret".to_owned(),
-            "vpn_portal.devices supports at most 64 devices".to_owned(),
-            "vpn_portal.listen_socket requires a UDP socket address with a nonzero port".to_owned(),
-            "vpn_portal.devices[1].name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit".to_owned(),
-            "vpn_portal.devices[0].name duplicates another device".to_owned(),
-            "vpn_portal.devices[0].name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens".to_owned(),
-            "vpn_portal.devices[1].virtual_ipv4_cidr requires IPv4 address/prefix".to_owned(),
-            "vpn_portal.devices[1].virtual_ipv4_cidr requires a unique unicast device address".to_owned(),
-            "vpn_portal.devices[1].groups[0] must name a group declared in acl.declares".to_owned(),
-            "vpn_portal.devices[1].groups[0] requires a distinct nonempty group name".to_owned(),
-        ];
-        for message in kept {
-            let detail = detail(message.clone());
-            assert_eq!(detail.code(), ErrorCode::InvalidSpec);
-            assert_eq!(detail.message.matches(&message).count(), 1, "{message}");
-            assert!(!detail.message.contains("secret-group"));
-            assert!(!detail.message.contains("network-secret"));
-        }
-        for other in [
-            "vpn_portal.devices[0].groups[0] must name a group declared in acl.declares".to_owned(),
-            "vpn_portal.devices[1].groups[1] must name a group declared in acl.declares".to_owned(),
-            "vpn_portal.devices[1].groups[0] must name a group declared in acl.declares: secret-group".to_owned(),
-            "vpn_portal requires a nonempty network secret network-secret".to_owned(),
-            format!("vpn_portal.devices[2].{PORTAL_DEVICE_OUTSIDE}"),
-            format!("vpn_portal.devices[+1].{PORTAL_DEVICE_OUTSIDE}"),
-            format!("vpn_portal.devices[1].{PORTAL_DEVICE_OUTSIDE} {address}"),
-            format!("vpn_portal.devices[1].virtual_ipv4_cidr {address} is outside"),
-        ] {
-            let withheld = detail(other);
-            assert!(!withheld.message.contains("vpn_portal"));
-            assert!(!withheld.message.contains("203.0.113.77"));
-            assert!(!withheld.message.contains("secret-group"));
+            assert!(redacted.to_string().contains("acl: <redacted>"));
+            assert!(!redacted.to_string().contains(&marker));
         }
     }
 

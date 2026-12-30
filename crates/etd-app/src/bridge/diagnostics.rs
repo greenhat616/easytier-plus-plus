@@ -5,7 +5,7 @@ use crate::{
     Failure,
     pro::diagnostics::{
         DiagnosticError, DiagnosticGuard, DiagnosticKind, DiagnosticSnapshot, DiagnosticState,
-        catalog_needed, pauses_kind,
+        pauses_kind,
     },
 };
 use etd_client::{ConnectionState, HostClient};
@@ -38,9 +38,6 @@ impl Actor {
             self.stop_diagnostics();
             return;
         };
-        if catalog_needed(&self.store, &intent) {
-            self.load_cores();
-        }
         let Some(guard) = DiagnosticGuard::capture(&self.store, &intent) else {
             self.stop_diagnostics();
             return;

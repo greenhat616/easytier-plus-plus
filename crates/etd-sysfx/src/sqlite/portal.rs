@@ -147,16 +147,6 @@ impl LedgerState {
         if portal.key_generation != entry.generation {
             return Err(PortalError::Stale);
         }
-        if let PortalMutation::Claim {
-            key_generation,
-            device,
-            ..
-        } = &mutation
-            && *key_generation == entry.generation
-            && entry.metadata.consumed.contains(device)
-        {
-            return Err(PortalError::Consumed);
-        }
         if expected != self.revision {
             return Err(LedgerError::Conflict {
                 current: self.revision,
@@ -187,27 +177,23 @@ impl LedgerState {
                     || self.high_water.get(id) != Some(&epoch)
                     || !self.open_generation(id, epoch)
                     || !applied(epoch, EffectKind::Process)
-                    || ![
-                        EffectKind::WinFenceFilter,
-                        EffectKind::LinuxFenceRule,
-                        EffectKind::MacFenceRule,
-                    ]
-                    .into_iter()
-                    .any(|kind| applied(epoch, kind))
-                    || run.inputs.guard != ManagementGuard::Fence
-                    || run.inputs.privilege != Privilege::System
+                    || !match (run.inputs.privilege, run.inputs.guard) {
+                        (Privilege::User, ManagementGuard::Unguarded) => true,
+                        (Privilege::System, ManagementGuard::Fence) => [
+                            EffectKind::WinFenceFilter,
+                            EffectKind::LinuxFenceRule,
+                            EffectKind::MacFenceRule,
+                        ]
+                        .into_iter()
+                        .any(|kind| applied(epoch, kind)),
+                        _ => false,
+                    }
                     || run.inputs.spec_revision != self.spec_revision(id)?
                     || run.inputs.spec.vpn_portal.as_ref() != Some(portal)
                     || !portal.devices.iter().any(|d| d.name == device)
                 {
                     return Err(PortalError::Stale);
                 }
-                self.portals
-                    .get_mut(id)
-                    .ok_or(PortalError::Stale)?
-                    .metadata
-                    .consumed
-                    .insert(device);
             }
             PortalMutation::Rotate {
                 expected_key_generation,

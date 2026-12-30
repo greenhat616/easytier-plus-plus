@@ -75,9 +75,11 @@ fn plan_with_key(
     let mut features =
         classify::configuration_for_privilege(&inputs.spec, profile, inputs.privilege, platform);
     if let Some(key) = key {
-        if inputs.privilege != Privilege::System
-            || inputs.guard != ManagementGuard::Fence
-            || profile.is_none()
+        if !matches!(
+            (inputs.privilege, inputs.guard),
+            (Privilege::System, ManagementGuard::Fence)
+                | (Privilege::User, ManagementGuard::Unguarded)
+        ) || profile.is_none()
         {
             return Err(CoreError::GuardUnavailable(inputs.guard));
         }

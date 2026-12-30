@@ -1118,14 +1118,14 @@ impl HostService for ScriptedService {
             if !duplicate && !script.portal_configs.contains_key(&key) {
                 return Err(rejected(
                     Code::FailedPrecondition,
-                    ErrorCode::PortalConfigConsumed,
+                    ErrorCode::FeatureRejected,
                 ));
             }
             let receipt = commit(script, "ClaimPortalClient", header, body.encode_to_vec())?;
             let config = if duplicate {
                 Vec::new()
             } else {
-                script.portal_configs.remove(&key).unwrap_or_default()
+                script.portal_configs.get(&key).cloned().unwrap_or_default()
             };
             Ok(ClaimPortalClientResponse {
                 receipt: Some(receipt),

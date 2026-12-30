@@ -10,7 +10,6 @@ use crate::{
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::DetailTab,
-    theme,
 };
 use etd_app::{
     StateStore, UserCommand,
@@ -85,13 +84,7 @@ pub(crate) fn watch(
     selected: Option<&PeerSelection>,
 ) -> Option<DiagnosticWatch> {
     let mut watch = DiagnosticWatch::new(id.clone());
-    // Pending intent lets the actor obtain the catalog; it gates every actual query itself.
-    let allowed = |kind| {
-        matches!(
-            diagnostic_available(&m.store, id, kind),
-            Ok(()) | Err(Why::CatalogPending)
-        )
-    };
+    let allowed = |kind| diagnostic_available(&m.store, id, kind).is_ok();
     match m.detail_tab {
         DetailTab::Overview => {
             watch.local_node = allowed(Kind::LocalNode);
@@ -113,69 +106,17 @@ fn reason(why: Why) -> &'static str {
         Why::Role => t!("CC-ui.role"),
         Why::HostUnsupported => t!("CC-ui.host_unsupported"),
         Why::NotRunning => t!("CC-ui.not_running"),
-        Why::CatalogPending => t!("CC-ui.catalog_pending"),
-        Why::CatalogFailed => t!("CC-ui.catalog_failed"),
-        Why::CatalogUnavailable => t!("CC-ui.catalog_unavailable"),
-        Why::CoreUnsupported => t!("CC-ui.core_unsupported"),
     }
 }
 
-fn unavailable(
-    why: Why,
-    instance: &InstanceId,
-    kind: Kind,
-    id: &'static str,
-    controller: &UiController,
-    cx: &App,
-) -> AnyElement {
-    let mut description = reason(why).to_string();
-    if why == Why::CatalogFailed
-        && let etd_app::pro::telemetry::LoadState::Failed(error) =
-            &controller.model.read(cx).store.cores
-    {
-        description.push(' ');
-        description.push_str(&crate::i18n::host::failure(error).summary);
-    }
-    let mut message = div()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap_1()
-        .text_sm()
-        .text_color(theme::text_secondary(cx))
-        .child(status_line(
-            id,
-            "reason",
-            InfoSeverity::Informational,
-            description,
-            cx,
-        ));
-    if why == Why::CatalogFailed {
-        let controller = controller.clone();
-        let instance = instance.clone();
-        message = message.child(action_button(
-            (gpui_kit::ElementId::from(id), "retry"),
-            t!("CC-ui.retry"),
-            BtnStyle::new(ButtonVariant::Default, Size::Small),
-            move |_, _, cx| {
-                let model = controller.model.read(cx);
-                let page = if matches!(kind, Kind::Connections(_)) {
-                    DetailTab::Nodes
-                } else {
-                    DetailTab::Overview
-                };
-                if controller.pro_page_visible(crate::model::Section::Instances, cx)
-                    && model.selected_instance.as_ref() == Some(&instance)
-                    && model.detail_tab == page
-                    && diagnostic_available(&model.store, &instance, kind)
-                        == Err(Why::CatalogFailed)
-                {
-                    controller.send_command(UserCommand::LoadCores);
-                }
-            },
-        ));
-    }
-    message.into_any_element()
+fn unavailable(why: Why, id: &'static str, cx: &App) -> AnyElement {
+    status_line(
+        id,
+        "reason",
+        InfoSeverity::Informational,
+        reason(why).into(),
+        cx,
+    )
 }
 
 fn status_line(
@@ -242,10 +183,7 @@ pub(crate) fn overview(controller: &UiController, cx: &App) -> AnyElement {
         return body
             .child(card("cc-status", t!("CC-ui.title"), cx).child(unavailable(
                 why,
-                id,
-                kinds[0],
                 "cc-status",
-                controller,
                 cx,
             )))
             .into_any_element();
@@ -276,9 +214,7 @@ fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> 
     };
     let mut body = card(key, title, cx);
     if let Err(why) = diagnostic_available(store, id, kind) {
-        return body
-            .child(unavailable(why, id, kind, key, controller, cx))
-            .into_any_element();
+        return body.child(unavailable(why, key, cx)).into_any_element();
     }
     let epoch = store
         .instance(id)
@@ -371,6 +307,85 @@ fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> 
     );
     body.child(rows::contents(kind, sample, viewer, scope.into(), cx))
         .into_any_element()
+}
+
+pub(super) fn node_details(
+    controller: &UiController,
+    peer: u32,
+    cx: &App,
+) -> Vec<(SharedString, SharedString)> {
+    use etd_app::pro::diagnostics::DiagnosticPayload;
+    let m = controller.model.read(cx);
+    let Some(choice) = controller
+        .diagnostic_peer()
+        .filter(|s| s.peer == peer && s.current(m))
+    else {
+        return vec![];
+    };
+    let Some(snapshot) = m
+        .store
+        .diagnostics
+        .as_ref()
+        .filter(|s| s.instance == choice.instance && s.epoch == choice.epoch)
+    else {
+        return vec![];
+    };
+    let Some(State::Ready(sample)) = snapshot.states.get(&Kind::Connections(peer)) else {
+        return vec![];
+    };
+    let DiagnosticPayload::Connections(list) = &sample.payload else {
+        return vec![];
+    };
+    list.items
+        .iter()
+        .filter(|r| r.peer_id == peer && sample.epoch == choice.epoch)
+        .map(|r| {
+            let bytes = |n: Option<u64>| n.map_or_else(|| "—".into(), super::traffic::format_bytes);
+            let latency = r.latency_us.map_or_else(
+                || "—".into(),
+                |us| {
+                    t!(
+                        "CC-ui.latency_ms",
+                        value = format!("{:.1}", us as f64 / 1000.)
+                    )
+                },
+            );
+            (
+                r.protocol.clone().into(),
+                format!(
+                    "{} → {} · {} · ↓ {} ↑ {}",
+                    rows::socket(r.local.as_ref()),
+                    rows::socket(r.remote.as_ref()),
+                    latency,
+                    bytes(r.rx_bytes),
+                    bytes(r.tx_bytes)
+                )
+                .into(),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn node_selection(
+    controller: &UiController,
+    rows: &[crate::pages::simple::members::MemberRow],
+    cx: &App,
+) -> Option<crate::kit::table::RowSelected> {
+    let m = controller.model.read(cx);
+    let id = m.selected_instance.as_ref()?;
+    diagnostic_available(&m.store, id, CONNECTIONS_PROBE).ok()?;
+    let choices: Vec<_> = rows
+        .iter()
+        .map(|row| PeerSelection::capture(m, id, row.node.peer_id))
+        .collect();
+    let controller = controller.clone();
+    Some(Rc::new(move |index, cx| {
+        if let Some(Some(choice)) = choices.get(index)
+            && choice.current(controller.model.read(cx))
+        {
+            controller.select_diagnostic_peer(choice.clone(), cx);
+        }
+    }))
 }
 
 pub(crate) fn connections(controller: &UiController, cx: &App) -> AnyElement {
