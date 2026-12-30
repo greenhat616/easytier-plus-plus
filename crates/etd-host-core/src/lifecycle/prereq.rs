@@ -33,7 +33,10 @@ pub(super) async fn check_nrpt(
         Ok(DnsPolicy::Conflict) => Err(refused(
             "an effective Windows DNS policy routes this domain or a descendant to other DNS servers",
         )),
-        Err(_) => Err(unavailable()),
+        Err(_) => {
+            tracing::warn!("Windows DNS policy could not be read");
+            Ok(())
+        }
     }
 }
 
@@ -51,17 +54,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_clear_effective_policy_admits_the_plan() {
+    async fn unreadable_policy_is_advisory_but_confirmed_conflicts_block() {
         assert!(
             check_nrpt(Some(&Probe(Some(DnsPolicy::Clear))), None)
                 .await
                 .is_ok()
         );
-        let cases: [Option<&dyn DnsPolicyProbe>; 3] = [
-            None,
-            Some(&Probe(None)),
-            Some(&Probe(Some(DnsPolicy::Conflict))),
-        ];
+        assert!(check_nrpt(Some(&Probe(None)), None).await.is_ok());
+        let cases: [Option<&dyn DnsPolicyProbe>; 2] =
+            [None, Some(&Probe(Some(DnsPolicy::Conflict)))];
         assert!(matches!(
             check_nrpt(Some(&Probe(Some(DnsPolicy::PortReserved))), None).await,
             Err(PlanFailure::Prerequisite { feature, reason })

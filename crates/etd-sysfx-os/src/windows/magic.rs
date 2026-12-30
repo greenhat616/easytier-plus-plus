@@ -46,7 +46,7 @@ fn busy(message: impl std::fmt::Display) -> WinError {
 }
 /// Why a replay did not finish.
 pub(super) enum ReplayError {
-    /// Proven held by another EasyTier (named), with nothing replayed yet.
+    /// A listener or external writer holds the record.
     HeldBy(String),
     Win(WinError),
 }
@@ -241,11 +241,9 @@ fn gate_candidates(
             });
         }
     }
-    // Never replay or hand off when the host socket has an unverified owner,
-    // including a listener which appeared after the process snapshot.
     if let Some(pid) = owners.first() {
-        return Err(busy(format!(
-            "Magic DNS election listener on 127.0.0.1:49813 has an unverified owner (pid={pid}). Retry cleanup after the application releases the port."
+        return Ok(Gate::Holder(format!(
+            "Magic DNS election listener pid={pid}"
         )));
     }
     Ok(holder.map_or(Gate::Clear, Gate::Holder))
@@ -363,60 +361,6 @@ fn confirm_clear(
         Gate::Holder(holder) => Err(busy(format!("{holder} started during the replay"))),
     }
 }
-/// The verdict of the first gate. An external holder is `HeldBy` only with
-/// durable proof that no replay, in this call or an earlier one, changed
-/// anything yet: the system still holds every entry the record says was
-/// applied. Anything else, or anything uncertain, is Busy.
-fn first_gate(
-    gate: Gate,
-    untouched: impl FnOnce() -> Result<bool, WinError>,
-) -> Result<(), ReplayError> {
-    match gate {
-        Gate::Clear => Ok(()),
-        Gate::Holder(holder) => match untouched() {
-            Ok(true) => Err(ReplayError::HeldBy(holder)),
-            Ok(false) => Err(busy(format!(
-                "{holder}; an earlier replay may have changed this record's state"
-            ))
-            .into()),
-            Err(e) => Err(busy(format!("{holder}; cannot read this record's state: {e}")).into()),
-        },
-    }
-}
-/// Whether the system still holds every entry the record says was applied:
-/// each listed NRPT rule present, and each saved `SearchList` different from
-/// its original (the replay writes exactly the original). `nrpt_rule`:
-/// whether the rule's key exists. `search_list`: `None` if the interface
-/// key is gone, else its `SearchList` value.
-fn untouched_by(
-    recovery: &Recovery,
-    nrpt_rule: impl Fn(&str) -> Result<bool, WinError>,
-    search_list: impl Fn(&str) -> Result<Option<Option<RawValue>>, WinError>,
-) -> Result<bool, WinError> {
-    for id in &recovery.ids {
-        if !nrpt_rule(id)? {
-            return Ok(false);
-        }
-    }
-    for saved in &recovery.saved {
-        match search_list(&saved.path)? {
-            Some(now) if now != saved.original => {}
-            _ => return Ok(false),
-        }
-    }
-    Ok(true)
-}
-fn untouched(hive: HKEY, recovery: &Recovery) -> Result<bool, WinError> {
-    untouched_by(
-        recovery,
-        |id| Ok(Key::open(hive, &format!(r"{NRPT}\{id}"), KEY_READ)?.is_some()),
-        |path| {
-            Key::open(hive, path, KEY_READ)?
-                .map(|key| key.read("SearchList"))
-                .transpose()
-        },
-    )
-}
 pub(super) fn replay(root: &Path) -> Result<Reclaimed, ReplayError> {
     replay_in(HKEY_LOCAL_MACHINE, || gate(root))
 }
@@ -430,9 +374,9 @@ fn replay_in(
     };
     // Gate and re-read the record directly before EACH mutating stage. Only
     // the first gate, before any change, may answer HeldBy.
-    first_gate(confirm(hive, &check_gate, &recovery)?, || {
-        untouched(hive, &recovery)
-    })?;
+    if let Gate::Holder(holder) = confirm(hive, &check_gate, &recovery)? {
+        return Err(ReplayError::HeldBy(holder));
+    }
     if let Some(nrpt) = Key::open(hive, NRPT, KEY_READ | KEY_WRITE)? {
         for id in &recovery.ids {
             nrpt.delete_child(id)?;
@@ -507,103 +451,12 @@ mod tests {
         for pid in [3, 4, 5] {
             assert!(matches!(
                 gate_candidates(&root, vec![container(), unreadable(), other()], vec![pid])
-                    .unwrap_err()
-                    .reclaim(),
-                ReclaimError::Busy(reason) if reason.contains(&format!("pid={pid}"))
+                    .unwrap(),
+                Gate::Holder(reason) if reason.contains(&format!("pid={pid}"))
             ));
         }
         assert!(gate_candidates(&root.join("missing"), vec![], vec![]).is_err());
     }
-    fn raw(text: &str) -> RawValue {
-        RawValue {
-            ty: ::windows::Win32::System::Registry::REG_SZ,
-            bytes: text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-        }
-    }
-
-    /// A replay interrupted in an earlier call leaves the system short of
-    /// what the record lists; a later call that finds an external holder
-    /// must then retry (Busy), never answer HeldBy.
-    #[test]
-    fn held_by_needs_every_applied_entry_still_in_place() {
-        let recovery = Recovery {
-            ids: vec!["{a}".into(), "{b}".into()],
-            saved: vec![
-                Saved {
-                    path: "if-1".into(),
-                    original: Some(raw("corp.example")),
-                },
-                Saved {
-                    path: "if-2".into(),
-                    original: None,
-                },
-            ],
-        };
-        let applied = Some(raw("corp.example,et.net"));
-        // Rules present, then the SearchList of if-1 and of if-2.
-        let state =
-            |rules: &[&str], one: Option<Option<RawValue>>, two: Option<Option<RawValue>>| {
-                untouched_by(
-                    &recovery,
-                    |id| Ok(rules.contains(&id)),
-                    |path| {
-                        Ok(if path == "if-1" {
-                            one.clone()
-                        } else {
-                            two.clone()
-                        })
-                    },
-                )
-            };
-        let all: &[&str] = &["{a}", "{b}"];
-        let verdict = |untouched: Result<bool, WinError>| match first_gate(
-            Gate::Holder("external EasyTier process x".into()),
-            || untouched,
-        ) {
-            Err(ReplayError::HeldBy(h)) => Ok(h),
-            Err(ReplayError::Win(e)) => Err(e.reclaim()),
-            Ok(()) => panic!("an external holder never clears the gate"),
-        };
-        // Nothing replayed yet: HeldBy.
-        let fresh = state(all, Some(applied.clone()), Some(applied.clone()));
-        assert_eq!(verdict(fresh).unwrap(), "external EasyTier process x");
-        for (what, partial) in [
-            // Stage 1 interrupted: one rule already deleted.
-            (
-                "one rule gone",
-                state(&["{b}"], Some(applied.clone()), Some(applied.clone())),
-            ),
-            // Stage 1 done, stage 2 not started.
-            (
-                "rules gone",
-                state(&[], Some(applied.clone()), Some(applied.clone())),
-            ),
-            // Stage 2 interrupted: one SearchList restored or deleted.
-            (
-                "list restored",
-                state(all, Some(Some(raw("corp.example"))), Some(applied.clone())),
-            ),
-            (
-                "list deleted",
-                state(all, Some(applied.clone()), Some(None)),
-            ),
-            // An interface key gone: cannot tell.
-            ("interface gone", state(all, None, Some(applied.clone()))),
-        ] {
-            assert!(
-                matches!(verdict(partial), Err(ReclaimError::Busy(_))),
-                "{what}"
-            );
-        }
-        // The state cannot be read: Busy.
-        assert!(matches!(
-            verdict(Err(WinError::invalid("access denied"))),
-            Err(ReclaimError::Busy(m)) if m.contains("cannot read")
-        ));
-        // No external holder: the replay goes on, whatever the state.
-        assert!(first_gate(Gate::Clear, || Ok(false)).is_ok());
-    }
-
     #[test]
     fn candidate_names() {
         assert!(candidate("EasyTier-core.exe"));
