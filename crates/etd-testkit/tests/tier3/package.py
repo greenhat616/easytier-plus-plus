@@ -248,6 +248,7 @@ def failed_first_install(service, msi):
     try:
         result = msiexec("/i", msi, "install-refused")
         assert result.returncode == 1603, f"msiexec exited {result.returncode}"
+        failed_action("install-refused", "PrepareService")
         assert marker.read_text(encoding="utf-8") == "not ours"
         assert sorted(p.name for p in foreign.iterdir()) == ["foreign.txt"], list(foreign.iterdir())
         assert not products(), products()

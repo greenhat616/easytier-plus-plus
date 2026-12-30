@@ -34,7 +34,10 @@ def blocked():
         parts = pieces.setdefault((call, seq, stream), [None] * int(total))
         parts[int(part)-1] = data
     records = [json.loads(base64.b64decode(b"".join(parts))) for parts in pieces.values()]
-    assert {int(r["record"]) for r in records if r["kind"] == "firewall"} == {777, 778}
+    firewall = {int(r["record"]) for r in records if r["kind"] == "firewall"}
+    # Show only diagnostic IDs and action names, never the full MSI command.
+    failures = re.findall(rb"CustomAction (\w+) returned actual error code", lines)
+    assert firewall == {777, 778}, (firewall, failures)
     assert any(r["kind"] == "end" and r["code"] == 9 for r in records)
     assert not products()
     # Require the first frame to reach the GUI before the controlled child exits.

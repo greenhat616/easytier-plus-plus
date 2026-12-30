@@ -160,11 +160,11 @@
     <!-- Check the proposed directory while the old product still owns its
          registration. Only the checked private claim crosses early removal. -->
     <SetProperty Id="WixQuietExecCmdLine" Action="SetInspectTarget" Sequence="execute" Before="InspectTarget"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$EtdInspect=1; $EtdPrior='[EtdPrior]'; $EtdTargetHex='[EtdTargetHex]'; $EtdRemoving='[EtdRemoving]'; &amp; ([\[]scriptblock[\]]::Create([\[]Text.Encoding[\]]::Unicode.GetString([\[]Convert[\]]::FromBase64String('$(ValidateTarget)'))))&quot;" />
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand [EtdInspectPrefix]$(ValidateTarget)" />
     <CustomAction Id="InspectTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec" Execute="immediate" Return="check" />
     <SetProperty Id="ValidateTarget" Sequence="execute" Before="ValidateTarget"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$EtdPrior='[EtdPrior]'; $EtdTargetHex='[EtdTargetHex]'; $EtdRemoving='[EtdRemoving]'; &amp; ([\[]scriptblock[\]]::Create([\[]Text.Encoding[\]]::Unicode.GetString([\[]Convert[\]]::FromBase64String('$(ValidateTarget)'))))&quot;" />
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand [EtdValidatePrefix]$(ValidateTarget)" />
     <CustomAction Id="ValidateTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
     <SetProperty Id="StopPackage" Sequence="execute" Before="StopPackage"

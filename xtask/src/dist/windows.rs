@@ -512,6 +512,8 @@ mod tests {
             r#"Action="EncodeTarget" Before="SetInspectTarget""#,
             r#"Action="SetInspectTarget" Sequence="execute" Before="InspectTarget""#,
             r#"Action="InspectTarget" Before="InstallInitialize""#,
+            "-EncodedCommand [EtdInspectPrefix]$(ValidateTarget)",
+            "-EncodedCommand [EtdValidatePrefix]$(ValidateTarget)",
             r#"Action="StopPackage" Before="StopServices""#,
             r#"Action="CleanupRuntime" Before="DeleteServices""#,
             r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE""#,
