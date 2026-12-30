@@ -126,7 +126,7 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
         root: temp.path().into(),
     };
     // A live listener with unresolved identity preserves the record and rules.
-    assert!(matches!(adapter.run(&[73]), Err(ReclaimError::HeldBy(_))));
+    assert!(matches!(adapter.run(&[73]), Err(ReclaimError::Busy(_))));
     assert!(load(hive.0).unwrap().is_some());
     assert!(ids.iter().all(|id| rule_present(id)));
     // A peer image that cannot be resolved here owns no local listener.
