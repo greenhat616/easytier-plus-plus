@@ -355,15 +355,10 @@ def verify_shared_driver_purge(service, baseline, stopped, inventory, foreign_ke
     if delta:
         print(f"post-purge native differences: {sorted(delta)}", flush=True)
     assert report and int(report[2]) == len(names) + len(interfaces) and int(report[3]) == 0
-    if interfaces:
-        # The same-prefix tunnel belongs to the fixture. Purge cannot
-        # declare completion while this non-driver candidate is present.
-        assert result.returncode and "reclaim incomplete" in result.stderr
-        for name, guid in interfaces.items():
-            assert native_interface_guid(after.rows["interface", name]["index"]) == guid
-    else:
-        assert result.returncode == 0, f"standalone purge exited {result.returncode}"
-        assert_driver_notice(result.stdout, service.retained_drivers)
+    assert result.returncode == 0, f"standalone purge exited {result.returncode}"
+    for name, guid in interfaces.items():
+        assert native_interface_guid(after.rows["interface", name]["index"]) == guid
+    assert_driver_notice(result.stdout, service.retained_drivers)
     assert not delta, f"post-purge native differences: {sorted(delta)}"
 
 
