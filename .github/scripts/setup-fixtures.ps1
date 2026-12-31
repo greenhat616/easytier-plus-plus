@@ -2,6 +2,15 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:ETD_G2_CI -ne '1') { throw 'hosted CI only' }
+# Only the unsigned BLOCK build references this fixed, protected child.
+cargo build --locked --release --manifest-path tools/msi-ca/Cargo.toml --target-dir target --features ci-block --bin setup-block
+$fixture = New-Item -Type Directory (Join-Path $env:ProgramFiles 'EasytierSetupFixture')
+$child = Copy-Item target/release/setup-block.exe -Destination $fixture.FullName -PassThru
+foreach ($item in $fixture, $child) {
+    $acl = Get-Acl -LiteralPath $item.FullName
+    $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    Set-Acl -LiteralPath $item.FullName -AclObject $acl
+}
 $dir = New-Item -Type Directory (Join-Path $env:RUNNER_TEMP 'setup-test')
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Disposable Setup CI' -CertStoreLocation Cert:\CurrentUser\My
 $public = Export-Certificate -Cert $cert -FilePath "$dir\ci.cer"

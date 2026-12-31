@@ -119,6 +119,7 @@ fn render(
     payload_dir: &str,
     icon: &str,
     skills: &str,
+    images: &str,
 ) -> Result<String> {
     let mut components = String::new();
     let mut ids = BTreeSet::new();
@@ -135,7 +136,14 @@ fn render(
             escape(&source)
         );
     }
+    let actions = std::path::absolute(payload.out.join("msi_ca.dll"))?;
     let values = [
+        (
+            "@ACTIONS@",
+            escape(actions.to_str().context("action path is not UTF-8")?),
+        ),
+        ("@CORE_FILES@", escape(&payload.core_files.join(","))),
+        ("@IMAGES@", escape(images)),
         ("@VERSION@", escape(&msi_version(&payload.version)?)),
         ("@RANK@", service_rank(&payload.version)?),
         ("@PAYLOAD@", escape(payload_dir)),
@@ -166,7 +174,7 @@ fn pe_subsystem(image: &[u8]) -> Result<u16> {
     Ok(u16::from_le_bytes(image[offset..offset + 2].try_into()?))
 }
 
-fn subsystem_offset(image: &[u8]) -> Result<usize> {
+fn pe_header(image: &[u8]) -> Result<usize> {
     let field = |at: usize, len: usize| image.get(at..at + len).context("truncated PE image");
     ensure!(field(0, 2)? == b"MZ", "not a PE image");
     let pe = u32::from_le_bytes(field(0x3c, 4)?.try_into()?) as usize;
@@ -174,7 +182,11 @@ fn subsystem_offset(image: &[u8]) -> Result<usize> {
     // Signature (4) + file header (20); Subsystem is at 68 in the optional
     // header for both PE32 and PE32+.
     field(pe + 24 + 68, 2)?;
-    Ok(pe + 24 + 68)
+    Ok(pe)
+}
+
+fn subsystem_offset(image: &[u8]) -> Result<usize> {
+    Ok(pe_header(image)? + 24 + 68)
 }
 
 const GUI_SUBSYSTEM: u16 = 2;
@@ -247,8 +259,30 @@ pub(super) fn setup(
     Ok(())
 }
 
+fn check_actions(image: &[u8], arch: &str, allow_fixture: bool) -> Result<()> {
+    let pe = pe_header(image)?;
+    let machine = u16::from_le_bytes(image[pe + 4..pe + 6].try_into()?);
+    let flags = u16::from_le_bytes(image[pe + 22..pe + 24].try_into()?);
+    ensure!(
+        matches!((arch, machine), ("x64", 0x8664) | ("arm64", 0xaa64)) && flags & 0x2000 != 0,
+        "wrong MSI action DLL architecture"
+    );
+    const MARKER: &[u8] = b"ETD-CI-BLOCK-FIXTURE";
+    ensure!(
+        allow_fixture || !image.windows(MARKER.len()).any(|w| w == MARKER),
+        "test action DLL rejected"
+    );
+    Ok(())
+}
+
 /// Render the package definition and, unless `dry_run`, build the MSI.
-pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<Option<PathBuf>> {
+pub(super) fn package(
+    root: &Path,
+    target: &Path,
+    payload: &Payload,
+    dry_run: bool,
+    hook: super::sign::SignHook,
+) -> Result<Option<PathBuf>> {
     let (file_arch, wix_arch) = arch(&payload.triple)?;
     let dir = std::path::absolute(&payload.dir)?;
     let dir = dir.to_str().context("payload path is not UTF-8")?;
@@ -274,7 +308,16 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
     let template = fs::read_to_string(root.join(TEMPLATE)).context(TEMPLATE)?;
     fs::write(payload.dir.join("package-managed-service"), [])?;
     let source = payload.out.join("Product.wxs");
-    fs::write(&source, render(&template, payload, dir, icon, skills)?)?;
+    // Pin the exact staged bytes, including any signatures, before MSI consumes them.
+    let images = format!(
+        "{}|{}",
+        crate::fetch_cores::sha256(&fs::read(payload.dir.join("edpp-host.exe"))?),
+        crate::fetch_cores::sha256(&fs::read(payload.dir.join("edpp-ctl.exe"))?)
+    );
+    fs::write(
+        &source,
+        render(&template, payload, dir, icon, skills, &images)?,
+    )?;
     println!("rendered {}", source.display());
     if dry_run {
         return Ok(None);
@@ -284,22 +327,22 @@ pub(super) fn package(root: &Path, payload: &Payload, dry_run: bool) -> Result<O
         "building an MSI needs Windows and wix {WIX_VERSION}; use --dry-run elsewhere"
     );
     check_wix()?;
-    fs::write(
-        payload.out.join("target.js"),
-        include_str!("../../../packaging/windows/target.js")
-            .replace("@CORE_VERSION@", &payload.core_version),
+    // Sign a private staging copy, never the build artifact reused by unsigned tests.
+    let build = if payload.triple == crate::fetch_cores::host_triple()? {
+        target.to_owned()
+    } else {
+        target.join(&payload.triple)
+    };
+    let image = fs::read(build.join("release/msi_ca.dll"))
+        .context("build tools/msi-ca into the same target directory first")?;
+    check_actions(
+        &image,
+        wix_arch,
+        payload.test_build && hook == super::sign::SignHook::None,
     )?;
-    let mut build_actions = powershell_script(root, "packaging/windows/build-actions.ps1")?;
-    let status = build_actions
-        .arg("-CoreVersion")
-        .arg(&payload.core_version)
-        .arg("-CoreFiles")
-        .arg(payload.core_files.join(","))
-        .arg("-OutputFile")
-        .arg(payload.out.join("ServiceActions.wxi"))
-        .status()
-        .context("cannot embed service actions")?;
-    ensure!(status.success(), "embedding MSI service actions failed");
+    let actions = payload.out.join("msi_ca.dll");
+    fs::write(&actions, image)?;
+    super::sign::run(hook, &actions)?;
     let msi = payload
         .out
         .join(format!("easytierpp-{}-{file_arch}.msi", payload.version));
@@ -438,11 +481,14 @@ mod tests {
             r"C:\b & c\payload",
             r"C:\r\app.ico",
             r"C:\r\skills",
+            "host|ctl",
         )
         .unwrap();
         assert!(text.contains(r#"<Icon Id="ProductIcon" SourceFile="C:\r\app.ico" />"#));
         assert!(text.contains(r#"<Property Id="ARPPRODUCTICON" Value="ProductIcon" />"#));
         assert!(text.contains(r#"Version="0.2.3""#), "{text}");
+        assert!(text.contains(r#"Id="EtdImages" Value="host|ctl""#));
+        assert!(text.contains(r#"Id="EtdBundle" Value="2.7.1,easytier-core.exe,Packet.dll,WinDivert64.sys,wintun.dll""#));
         assert!(text.contains(r#"Name="2.7.1""#));
         assert!(text.contains(r#"Source="C:\b &amp; c\payload\edpp-host.exe""#));
         assert!(text.contains(r#"Source="C:\r\skills\edpp-ctl\SKILL.md""#));
@@ -487,7 +533,7 @@ mod tests {
 
     #[test]
     fn msi_does_not_create_the_hosts_private_boot_marker_parent() {
-        let actions = include_str!("../../../packaging/windows/service.ps1");
+        let actions = include_str!("../../../tools/msi-ca/src/win32/machine.rs");
         for source in [template().as_str(), actions] {
             let source = source.to_ascii_lowercase();
             assert!(!source.contains(r"software\easytierpp\"));
@@ -509,11 +555,9 @@ mod tests {
             r#"Action="RollbackManual" Before="PrepareService""#,
             r#"Action="PrepareService" Before="ValidateTarget""#,
             r#"Action="ValidateTarget" Before="StopPackage""#,
-            r#"Action="EncodeTarget" Before="SetInspectTarget""#,
-            r#"Action="SetInspectTarget" Sequence="execute" Before="InspectTarget""#,
             r#"Action="InspectTarget" Before="InstallInitialize""#,
-            "-EncodedCommand [EtdInspectPrefix]$(ValidateTarget)",
-            "-EncodedCommand [EtdValidatePrefix]$(ValidateTarget)",
+            r#"<Binary Id="ServiceActions" SourceFile="@ACTIONS@""#,
+            r#"Id="InspectTarget" BinaryRef="ServiceActions" DllEntry="InspectTarget""#,
             r#"Action="StopPackage" Before="StopServices""#,
             r#"Action="CleanupRuntime" Before="DeleteServices""#,
             r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE""#,
@@ -526,6 +570,13 @@ mod tests {
             assert!(text.contains(required), "{required}");
         }
         for retired in [
+            "WixQuietExec",
+            "powershell.exe",
+            "sc.exe",
+            "Script=",
+            "-EncodedCommand",
+            "GZipStream",
+            "scriptblock::Create",
             "RequireRollback",
             "MsiPreflight",
             "CheckInstalledRank",
@@ -543,7 +594,10 @@ mod tests {
                 continue;
             }
             assert!(definition.contains(r#"Impersonate="no""#));
-            assert!(definition.contains(r#"DllEntry="WixQuietExec""#));
+            let name = definition.split('"').nth(1).unwrap();
+            assert!(
+                definition.contains(&format!(r#"BinaryRef="ServiceActions" DllEntry="{name}""#))
+            );
             assert_eq!(
                 definition.contains(r#"Return="ignore""#),
                 definition.contains(r#"Id="CleanupRuntime""#)
@@ -687,11 +741,12 @@ mod tests {
             r"C:\Users\me@example\payload",
             "i@c.ico",
             r"C:\Users\me@example\skills",
+            "host|ctl",
         )
         .unwrap();
         assert!(text.contains(r"C:\Users\me@example\payload\edpp-host.exe"));
         let broken = template().replace("@CORE_VERSION@", "@CORE_VERSIONS@");
-        assert!(render(&broken, &payload(), "C:\\p", "i.ico", "C:\\s").is_err());
+        assert!(render(&broken, &payload(), "C:\\p", "i.ico", "C:\\s", "host|ctl").is_err());
     }
 
     #[test]
@@ -706,6 +761,22 @@ mod tests {
         assert_eq!(pe_subsystem(&image).unwrap(), 3);
         assert!(pe_subsystem(&image[..0x90]).is_err());
         assert!(pe_subsystem(b"not a program").is_err());
+    }
+
+    #[test]
+    fn action_dll_must_match_the_target_and_exclude_the_block_fixture() {
+        let mut image = vec![0; 512];
+        image[..2].copy_from_slice(b"MZ");
+        image[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        image[0x80..0x84].copy_from_slice(b"PE\0\0");
+        image[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        assert!(check_actions(&image, "x64", false).is_err());
+        image[0x96..0x98].copy_from_slice(&0x2000u16.to_le_bytes());
+        check_actions(&image, "x64", false).unwrap();
+        assert!(check_actions(&image, "arm64", true).is_err());
+        image.extend_from_slice(b"ETD-CI-BLOCK-FIXTURE");
+        assert!(check_actions(&image, "x64", false).is_err());
+        check_actions(&image, "x64", true).unwrap();
     }
 
     #[test]
@@ -724,6 +795,6 @@ mod tests {
     fn colliding_bundle_identifiers_are_refused() {
         let mut payload = payload();
         payload.core_files = vec!["a-b.dll".into(), "a_b.dll".into()];
-        assert!(render(&template(), &payload, "C:\\p", "i.ico", "C:\\s").is_err());
+        assert!(render(&template(), &payload, "C:\\p", "i.ico", "C:\\s", "host|ctl").is_err());
     }
 }

@@ -79,6 +79,7 @@ wix extension add -g WixToolset.Util.wixext/7.0.1
 wix extension add -g WixToolset.UI.wixext/7.0.1
 cargo build --release -p etd-ui -p etd-host -p etd-ctl
 cargo xtask fetch-cores --target host
+cargo build --locked --release --manifest-path tools/msi-ca/Cargo.toml --target-dir target
 cargo xtask dist        # target\dist\x86_64-pc-windows-msvc\easytier-desktop-<version>-x86_64.msi
 ```
 
@@ -142,6 +143,11 @@ elevated prompt; from a non-elevated one Windows Installer drops it, and a stand
 user's elevated (policy) install cannot pass it.
 
 ### Custom actions
+
+Build the [native actions](../../tools/msi-ca/README.md) in the same Cargo target
+directory as the product. The signing hook signs a staging copy of the DLL
+before WiX embeds it in the Binary table. The package records SHA-256 digests
+of the staged host and CLI for verification before invoking them.
 
 Windows Installer stops the old packaged service through ServiceControl. A
 verified legacy CLI installation is removed with its own uninstaller, which

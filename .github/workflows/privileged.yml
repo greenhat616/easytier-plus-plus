@@ -18,6 +18,7 @@ on:
       - 'crates/**'
       - 'xtask/**'
       - 'tools/msi-bootstrapper/**'
+      - 'tools/msi-ca/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.gitmodules'
@@ -36,6 +37,7 @@ on:
       - 'crates/**'
       - 'xtask/**'
       - 'tools/msi-bootstrapper/**'
+      - 'tools/msi-ca/**'
       - 'packaging/**'
       - 'Cargo.*'
       - '.gitmodules'
@@ -259,9 +261,10 @@ jobs:
           }
           foreach ($package in $packages) {
             $name, $version = $package
-            if ($name -eq 'BLOCK') { ./.github/scripts/setup-block.ps1 }
-            # The running Host must report the version being replaced.
             $env:ETD_BUILD_VERSION = $version
+            $options = @()
+            if ($name -eq 'BLOCK') { $options = @('--features', 'ci-block') }
+            cargo build --locked --release --manifest-path tools/msi-ca/Cargo.toml --target-dir target @options
             cargo build --locked -p etd-host --features etd-sysfx-os/ci-test-fixtures
             $bin = Join-Path $env:RUNNER_TEMP "msi-bin-$name"
             New-Item -ItemType Directory -Force $bin | Out-Null

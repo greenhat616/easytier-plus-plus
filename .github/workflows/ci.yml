@@ -30,9 +30,17 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           tools: cargo-deny cargo-nextest python
-      - name: Check legacy cleanup projections
-        shell: powershell
-        run: ./.github/scripts/test-setup-diagnostics.ps1
+      - name: Check native Windows Installer actions
+        working-directory: tools/msi-ca
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          python check-boundaries.py
+          cargo nextest run --locked --lib
+          cargo deny --locked check
+          cargo build --locked --release
+          python ../../.github/scripts/check-pe-loadflags.py target/release/msi_ca.dll
       - name: Check standalone Setup
         working-directory: tools/msi-bootstrapper
         run: |

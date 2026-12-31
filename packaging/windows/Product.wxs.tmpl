@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <?include ServiceActions.wxi?>
   <Package Name="Easytier++" Manufacturer="Easytier++" Version="@VERSION@"
            UpgradeCode="89AB7D73-819C-4BB3-BA52-DCB90C01C4ED" Scope="perMachine"
            Language="!(loc.ProductLanguage)">
@@ -147,57 +146,33 @@
     <!-- The outgoing native MSI stops its own service during early major
          removal. Older packages skip their self-uninstall on upgrade, leaving
          their separate protected images available to PrepareService. -->
-    <SetProperty Id="RollbackAuto" Sequence="execute" Before="RollbackAuto"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(RollbackAuto)" />
-    <CustomAction Id="RollbackAuto" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="rollback" Impersonate="no" Return="check" />
-    <SetProperty Id="RollbackManual" Sequence="execute" Before="RollbackManual"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(RollbackManual)" />
-    <CustomAction Id="RollbackManual" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="rollback" Impersonate="no" Return="check" />
-    <SetProperty Id="PrepareService" Sequence="execute" Before="PrepareService"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(PrepareService)" />
-    <CustomAction Id="PrepareService" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="EncodeTarget" Execute="immediate" Script="jscript"
-                  ScriptSourceFile="$(sys.SOURCEFILEDIR)target.js" Return="check" />
-    <!-- Check the proposed directory while the old product still owns its
-         registration. Only the checked private claim crosses early removal. -->
-    <SetProperty Id="WixQuietExecCmdLine" Action="SetInspectTarget" Sequence="execute" Before="InspectTarget"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand [EtdInspectPrefix]$(ValidateTarget)" />
-    <CustomAction Id="InspectTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="immediate" Return="check" />
-    <SetProperty Id="ValidateTarget" Sequence="execute" Before="ValidateTarget"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand [EtdValidatePrefix]$(ValidateTarget)" />
-    <CustomAction Id="ValidateTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
-    <SetProperty Id="StopPackage" Sequence="execute" Before="StopPackage"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(StopPackage)" />
-    <CustomAction Id="StopPackage" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
-    <SetProperty Id="CleanupRuntime" Sequence="execute" Before="CleanupRuntime"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(CleanupRuntime)" />
-    <CustomAction Id="CleanupRuntime" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
-    <SetProperty Id="ProtectPayload" Sequence="execute" Before="ProtectPayload"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(ProtectPayload)" />
-    <CustomAction Id="ProtectPayload" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
-    <SetProperty Id="VerifyServing" Sequence="execute" Before="VerifyServing"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(VerifyServing)" />
-    <CustomAction Id="VerifyServing" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
-    <SetProperty Id="RestoreStart" Action="SetAutoStart" Sequence="execute" Before="RestoreStart"
-                 Condition="ETD_SERVICE_START = &quot;#2&quot;"
-                 Value="&quot;[System64Folder]sc.exe&quot; config edpp-host start= auto" />
-    <SetProperty Id="RestoreStart" Action="SetManualStart" Sequence="execute" Before="RestoreStart"
-                 Condition="ETD_SERVICE_START = &quot;#3&quot;"
-                 Value="&quot;[System64Folder]sc.exe&quot; config edpp-host start= demand" />
-    <SetProperty Id="RestoreStart" Action="SetDisabledStart" Sequence="execute" Before="RestoreStart"
-                 Condition="ETD_SERVICE_START = &quot;#4&quot;"
-                 Value="&quot;[System64Folder]sc.exe&quot; config edpp-host start= disabled" />
-    <CustomAction Id="RestoreStart" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+    <!-- The immediate action checks the costed directories against HKLM
+         before early removal. Only private data crosses the transaction. -->
+    <Binary Id="ServiceActions" SourceFile="@ACTIONS@" />
+    <Property Id="EtdBundle" Value="@CORE_VERSION@,@CORE_FILES@" />
+    <Property Id="EtdImages" Value="@IMAGES@" />
+    <CustomAction Id="InspectTarget" BinaryRef="ServiceActions" DllEntry="InspectTarget"
+                  Execute="immediate" Return="check" />
+    <CustomAction Id="RollbackAuto" BinaryRef="ServiceActions" DllEntry="RollbackAuto"
+                  Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="RollbackManual" BinaryRef="ServiceActions" DllEntry="RollbackManual"
+                  Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="PrepareService" BinaryRef="ServiceActions" DllEntry="PrepareService"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="ValidateTarget" BinaryRef="ServiceActions" DllEntry="ValidateTarget"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="StopPackage" BinaryRef="ServiceActions" DllEntry="StopPackage"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="CleanupRuntime" BinaryRef="ServiceActions" DllEntry="CleanupRuntime"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="ProtectPayload" BinaryRef="ServiceActions" DllEntry="ProtectPayload"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="RestoreStart" Sequence="execute" Before="RestoreStart"
+                 Value="[ETD_SERVICE_START]" />
+    <CustomAction Id="RestoreStart" BinaryRef="ServiceActions" DllEntry="RestoreStart"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="VerifyServing" BinaryRef="ServiceActions" DllEntry="VerifyServing"
+                  Execute="deferred" Impersonate="no" Return="check" />
     <InstallExecuteSequence>
       <Custom Action="RestoreStart" Before="StartServices"
               Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ETD_INSTALLED_SERVICE_RANK AND (ETD_SERVICE_START = &quot;#2&quot; OR ETD_SERVICE_START = &quot;#3&quot; OR ETD_SERVICE_START = &quot;#4&quot;)" />
@@ -205,7 +180,6 @@
               Condition="Installed AND ETD_SERVICE_START = &quot;#2&quot;" />
       <Custom Action="RollbackManual" Before="PrepareService"
               Condition="Installed AND ETD_SERVICE_START = &quot;#3&quot;" />
-      <Custom Action="EncodeTarget" Before="SetInspectTarget" />
       <Custom Action="InspectTarget" Before="InstallInitialize" />
       <Custom Action="ValidateTarget" Before="StopPackage" />
       <Custom Action="PrepareService" Before="ValidateTarget" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />

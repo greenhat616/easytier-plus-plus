@@ -134,7 +134,8 @@ jobs:
           $env:ETD_BUILD_VERSION = $env:VERSION
           cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
           cargo build --locked --release --manifest-path tools/msi-bootstrapper/Cargo.toml --target-dir target
-          Get-FileHash target/release/stub.exe, target/release/pack.exe
+          cargo build --locked --release --manifest-path tools/msi-ca/Cargo.toml --target-dir target
+          Get-FileHash target/release/stub.exe, target/release/pack.exe, target/release/msi_ca.dll
           # WiX and its Util and UI extensions from packages whose SHA-256 is
           # checked, through a NuGet configuration whose only source is that
           # folder.
@@ -236,7 +237,7 @@ jobs:
           & ./.certum/scripts/verify.ps1
           if ($LASTEXITCODE -ne 0) { throw "the pinned code-signing certificate did not appear ($LASTEXITCODE)" }
       # dist signs the payload's unsigned files, checks the kernel bundle
-      # again (check_sign), builds the MSI and signs it.
+      # again (check_sign), signs the CA DLL before WiX, then signs MSI and Setup.
       - name: Package the MSI (signed when signing)
         shell: pwsh
         env:
@@ -262,6 +263,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:ETD_BUILD_VERSION = $env:NEXT
+          cargo build --locked --release --manifest-path tools/msi-ca/Cargo.toml --target-dir target
           cargo build --release --locked -p etd-ui -p etd-host -p etd-ctl
           cargo run --locked -p xtask -- dist --with-setup --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'next') --sign-hook none
       # Outside the signing session, use the existing next-version binaries
@@ -273,14 +275,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $script = 'packaging/windows/service.ps1'
-          $original = [IO.File]::ReadAllBytes($script)
-          try {
-            ./.github/scripts/setup-block.ps1
-            cargo run --locked -p xtask -- dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'block') --sign-hook none
-          } finally {
-            [IO.File]::WriteAllBytes($script, $original)
-          }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'hosted CI only' }
+          $env:ETD_BUILD_VERSION = $env:NEXT
+          cargo build --locked --release --manifest-path tools/msi-ca/Cargo.toml --target-dir target --features ci-block
+          cargo run --locked -p xtask -- dist --target x86_64-pc-windows-msvc --package-version $env:NEXT --out (Join-Path $env:RUNNER_TEMP 'block') --sign-hook none --allow-test-fixtures
       # Every PE file in the MSI and the MSI itself verify, timestamped;
       # the files we signed carry exactly the pinned certificate, the others
       # keep their vendors' signatures.
@@ -296,10 +294,11 @@ jobs:
           $process = Start-Process msiexec.exe -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$extract`"" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "msiexec /a exited $($process.ExitCode)" }
           $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName | Select-Object -Last 1).FullName
-          $ours = 'edpp-ui.exe', 'edpp-host.exe', 'edpp-ctl.exe', 'easytier-core.exe'
+          $actions = Join-Path (Split-Path $msi) 'msi_ca.dll'
+          $ours = 'msi_ca.dll', 'edpp-ui.exe', 'edpp-host.exe', 'edpp-ctl.exe', 'easytier-core.exe'
           $setup = $msi.Replace('.msi','-setup.exe')
           $ours += (Split-Path $setup -Leaf)
-          $files = @(Get-Item -LiteralPath $msi, $setup) + @(Get-ChildItem -LiteralPath $extract -Recurse -File -Include *.exe, *.dll, *.sys)
+          $files = @(Get-Item -LiteralPath $msi, $setup, $actions) + @(Get-ChildItem -LiteralPath $extract -Recurse -File -Include *.exe, *.dll, *.sys)
           foreach ($file in $files) {
             & $signtool verify /pa /all /tw /v $file.FullName | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "signtool verify $($file.Name) exited $LASTEXITCODE" }
@@ -328,6 +327,8 @@ jobs:
           & $python -I $env:FIXTURE_CHECK --upstream-sha256 $env:ETD_CORE_SHA $extract
           if ($LASTEXITCODE -ne 0) { throw 'the MSI failed the package content checks' }
           # Every .exe and .dll: no VC++ runtime or UCRT import (crt-static).
+          & $python -I .github/scripts/check-msi-actions.py $msi
+          if ($LASTEXITCODE -ne 0) { throw 'invalid MSI action table' }
           & $python -I .github/scripts/check-setup.py $msi
           if ($LASTEXITCODE -ne 0) { throw 'embedded MSI or Binary table mismatch' }
           & $python -I .github/scripts/check-pe-imports.py --setup ($msi.Replace('.msi','-setup.exe'))

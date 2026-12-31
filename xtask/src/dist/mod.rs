@@ -354,7 +354,7 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
         "--with-setup requires Windows x64"
     );
     let packages: Vec<PathBuf> = if payload.is_windows() {
-        windows::package(root, &payload, args.dry_run)?
+        windows::package(root, &target_dir, &payload, args.dry_run, args.sign_hook)?
             .into_iter()
             .collect()
     } else if payload.triple.contains("-linux-") {
