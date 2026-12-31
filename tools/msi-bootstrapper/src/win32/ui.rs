@@ -26,7 +26,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
-    System::{ApplicationInstallationAndServicing::*, LibraryLoader::*, SystemInformation::*},
+    System::{ApplicationInstallationAndServicing::*, LibraryLoader::*},
     UI::{
         Accessibility::HIGHCONTRASTW, Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*,
         WindowsAndMessaging::*,
@@ -452,18 +452,63 @@ fn launch(m: &Manifest) -> Result<()> {
 }
 
 fn request_restart() -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    let mut buf = [0; 512];
-    // SAFETY: buffer size is in UTF-16 units. Reject an incomplete system path.
-    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), 512) };
-    require(n > 0 && n < 512)?;
-    let exe = PathBuf::from(string(&buf)).join("shutdown.exe");
-    let result = std::process::Command::new(exe)
-        .creation_flags(0x08000000)
-        .args(["/r", "/t", "0"])
-        .status()
-        .map_err(|_| 5u32)?;
-    require(result.success())
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Security::{
+            AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME,
+            TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+        },
+        System::{
+            Shutdown::{
+                EWX_REBOOT, ExitWindowsEx, SHTDN_REASON_FLAG_PLANNED,
+                SHTDN_REASON_MAJOR_APPLICATION, SHTDN_REASON_MINOR_INSTALLATION,
+            },
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+    };
+
+    let mut raw = null_mut();
+    let mut request = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        ..Default::default()
+    };
+    let privilege = &mut request.Privileges[0];
+    privilege.Attributes = SE_PRIVILEGE_ENABLED;
+    let mut previous = TOKEN_PRIVILEGES::default();
+    let reason = SHTDN_REASON_FLAG_PLANNED
+        | SHTDN_REASON_MAJOR_APPLICATION
+        | SHTDN_REASON_MINOR_INSTALLATION;
+    // SAFETY: the output handle is owned on success. Both buffers hold exactly
+    // one privilege. Restore its prior state even if Windows refuses the reboot.
+    unsafe {
+        require(LookupPrivilegeValueW(null(), SE_SHUTDOWN_NAME, &mut privilege.Luid) != 0)?;
+        require(
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                &mut raw,
+            ) != 0,
+        )?;
+        let token = OwnedHandle::from_raw_handle(raw);
+        let h = token.as_raw_handle();
+        require(
+            AdjustTokenPrivileges(
+                h,
+                0,
+                &request,
+                size_of_val(&previous) as u32,
+                &mut previous,
+                &mut 0,
+            ) != 0
+                && GetLastError() == ERROR_SUCCESS,
+        )?;
+        let initiated = ExitWindowsEx(EWX_REBOOT, reason) != 0;
+        require(
+            AdjustTokenPrivileges(h, 0, &previous, 0, null_mut(), null_mut()) != 0
+                && GetLastError() == ERROR_SUCCESS,
+        )?;
+        require(initiated)
+    }
 }
 
 fn open_shell(h: HWND, path: &str) {
