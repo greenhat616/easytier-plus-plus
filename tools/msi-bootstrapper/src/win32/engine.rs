@@ -23,7 +23,8 @@ use windows_sys::Win32::{
     },
     System::{ApplicationInstallationAndServicing::*, Com::CoCreateGuid},
     UI::WindowsAndMessaging::{
-        IDABORT, IDCANCEL, IDIGNORE, IDOK, MB_ABORTRETRYIGNORE, MB_TYPEMASK,
+        IDABORT, IDCANCEL, IDIGNORE, IDOK, MB_ABORTRETRYIGNORE, MB_OK, MB_OKCANCEL, MB_RETRYCANCEL,
+        MB_TYPEMASK, MB_YESNOCANCEL,
     },
 };
 
@@ -95,11 +96,7 @@ fn files_in_use(rm: bool, zh: bool, count: u32, text: impl Fn(u32) -> String) ->
         };
         // RM supplies PID/name. Legacy FilesInUse can supply file/PID
         // or file/window title. Never export a window title or full path.
-        let (pid, name) = if rm || first.parse::<u32>().is_ok() {
-            (first, second)
-        } else {
-            (second, first)
-        };
+        let (pid, name) = if rm { (first, second) } else { (second, first) };
         let mut name = name
             .rsplit(['\\', '/'])
             .next()
@@ -129,6 +126,26 @@ fn files_in_use(rm: bool, zh: bool, count: u32, text: impl Fn(u32) -> String) ->
             if zh { "：" } else { ": " },
             apps.join(", ")
         )
+    }
+}
+
+fn cancel_response(msg: u32) -> i32 {
+    // Restart Manager has its own response contract. For ordinary dialogs
+    // without a cancel button, leave the request pending for the next callback.
+    let kind = msg as i32 & INSTALLMESSAGE_TYPEMASK;
+    match kind {
+        INSTALLMESSAGE_FILESINUSE
+        | INSTALLMESSAGE_ERROR
+        | INSTALLMESSAGE_WARNING
+        | INSTALLMESSAGE_FATALEXIT
+        | INSTALLMESSAGE_INFO
+        | INSTALLMESSAGE_USER => match msg & MB_TYPEMASK {
+            MB_ABORTRETRYIGNORE => IDABORT,
+            MB_OKCANCEL | MB_YESNOCANCEL | MB_RETRYCANCEL => IDCANCEL,
+            MB_OK if kind == INSTALLMESSAGE_FILESINUSE => IDCANCEL,
+            _ => 0,
+        },
+        _ => IDCANCEL,
     }
 }
 
@@ -183,6 +200,7 @@ unsafe extern "system" fn callback(ptr: *mut std::ffi::c_void, msg: u32, h: u32)
                         }
                     }
                 }
+                INSTALLMESSAGE_USER => (),
                 // A repair requests the original MSI even when it is already
                 // cached. Only Windows Installer may resolve that request.
                 INSTALLMESSAGE_RESOLVESOURCE => return 0,
@@ -203,7 +221,7 @@ unsafe extern "system" fn callback(ptr: *mut std::ffi::c_void, msg: u32, h: u32)
                 _ => return 0,
             }
             if ctx.allowed.load(Ordering::Acquire) && ctx.cancel.load(Ordering::Acquire) {
-                IDCANCEL
+                cancel_response(msg)
             } else {
                 response
             }
@@ -468,16 +486,48 @@ mod tests {
 
     #[test]
     fn files_in_use_continue_unless_cancelled() {
-        for (msg, expected) in [
-            (INSTALLMESSAGE_RMFILESINUSE, 1),
-            (INSTALLMESSAGE_FILESINUSE | 2, 5),
+        for (msg, expected, cancelled) in [
+            (INSTALLMESSAGE_RMFILESINUSE, IDOK, IDCANCEL),
+            (INSTALLMESSAGE_FILESINUSE, IDIGNORE, IDCANCEL),
+            (
+                INSTALLMESSAGE_FILESINUSE | MB_ABORTRETRYIGNORE as i32,
+                IDIGNORE,
+                IDABORT,
+            ),
         ] {
             let (result, record) = response(msg, true, false);
             assert_eq!(result, expected);
             assert!(matches!(record, Record::FilesInUse(s) if s.starts_with("Files in use")));
             assert_eq!(response(msg, false, true).0, expected);
-            assert_eq!(response(msg, true, true).0, 2);
+            assert_eq!(response(msg, true, true).0, cancelled);
         }
+    }
+
+    #[test]
+    fn cancellation_respects_dialog_buttons_and_defers_when_unavailable() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_YESNO};
+        for kind in [
+            INSTALLMESSAGE_ERROR,
+            INSTALLMESSAGE_WARNING,
+            INSTALLMESSAGE_FATALEXIT,
+            INSTALLMESSAGE_INFO,
+            INSTALLMESSAGE_USER,
+        ] {
+            for (buttons, expected) in [
+                (MB_ABORTRETRYIGNORE, IDABORT),
+                (MB_OKCANCEL, IDCANCEL),
+                (MB_YESNOCANCEL, IDCANCEL),
+                (MB_RETRYCANCEL, IDCANCEL),
+                (MB_YESNO, 0),
+                (MB_OK, 0),
+            ] {
+                assert_eq!(
+                    cancel_response(kind as u32 | buttons | MB_ICONWARNING),
+                    expected
+                );
+            }
+        }
+        assert_eq!(response(INSTALLMESSAGE_ACTIONDATA, true, true).0, IDCANCEL);
     }
 
     #[test]
@@ -490,13 +540,20 @@ mod tests {
             line,
             "文件占用（重启管理器）：编辑器 (PID 42), Viewer, PID 99"
         );
-        let fields = [r"C:\Private\app.exe", "window title", "other.exe", "123"];
+        let fields = [
+            r"C:\Private\app.exe",
+            "window title",
+            "other.exe",
+            "123",
+            "456",
+            "private title",
+        ];
         let line = files_in_use(false, false, fields.len() as u32, |i| {
             fields[i as usize - 1].into()
         });
         assert_eq!(
             line,
-            "Files in use (restart may be required): app.exe, other.exe (PID 123)"
+            "Files in use (restart may be required): app.exe, other.exe (PID 123), 456"
         );
         let line = files_in_use(true, false, u32::MAX, |i| {
             if i % 2 == 1 {

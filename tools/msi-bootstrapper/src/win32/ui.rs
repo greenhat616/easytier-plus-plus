@@ -301,6 +301,10 @@ fn default_launch_checked(
 }
 
 fn classify_tone(line: &str) -> LogTone {
+    // Application names may contain words used to identify cleanup failures.
+    if line.starts_with("Files in use (") || line.starts_with("文件占用（") {
+        return LogTone::Normal;
+    }
     let lower = line.to_ascii_lowercase();
     if let Some(result) = lower.strip_prefix("result ") {
         return if result.parse().is_ok_and(success) {
@@ -3221,6 +3225,14 @@ mod tests {
         assert_eq!(classify_tone("Result 0"), LogTone::Success);
         assert_eq!(classify_tone("Result 3010"), LogTone::Success);
         assert_eq!(classify_tone("Result 1641"), LogTone::Success);
+        assert_eq!(
+            classify_tone("Files in use (Restart Manager): Candidate"),
+            LogTone::Normal
+        );
+        assert_eq!(
+            classify_tone("文件占用（可能需要重启系统）：Conflict"),
+            LogTone::Normal
+        );
         assert_eq!(classify_tone("  related open: record 0005"), LogTone::Dim);
         assert_eq!(
             classify_tone("  related conflict: driver Service WinDivert / wintun"),
