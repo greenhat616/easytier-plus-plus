@@ -74,6 +74,7 @@ impl Drop for ImportDraft {
             for r in &mut l.rules {
                 r.bind.zeroize();
                 r.destination.zeroize();
+                r.comment.zeroize();
             }
         }
     }

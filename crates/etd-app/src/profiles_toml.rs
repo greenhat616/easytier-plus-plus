@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const PROFILE_SCHEMA_VERSION: u32 = 4;
+pub const PROFILE_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone)]
 pub struct TomlProfileStore {
@@ -143,8 +143,13 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn library_version(profiles: &[Profile]) -> u32 {
-    if profiles.iter().any(|p| p.spec.console_log_level.is_some()) {
+    if profiles.iter().any(|p| {
+        p.spec.port_forwards.iter().any(|r| r.comment.is_some())
+            || configured_capabilities(&p.spec).contains(&etd_contract::capability::CONFIG_DERP)
+    }) {
         PROFILE_SCHEMA_VERSION
+    } else if profiles.iter().any(|p| p.spec.console_log_level.is_some()) {
+        4
     } else if profiles
         .iter()
         .any(|p| p.spec.acl.is_some() || p.spec.vpn_portal.is_some() || p.spec.dns.is_some())
@@ -373,6 +378,8 @@ struct StoredPortForward {
     protocol: i32,
     bind: String,
     destination: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -623,12 +630,13 @@ impl From<PortForward> for StoredPortForward {
             protocol,
             bind,
             destination,
-            comment: _,
+            comment,
         } = forward;
         Self {
             protocol,
             bind,
             destination,
+            comment,
         }
     }
 }
@@ -639,7 +647,7 @@ impl From<StoredPortForward> for PortForward {
             protocol: stored.protocol,
             bind: stored.bind,
             destination: stored.destination,
-            comment: None,
+            comment: stored.comment,
         }
     }
 }

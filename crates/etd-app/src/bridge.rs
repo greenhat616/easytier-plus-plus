@@ -383,6 +383,8 @@ pub enum UserCommand {
     LoadAllowList,
     /// Open or explicitly refresh the public server picker.
     LoadPublicNodes,
+    /// Fetch or parse a map on the client and reply directly to its editor.
+    ImportDerpMap(crate::simple::derp_map::Import),
     /// Close the picker and cancel any in-progress directory request.
     ClosePublicNodes,
     /// Select a version from the trusted host store for future generations.
@@ -1121,6 +1123,13 @@ impl Actor {
             }
             UserCommand::LoadCores => self.load_cores(),
             UserCommand::LoadAllowList => self.load_allow_list(),
+            UserCommand::ImportDerpMap(request) => {
+                self.subscription_tasks.retain(|task| !task.is_finished());
+                self.subscription_tasks.push(spawn_cancellable(
+                    self.subscriptions.child_token(),
+                    request.run(),
+                ));
+            }
             UserCommand::LoadPublicNodes => {
                 if public_nodes_available() {
                     self.load_public_nodes(fetch_public_nodes());

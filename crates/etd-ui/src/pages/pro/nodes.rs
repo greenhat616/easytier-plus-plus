@@ -184,7 +184,9 @@ impl Column {
     fn value(self, n: &Node) -> String {
         match self {
             Name => {
-                return if n.hostname.is_empty() {
+                return if let Some(owner) = n.overlay_owner_peer_id {
+                    t!("UI3-detail.nodes.overlay", id = owner)
+                } else if n.hostname.is_empty() {
                     t!("UI3-detail.members.peer", id = n.peer_id)
                 } else {
                     n.hostname.clone()

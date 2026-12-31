@@ -136,9 +136,21 @@ static SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock
     rows
 });
 
+const RELEASE_ROWS: &[&str] = &[
+    capability::CONFIG_PORT_FORWARD_COMMENT,
+    capability::CONFIG_DERP,
+];
+
+static RELEASE_USER: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| [VERIFIED_ROWS, RELEASE_ROWS].concat());
+static RELEASE_SYSTEM: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| [SYSTEM_ROWS.as_slice(), RELEASE_ROWS].concat());
+
 /// Known profile capabilities independent of privilege.
 pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str] {
-    if profile.is_some_and(|profile| ALL.contains(profile)) {
+    if profile == Some(&EASYTIER_2_7_2_2D5D1C9) {
+        &RELEASE_USER
+    } else if profile.is_some_and(|profile| ALL.contains(profile)) {
         VERIFIED_ROWS
     } else {
         &[]
@@ -161,7 +173,11 @@ pub(crate) fn config_capabilities_for_platform(
 ) -> &'static [&'static str] {
     let rows = config_capabilities(profile);
     if !rows.is_empty() && privilege == Privilege::System {
-        &SYSTEM_ROWS
+        if profile == Some(&EASYTIER_2_7_2_2D5D1C9) {
+            &RELEASE_SYSTEM
+        } else {
+            &SYSTEM_ROWS
+        }
     } else {
         rows
     }
@@ -232,6 +248,9 @@ mod tests {
                 assert!(config_capabilities_for_platform(None, privilege, platform).is_empty());
                 for profile in ALL {
                     let rows = config_capabilities_for_platform(Some(profile), privilege, platform);
+                    for row in RELEASE_ROWS {
+                        assert_eq!(rows.contains(row), profile == &EASYTIER_2_7_2_2D5D1C9);
+                    }
                     for row in VERIFIED_ROWS {
                         assert!(rows.contains(row));
                     }

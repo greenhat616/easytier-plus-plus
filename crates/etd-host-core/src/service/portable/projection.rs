@@ -7,7 +7,16 @@ use crate::lifecycle::logs::Secrets;
 // Incidental substrings in a hostname or network address are not credentials.
 fn embeds_credential(p: &TomlPatch, patterns: &[&[u8]]) -> bool {
     let matches = |s: &str| patterns.contains(&s.as_bytes());
-    p.hostname.as_deref().is_some_and(matches)
+    p.port_forwards
+        .iter()
+        .flat_map(|list| &list.rules)
+        .filter_map(|rule| rule.comment.as_deref())
+        .any(|comment| {
+            patterns
+                .iter()
+                .any(|p| !p.is_empty() && comment.as_bytes().windows(p.len()).any(|w| w == *p))
+        })
+        || p.hostname.as_deref().is_some_and(matches)
         || [&p.peers, &p.listeners]
             .into_iter()
             .flatten()
@@ -187,4 +196,24 @@ pub(super) fn project(
         }
     }
     (out, omitted.into_iter().map(str::to_owned).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_text_inside_a_forward_comment_blocks_projection() {
+        let patch = TomlPatch {
+            port_forwards: Some(TomlForwardList {
+                rules: vec![etd_contract::v1::PortForward {
+                    comment: Some("web\nprivate value".into()),
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+        assert!(embeds_credential(&patch, &[b"private"]));
+        assert!(!embeds_credential(&patch, &[b"unrelated"]));
+    }
 }

@@ -1,6 +1,7 @@
 //! Professional editor state and registry-driven configuration groups.
 pub(crate) mod acl;
 pub(crate) mod address;
+mod derp_map;
 mod dirty;
 pub(crate) mod dns;
 mod extended;
@@ -68,6 +69,8 @@ pub(super) struct ForwardRow {
     pub protocol: Option<usize>,
     pub bind: Entity<InputState>,
     pub destination: Entity<InputState>,
+    pub comment: Entity<InputState>,
+    had_empty_comment: bool,
     pub added_at: Option<std::time::Instant>,
 }
 
@@ -275,6 +278,7 @@ pub struct NetworkEditorState {
     wg_host_issue: Option<wireguard::HostIssue>,
     text: BTreeMap<&'static str, Entity<InputState>>,
     toggles: BTreeMap<&'static str, bool>,
+    derp_map: Option<derp_map::Panel>,
     pub(super) peers: Vec<EndpointRow>,
     pub(super) listeners: Vec<EndpointRow>,
     pub(super) forwards: Vec<ForwardRow>,
@@ -324,7 +328,7 @@ fn peer_composer(window: &mut Window, cx: &mut App) -> Entity<UrlInput> {
     cx.new(|cx| {
         UrlInput::new(
             "editor-peer-composer",
-            ["tcp", "udp", "wg", "quic", "ws", "wss"]
+            ["tcp", "udp", "wg", "quic", "ws", "wss", "derp"]
                 .map(SharedString::from)
                 .to_vec(),
             "".into(),
@@ -332,6 +336,7 @@ fn peer_composer(window: &mut Window, cx: &mut App) -> Entity<UrlInput> {
             window,
             cx,
         )
+        .with_default_ports(|scheme| Some(if scheme == "derp" { 443 } else { 11010 }))
     })
 }
 
@@ -360,6 +365,14 @@ fn forward_row(forward: Option<&PortForward>, window: &mut Window, cx: &mut App)
         },
         bind: input(forward.map_or("", |f| &f.bind), window, cx),
         destination: input(forward.map_or("", |f| &f.destination), window, cx),
+        comment: input(
+            forward
+                .and_then(|f| f.comment.as_deref())
+                .unwrap_or_default(),
+            window,
+            cx,
+        ),
+        had_empty_comment: forward.is_some_and(|f| f.comment.as_deref() == Some("")),
         added_at: forward.is_none().then(|| cx.background_executor().now()),
     }
 }
@@ -384,6 +397,7 @@ impl NetworkEditorState {
             wg_host_issue: None,
             text: BTreeMap::new(),
             toggles: BTreeMap::new(),
+            derp_map: None,
             peers: Vec::new(),
             listeners: Vec::new(),
             forwards: Vec::new(),
@@ -466,6 +480,7 @@ impl NetworkEditorState {
         self.expanded = [true; 11];
         self.toc_open = false;
         self.scroll = ScrollHandle::new();
+        self.derp_map = None;
         self.peer_composer = peer_composer(window, cx);
         self.show_peer_composer = false;
         self.peer_motion = ListMotion::new();
@@ -640,6 +655,17 @@ impl NetworkEditorState {
         } else {
             endpoint_values(&self.listeners, cx)?
         };
+        if spec
+            .listeners
+            .iter()
+            .any(|uri| etd_app::simple::derp::is_derp(uri))
+            || spec.peers.iter().any(|uri| {
+                etd_app::simple::derp::is_derp(uri)
+                    && etd_app::simple::derp::endpoint(uri).is_none()
+            })
+        {
+            return Err(t!("UI3-editor.derp_address").into());
+        }
         if spec.proxy_networks.is_none() {
             spec.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
         }
@@ -667,7 +693,10 @@ impl NetworkEditorState {
                     protocol: protocol as i32,
                     bind,
                     destination,
-                    comment: None,
+                    comment: {
+                        let text = row.comment.read(cx).value();
+                        (row.had_empty_comment || !text.is_empty()).then(|| text.to_string())
+                    },
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -782,6 +811,36 @@ impl NetworkEditorState {
             self.portal_has_secret(host_spec, cx),
             cx,
         )?;
+        if clean
+            .peers
+            .iter()
+            .any(|uri| etd_app::simple::derp::is_derp(uri))
+        {
+            if !etd_app::simple::derp::valid_name(&clean.network_name) {
+                return Err(t!("UI3-editor.derp_name").into());
+            }
+            if !matches!(
+                clean
+                    .secure_mode
+                    .as_ref()
+                    .and_then(|mode| mode.key_source.as_ref()),
+                Some(etd_contract::v1::secure_mode::KeySource::OwnKeys(_))
+            ) || clean
+                .managed_credentials
+                .as_ref()
+                .is_some_and(|list| !list.values.is_empty())
+            {
+                return Err(t!("UI3-editor.derp_secure").into());
+            }
+            if !self.portal_has_secret(host_spec, cx)
+                || self
+                    .secret
+                    .replacement()
+                    .is_some_and(|s| !etd_app::simple::derp::valid_password(&s.read(cx).value()))
+            {
+                return Err(t!("UI3-editor.derp_password").into());
+            }
+        }
         let mut needed = etd_contract::configured_capabilities(&clean);
         if self.acl.cleared {
             needed.push(etd_contract::capability::CONFIG_ACL);

@@ -173,6 +173,55 @@ fn dhcp_with_listeners() {
 }
 
 #[test]
+fn derp_and_forward_comments_survive_the_release_loader() {
+    use easytier_core::config::{normalize_secure_mode_config, validate_derp_config};
+    use easytier_proto::common::SecureModeConfig;
+    use etd_contract::v1::{
+        OwnKeys, PortForward, SecureMode, TransportProtocol, secure_mode::KeySource,
+    };
+
+    let keys = normalize_secure_mode_config(SecureModeConfig {
+        enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut spec = basic();
+    spec.network_name = "office-group".into();
+    spec.network_secret = Some(format!("{}É", "é".repeat(7)));
+    spec.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::OwnKeys(OwnKeys {
+            private_key: keys.local_private_key,
+            public_key: keys.local_public_key,
+            ..Default::default()
+        })),
+    });
+    spec.peers = vec!["derp://relay.example/".into()];
+    let label = "内网 \"web\"\nsecond line";
+    spec.port_forwards = vec![PortForward {
+        protocol: TransportProtocol::Tcp as i32,
+        bind: "127.0.0.1:9012".into(),
+        destination: "[fe80::1%12]:80".into(),
+        comment: Some(label.into()),
+    }];
+    let mut launch = ctx(spec);
+    fixtures::use_release(&mut launch);
+    let plan = plan_private(&launch, Platform::Linux);
+    let text = toml_of(&plan);
+    assert!(text == toml_of(&plan_private(&launch, Platform::Linux)));
+    let loaded = load_private(&text);
+    assert!(
+        loaded
+            .get_peers()
+            .iter()
+            .any(|peer| peer.uri.scheme() == "derp")
+    );
+    assert!(validate_derp_config(&loaded).is_ok());
+    let rules = loaded.get_port_forwards();
+    assert!(rules[0].comment.as_deref() == Some(label));
+    assert_eq!(rules[0].rule.dst_addr.to_string(), "[fe80::1%12]:80");
+}
+
+#[test]
 fn file_logging_stays_off_for_ordinary_and_key_bearing_launches() {
     use easytier_core::config::normalize_secure_mode_config;
     use easytier_proto::common::SecureModeConfig;

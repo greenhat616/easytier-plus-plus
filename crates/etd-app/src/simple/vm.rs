@@ -623,6 +623,7 @@ fn duplicate_ipv4(ip: Option<&str>, members: &MembersState) -> Option<Ipv4Addr> 
         .iter()
         .any(|node| {
             !node.is_self
+                && node.overlay_owner_peer_id.is_none()
                 && node
                     .ipv4_cidr
                     .split('/')

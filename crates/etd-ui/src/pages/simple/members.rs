@@ -434,7 +434,8 @@ impl gpui_kit::RenderOnce for MemberRows {
         let full = self.columns == Columns::Full;
         let table = full.then(|| crate::pages::pro::nodes::NodeTable::new(&self.room, window, cx));
         if !full {
-            self.nodes.retain(|node| !node.is_self);
+            self.nodes
+                .retain(|node| !node.is_self && node.overlay_owner_peer_id.is_none());
         }
         let count = self.nodes.iter().filter_map(other_member_ipv4).count();
         let now = cx.background_executor().now();

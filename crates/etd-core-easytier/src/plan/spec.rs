@@ -15,6 +15,7 @@ use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 pub(crate) mod acl;
+mod derp;
 mod dns;
 mod extended;
 pub(crate) mod portal;
@@ -93,6 +94,18 @@ impl Endpoint {
             .split_once("://")
             .ok_or_else(|| invalid("is not a scheme://host:port URI"))?;
         let scheme = scheme.to_ascii_lowercase();
+        if scheme == "derp" {
+            if listener || derp::endpoint(uri).is_none() {
+                return Err(CoreError::InvalidSpec(format!(
+                    "{field}: expected a DERP peer with a host and optional nonzero port"
+                )));
+            }
+            return Ok(Self {
+                uri: uri.to_owned(),
+                scheme,
+                socket: None,
+            });
+        }
         let known = IP_SCHEMES.contains(&scheme.as_str())
             || (!listener && DISCOVERY_SCHEMES.contains(&scheme.as_str()));
         if !known {
@@ -130,6 +143,7 @@ pub struct Forward {
     pub proto: &'static str,
     pub bind: SocketAddr,
     pub destination: SocketAddr,
+    pub comment: Option<String>,
 }
 
 /// IPv4 network `a.b.c.d/len` with no host bits (what `cidr::Ipv4Cidr`
@@ -265,6 +279,9 @@ impl Settings {
             .iter()
             .map(|uri| Endpoint::parse("peers", uri, false))
             .collect::<Result<Vec<_>, _>>()?;
+        if peers.iter().any(|p| p.scheme == "derp") {
+            derp::validate(spec)?;
+        }
         if spec.no_listener && !spec.listeners.is_empty() {
             return Err(invalid("listeners given with no_listener set".into()));
         }
@@ -461,7 +478,7 @@ impl std::fmt::Debug for Settings {
             .field("mtu", &self.mtu)
             .field("no_tun", &self.no_tun)
             .field("socks5_port", &self.socks5_port)
-            .field("port_forwards", &self.port_forwards)
+            .field("port_forward_count", &self.port_forwards.len())
             .field("magic_dns", &self.magic_dns)
             .field("public_ipv6_provider", &self.public_ipv6_provider)
             .field("flags", &self.flags)
@@ -494,6 +511,7 @@ fn forward(pf: &PortForward) -> Result<Forward, CoreError> {
         proto,
         bind,
         destination,
+        comment: pf.comment.clone(),
     })
 }
 
@@ -560,6 +578,7 @@ struct Peer<'a> {
 struct PortForwardToml {
     bind_addr: String,
     dst_addr: String,
+    comment: Option<String>,
     proto: &'static str,
 }
 
@@ -650,6 +669,7 @@ pub fn render_toml(
             .map(|pf| PortForwardToml {
                 bind_addr: pf.bind.to_string(),
                 dst_addr: pf.destination.to_string(),
+                comment: pf.comment.clone(),
                 proto: pf.proto,
             })
             .collect(),

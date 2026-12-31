@@ -189,19 +189,37 @@ fn endpoints(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> Opt
         .gap_2()
         .child(field_label(row))
         .child(list(view, peers, cx));
+    if peers
+        && view
+            .editor
+            .peers
+            .iter()
+            .any(|row| etd_app::simple::derp::is_derp(&row.value.read(cx).value()))
+    {
+        content = content.child(t!("UI3-editor.derp_hint"));
+        if view.editor.peers.iter().any(|row| {
+            let uri = row.value.read(cx).value();
+            etd_app::simple::derp::is_derp(&uri)
+                && etd_app::simple::derp::endpoint(uri.trim()).is_none()
+        }) {
+            content = content.child(t!("UI3-editor.derp_address"));
+        }
+    }
     if can_edit(view, cx) {
         if peers {
-            content = content.child(action_button(
-                "editor-compose-peer",
-                t!("UI3-editor.open_peer_composer"),
-                BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-                cx.listener(|this, _, _, cx| {
-                    if can_edit(this, cx) {
-                        this.editor.show_peer_composer = true;
-                        cx.notify();
-                    }
-                }),
-            ));
+            content = content
+                .child(super::derp_map::render(view, cx))
+                .child(action_button(
+                    "editor-compose-peer",
+                    t!("UI3-editor.open_peer_composer"),
+                    BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                    cx.listener(|this, _, _, cx| {
+                        if can_edit(this, cx) {
+                            this.editor.show_peer_composer = true;
+                            cx.notify();
+                        }
+                    }),
+                ));
         } else {
             content = content.child(action_button(
                 "btn-suggested-listeners",

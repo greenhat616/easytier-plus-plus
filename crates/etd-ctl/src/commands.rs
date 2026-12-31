@@ -337,6 +337,7 @@ impl Ctl {
         let fresh_request_id = args.replay.request_id.is_none();
         let instance_id = args.instance.unwrap_or_else(|| new_request_id().0);
         let flag = format!("--instance {instance_id}");
+        let parsed = parsed.for_host(&self.negotiated);
         let spec = parsed.spec;
         let secrets: Vec<String> = spec
             .network_secret

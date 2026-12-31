@@ -703,6 +703,8 @@ pub(super) struct Forward {
     protocol: i32,
     bind: String,
     destination: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment: Option<String>,
 }
 impl From<v1::PortForward> for Forward {
     fn from(value: v1::PortForward) -> Self {
@@ -710,12 +712,13 @@ impl From<v1::PortForward> for Forward {
             protocol,
             bind,
             destination,
-            comment: _,
+            comment,
         } = value;
         Self {
             protocol,
             bind,
             destination,
+            comment,
         }
     }
 }
@@ -725,12 +728,13 @@ impl From<Forward> for v1::PortForward {
             protocol,
             bind,
             destination,
+            comment,
         } = value;
         Self {
             protocol,
             bind,
             destination,
-            comment: None,
+            comment,
         }
     }
 }

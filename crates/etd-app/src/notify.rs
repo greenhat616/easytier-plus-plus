@@ -12,7 +12,7 @@ pub struct NodeDiff {
 
 /// The lobby, peer count and presence notifications count the same room peers.
 pub fn other_member_ipv4(node: &Node) -> Option<std::net::Ipv4Addr> {
-    if node.is_self {
+    if node.is_self || node.overlay_owner_peer_id.is_some() {
         return None;
     }
     node.ipv4_cidr.split('/').next()?.parse().ok()

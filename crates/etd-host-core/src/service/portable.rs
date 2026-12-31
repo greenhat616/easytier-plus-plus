@@ -360,6 +360,20 @@ impl ContractService {
                 .patch
                 .as_ref()
                 .ok_or_else(|| invalid_portable(PortableProblem::default()))?;
+            // A 1.2 reader drops comments from a preview. This RPC has no
+            // understood marker, so refuse a lossy whole-table replacement.
+            if patch.port_forwards.is_some()
+                && check_version(&request)?.1 < 3
+                && target
+                    .spec
+                    .as_ref()
+                    .is_some_and(|s| s.port_forwards.iter().any(|r| r.comment.is_some()))
+            {
+                return Err(config_rejection(
+                    [capability::CONFIG_PORT_FORWARD_COMMENT],
+                    "Client cannot preserve forward comments",
+                ));
+            }
             service
                 .checked_import(
                     &id,

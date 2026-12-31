@@ -1,6 +1,8 @@
 //! Simple-mode projection, network preset and interoperable room invitations.
 //! The host owns the complete configuration and its write-only secret.
 pub mod address;
+pub mod derp;
+pub mod derp_map;
 pub mod diagnose;
 pub mod options;
 pub mod public_nodes;
@@ -295,7 +297,7 @@ const APP_URL_SCHEME: &str = "easytierpp";
 // The upstream connectors may use scheme-specific default ports. Invitations
 // additionally forbid userinfo and require a syntactically valid authority.
 const PEER_SCHEMES: &[&str] = &[
-    "tcp", "udp", "wg", "quic", "ws", "wss", "faketcp", "http", "https", "txt", "srv",
+    "tcp", "udp", "wg", "quic", "ws", "wss", "faketcp", "http", "https", "txt", "srv", "derp",
 ];
 
 fn has_control_or_bidi(text: &str) -> bool {
@@ -327,7 +329,8 @@ fn validate_servers(servers: &[String]) -> Result<(), ShareError> {
             return Err(ShareError::Invalid);
         }
         let url = url::Url::parse(uri).map_err(|_| ShareError::Invalid)?;
-        if !PEER_SCHEMES.contains(&url.scheme())
+        if (url.scheme() == "derp" && derp::endpoint(uri).is_none())
+            || !PEER_SCHEMES.contains(&url.scheme())
             || !url.username().is_empty()
             || url.password().is_some()
         {

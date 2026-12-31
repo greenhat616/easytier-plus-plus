@@ -136,6 +136,23 @@ pub struct ParsedSpec {
     pub understood: Vec<String>,
 }
 
+impl ParsedSpec {
+    /// An ordinary peer or forwarding list can clear a previously active row.
+    /// Keep active markers for the client's unsupported-feature check, but
+    /// don't require old hosts to understand a clear they cannot need.
+    pub fn for_host(mut self, host: &etd_contract::Negotiated) -> Self {
+        let active = etd_contract::configured_capabilities(&self.spec);
+        self.understood.retain(|row| {
+            !matches!(
+                row.as_str(),
+                capability::CONFIG_DERP | capability::CONFIG_PORT_FORWARD_COMMENT
+            ) || host.has_capability(row)
+                || active.contains(&row.as_str())
+        });
+        self
+    }
+}
+
 /// Only explicitly present fields claim a configuration row, including null
 /// or empty values intended to clear it. Grouped rows replace all their fields.
 pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
@@ -147,6 +164,8 @@ pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
     object.claims(
         &mut understood,
         &[
+            (capability::CONFIG_DERP, &["peers"]),
+            (capability::CONFIG_PORT_FORWARD_COMMENT, &["port_forwards"]),
             (capability::CONFIG_SECURE_MODE, &["secure_mode"]),
             (capability::CONFIG_CREDENTIAL, &["secure_mode"]),
             (capability::CONFIG_DHCP_IPV4_CIDR, &["dhcp_ipv4_cidr"]),
@@ -245,6 +264,48 @@ pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
             .map(|values| ManagedCredentials { values }),
     };
     object.finish()?;
+    let derp = |uri: &String| {
+        uri.split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("derp"))
+    };
+    if spec
+        .listeners
+        .iter()
+        .chain(&spec.mapped_listeners)
+        .any(derp)
+        || spec
+            .flags
+            .as_ref()
+            .and_then(|flags| flags.default_protocol.as_deref())
+            .is_some_and(|p| p.eq_ignore_ascii_case("derp"))
+    {
+        return Err("DERP is supported only in peers".into());
+    }
+    if spec.peers.iter().any(derp) {
+        if !matches!(
+            spec.secure_mode
+                .as_ref()
+                .and_then(|mode| mode.key_source.as_ref()),
+            Some(KeySource::OwnKeys(_))
+        ) || spec
+            .managed_credentials
+            .as_ref()
+            .is_some_and(|list| !list.values.is_empty())
+        {
+            return Err(
+                "DERP requires secure mode with own keys and no temporary credentials".into(),
+            );
+        }
+        if spec
+            .network_secret
+            .as_ref()
+            .is_some_and(|s| s.len() < 16 || s.trim().is_empty())
+        {
+            return Err(
+                "DERP requires a nonblank network password of at least 16 UTF-8 bytes".into(),
+            );
+        }
+    }
     Ok(ParsedSpec { spec, understood })
 }
 
@@ -327,7 +388,7 @@ fn port_forward(value: Value) -> Parsed<PortForward> {
         protocol: protocol as i32,
         bind: object.text("bind")?.unwrap_or_default(),
         destination: object.text("destination")?.unwrap_or_default(),
-        comment: None,
+        comment: object.text("comment")?,
     };
     object.finish()?;
     Ok(forward)
@@ -453,7 +514,7 @@ mod tests {
                 "ipv4_cidr":"10.0.0.1/24","peers":["tcp://p:1"],"listeners":["udp://0.0.0.0:2"],
                 "no_listener":true,"proxy_cidrs":["10.1.0.0/16"],"exit_nodes":["10.0.0.2"],
                 "enable_exit_node":true,"mtu":1380,"no_tun":true,"socks5_port":1080,
-                "port_forwards":[{"protocol":"udp","bind":"a:1","destination":"b:2"}],
+                "port_forwards":[{"protocol":"udp","bind":"a:1","destination":"b:2","comment":"备注"}],
                 "magic_dns":true,"public_ipv6_provider":true,
                 "flags":{"latency_first":true,"disable_encryption":true,"enable_kcp_proxy":true,
                   "enable_quic_proxy":true,"disable_p2p":true,"disable_udp_hole_punching":true,
@@ -498,7 +559,7 @@ mod tests {
                 protocol: TransportProtocol::Udp as i32,
                 bind: "a:1".into(),
                 destination: "b:2".into(),
-                comment: None,
+                comment: Some("备注".into()),
             }],
             magic_dns: true,
             public_ipv6_provider: true,
@@ -506,6 +567,45 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(spec, expected);
+    }
+
+    #[test]
+    fn explicit_lists_can_clear_the_last_derp_peer_or_comment() {
+        use capability::{CONFIG_DERP, CONFIG_PORT_FORWARD_COMMENT};
+        let host = etd_contract::Negotiated::from(etd_contract::Welcome {
+            capabilities: vec![CONFIG_DERP.into(), CONFIG_PORT_FORWARD_COMMENT.into()],
+            ..Default::default()
+        });
+        let parse = |text| parse_with_capabilities(text).unwrap().for_host(&host);
+        assert_eq!(parse(r#"{"peers":[]}"#).understood, [CONFIG_DERP]);
+        assert_eq!(
+            parse(r#"{"port_forwards":[]}"#).understood,
+            [CONFIG_PORT_FORWARD_COMMENT]
+        );
+        let cleared = parse(
+            r#"{"port_forwards":[{"protocol":"tcp","bind":"127.0.0.1:8080","destination":"192.0.2.1:80","comment":null}]}"#,
+        );
+        assert_eq!(cleared.spec.port_forwards[0].comment, None);
+        assert_eq!(cleared.understood, [CONFIG_PORT_FORWARD_COMMENT]);
+        assert!(parse("{}").understood.is_empty());
+    }
+
+    #[test]
+    fn ordinary_lists_do_not_require_derp_or_comment_support_on_old_hosts() {
+        let host = etd_contract::Negotiated::from(etd_contract::Welcome::default());
+        let ordinary = parse_with_capabilities(r#"{"peers":["tcp://relay.example:11010"],"port_forwards":[{"protocol":"udp","bind":"127.0.0.1:5353","destination":"192.0.2.1:53"}]}"#).unwrap().for_host(&host);
+        assert!(ordinary.understood.is_empty());
+        let active =
+            parse_with_capabilities(r#"{"port_forwards":[{"protocol":"tcp","comment":""}]}"#)
+                .unwrap()
+                .for_host(&host);
+        assert_eq!(active.understood, [capability::CONFIG_PORT_FORWARD_COMMENT]);
+    }
+
+    #[test]
+    fn derp_is_peer_only_and_requires_own_keys() {
+        assert!(parse(r#"{"listeners":["derp://example.org"]}"#).is_err());
+        assert!(parse(r#"{"peers":["derp://example.org"]}"#).is_err());
     }
 
     #[test]
