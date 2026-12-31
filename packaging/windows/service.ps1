@@ -289,12 +289,17 @@ function Invoke-Tool($File, $Arguments, $Timeout, [switch]$Diagnostics) {
         if ($Diagnostics) { Read-Diagnostics $child $Timeout; return }
         $stdout = $child.StandardOutput.ReadToEndAsync()
         $stderr = $child.StandardError.ReadToEndAsync()
+        $statusProbe = $Arguments -eq '--host service --json --timeout 2 status'
         if (!$child.WaitForExit($Timeout)) {
             $child.Kill()
-            if ($Arguments -eq '--host service --json --timeout 2 status') { return }
+            if ($statusProbe) { return }
             throw "Timed out: $File $Arguments"
         }
-        if ($Arguments -eq '--host service --json --timeout 2 status') {
+        # A descendant may still hold the pipe after the tool exits.
+        if (!$child.ExitCode -and ($statusProbe -or $Arguments -eq '--version') -and !$stdout.Wait(2000)) {
+            throw "Output did not close: $File $Arguments"
+        }
+        if ($statusProbe) {
             if ($child.ExitCode -eq 3) { return } # IPC still unavailable
             if (!$child.ExitCode) {
                 try { return ($stdout.Result | ConvertFrom-Json).host }

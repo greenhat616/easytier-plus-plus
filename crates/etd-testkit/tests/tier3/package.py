@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import winreg
@@ -120,12 +121,42 @@ def startup_diagnostics():
     print(events.stdout, flush=True)
 
 
-def msiexec(action, target, name, *properties):
+def stage(name):
     LOGS.mkdir(parents=True, exist_ok=True)
+    line = f"{time.strftime('%H:%M:%S')} MSI: {name}"
+    print(line, flush=True)
+    with (LOGS / "stages.txt").open("a", encoding="utf-8") as output:
+        print(line, file=output)
+
+
+def run_stage(name, *args, timeout, cwd=None):
+    stage(name)
+    # A descendant can keep a captured pipe open after its parent exits.
+    # Wait on the process alone and leave partial output for artifact upload.
+    with (LOGS / f"{name}.txt").open("wb") as output:
+        child = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
+                                 stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            return subprocess.CompletedProcess(args, child.wait(timeout=timeout))
+        except subprocess.TimeoutExpired:
+            stage(f"{name} timed out after {timeout}s, stopping tree {child.pid}")
+            if child.poll() is None:
+                try:
+                    subprocess.run(["taskkill.exe", "/PID", str(child.pid), "/T", "/F"],
+                                   stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                   creationflags=subprocess.CREATE_NO_WINDOW, timeout=5, check=True)
+                except (OSError, subprocess.SubprocessError) as error:
+                    stage(f"taskkill failed: {error}")
+                    if child.poll() is None:
+                        child.kill()
+            raise
+
+
+def msiexec(action, target, name, *properties):
     log = LOGS / f"{name}.log"
     started = time.monotonic()
-    result = command("msiexec.exe", action, target, "/qn", "/norestart", "/l*v", log, *properties,
-                     check=False, timeout=900)
+    result = run_stage(name, "msiexec.exe", action, target, "/qn", "/norestart", "/l*v!",
+                       log, *properties, timeout=180)
     print(f"msiexec {action} {Path(target).name} ({name}): exit {result.returncode} "
           f"after {time.monotonic() - started:.1f}s", flush=True)
     # Keep encoded custom action bodies out of the diagnostic summary.
@@ -195,6 +226,7 @@ def settings(service):
 
 
 def serving(service, what):
+    stage(what)
     status = eventually(what, lambda: service.ctl("status"),
                         lambda body: body["host"]["phase"] == "serving")
     assert status["host"]["mode"] == "service", status
@@ -280,7 +312,8 @@ def replace_previous(service, older, current, beta):
     rc = Path(os.environ["ETD_MSI_RC"])
     for kind in ("cli", "beta2"):
         if kind == "cli":
-            command(service.installer, "install", "--allow-user", ALLOWED, timeout=300)
+            run_stage("install-cli", service.installer, "install", "--allow-user", ALLOWED,
+                      timeout=180).check_returncode()
         else:
             assert msiexec("/i", beta, "install-beta2", f"ETD_ALLOW_USER={ALLOWED}").returncode == 0
         previous = Service()
@@ -426,8 +459,10 @@ def probe_shortcut():
 
 def wait_for_shortcut():
     def resolve():
-        result = command(sys.executable, "-B", __file__, "probe_shortcut", timeout=10)
-        return int(result.stdout)
+        result = run_stage("probe-shortcut", sys.executable, "-B", __file__, "probe_shortcut",
+                           timeout=10)
+        result.check_returncode()
+        return int((LOGS / "probe-shortcut.txt").read_bytes())
 
     print("Waiting for EasytierPP.App in AppsFolder", flush=True)
     eventually("EasytierPP.App in AppsFolder", resolve, lambda hr: hr == 0, timeout=60)
@@ -438,10 +473,14 @@ def msi_lifecycle():
     service = package_service()
     a, a2, b, c = (Path(os.environ[name])
                    for name in ("ETD_MSI_A", "ETD_MSI_A2", "ETD_MSI_B", "ETD_MSI_C"))
+    stage("verify payloads")
     images = {msi: digest(payload_image(msi)) for msi in (a, a2, b, c)}
     assert len(set(images.values())) == 4, "the packages must carry distinct images"
+    stage("failed first install")
     failed_first_install(service, a)
+    stage("redirected state")
     refuse_redirected_state(a)
+    stage("replace previous installations")
     replace_previous(service, a, Path(os.environ["ETD_MSI_D"]), Path(os.environ["ETD_MSI_BETA2"]))
 
     def install():
@@ -449,6 +488,11 @@ def msi_lifecycle():
         assert result.returncode == 0, f"msiexec exited {result.returncode}"
 
     def uninstall():
+        # A timed-out installer may still own the Windows Installer lock.
+        # Do not start a second transaction while unwinding on this disposable runner.
+        if isinstance(sys.exc_info()[1], subprocess.TimeoutExpired):
+            raise
+        stage("enumerate products for uninstall")
         # Whatever is installed, even after an earlier failure; the version
         # is checked once the uninstall has run.
         result = None
@@ -462,6 +506,7 @@ def msi_lifecycle():
 
     with service.installed(install=install, uninstall=uninstall):
         # 2. First install.
+        stage("verify first install")
         [(code_a, version)] = products()
         assert version == "0.1.0", version
         for name in (
@@ -475,11 +520,13 @@ def msi_lifecycle():
         assert (packaged_core_dir(PAYLOAD) / "easytier-core.exe").is_file()
         assert machine_path_has_payload(), "install did not add Easytier++ to machine PATH"
         assert (MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
+        stage("wait for shortcut")
         wait_for_shortcut()
-        command("cargo", "nextest", "run", "--locked", "--profile", "privileged",
-                "--run-ignored", "only", "-p", "etd-sysfx-os", "--lib", "-E",
-                "test(=windows::desktop::tests::installed_shortcut_toast)",
-                cwd=os.environ["GITHUB_WORKSPACE"], timeout=120)
+        run_stage("installed-shortcut-toast", "cargo", "nextest", "run", "--locked",
+                  "--profile", "privileged", "--run-ignored", "only", "-p", "etd-sysfx-os",
+                  "--lib", "-E", "test(=windows::desktop::tests::installed_shortcut_toast)",
+                  cwd=os.environ["GITHUB_WORKSPACE"], timeout=120).check_returncode()
+        stage("check installed metadata and service")
         assert app_path() == (str(PAYLOAD / "edpp-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
         assert url_handler() == f'"{PAYLOAD / "edpp-ui.exe"}" "%1"', url_handler()
         icon = Path(product_icon(code_a))
@@ -525,9 +572,11 @@ def msi_lifecycle():
         assert msiexec("/i", b, "upgrade-again").returncode == 0
 
         # 5. References and open handles to driver files inside the package.
+        stage("probe driver references")
         probe_driver_references(service, b)
 
     # 6. Full uninstall (Service.installed compared the machine).
+    stage("verify uninstall")
     assert removed == ["0.1.1"], f"uninstalled {removed}"
     assert not PAYLOAD.exists(), f"uninstall left {PAYLOAD}"
     assert not MENU.exists(), f"uninstall left {MENU}"
@@ -539,8 +588,11 @@ def msi_lifecycle():
     print("uninstalled: no payload, shortcut, App Paths entry, URL scheme, product or service",
           flush=True)
 
+    stage("service deletion")
     serviceless_product(service, a, b)
+    stage("retry cleanup")
     retry_cleanup(service, c)
+    stage("preserve disabled service")
     preserve_disabled(service, a, b)
 
 

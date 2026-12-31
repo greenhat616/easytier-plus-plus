@@ -406,8 +406,9 @@ jobs:
         if: matrix.suite == 'program'
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=preexisting_program_rule_blocks_start)' --success-output immediate
       - name: Windows MSI replacement, repair, upgrade and cleanup retry (administrator)
+        timeout-minutes: 15
         if: matrix.suite == 'msi'
-        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_installs_upgrades_downgrades_and_uninstalls)' --success-output immediate
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_installs_upgrades_downgrades_and_uninstalls)' --no-capture
       - name: Windows MSI wizard, custom folder and languages (administrator)
         if: matrix.suite == 'msi'
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_wizard_supports_custom_folders_and_both_languages)' --success-output immediate
@@ -419,7 +420,7 @@ jobs:
           path: ${{ runner.temp }}/msi-wizard
           if-no-files-found: ignore
       - name: Keep the MSI logs
-        if: failure() && matrix.suite == 'msi'
+        if: always() && matrix.suite == 'msi' && (failure() || cancelled())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: msi-logs
