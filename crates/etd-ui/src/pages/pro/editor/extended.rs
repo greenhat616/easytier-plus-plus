@@ -14,7 +14,7 @@ use crate::{
 };
 use etd_app::{
     ExtendedSecretInputs, Secret, SecretInput,
-    pro::fields::{Availability, FIELDS, FieldRow},
+    pro::fields::{FIELDS, FieldRow},
 };
 use etd_contract::{
     NetworkSpec,
@@ -115,11 +115,6 @@ impl ManagedRow {
     }
 }
 
-fn available(id: &str, caps: &[&str]) -> bool {
-    FIELDS.iter().any(|row| {
-        row.id == id && matches!(row.availability, Availability::Core(cap) if caps.contains(&cap))
-    })
-}
 fn optional(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
@@ -313,154 +308,138 @@ impl ExtendedEditor {
         }
     }
 
-    pub(super) fn clear_unavailable(&mut self, caps: &[&str]) {
-        if !available("secure_mode", caps) {
-            self.keys = Default::default();
-        } else if !available("credential", caps) {
-            self.keys[2] = SecretField::default();
-        }
-        if !available("managed_credentials", caps) {
-            for row in &mut self.managed {
-                row.secret = SecretField::default();
-            }
-        }
-    }
-
     pub(super) fn collect(
         &self,
         spec: &mut NetworkSpec,
-        caps: &[&str],
-        same_identity: bool,
+        target: super::SaveTarget,
         cx: &App,
     ) -> Result<ExtendedSecretInputs, String> {
+        let same_identity = target == super::SaveTarget::KeepIdentity;
+        let choice = |field: &SecretField, keep: bool, cx: &App| {
+            if target == super::SaveTarget::Local {
+                Ok(SecretInput::Clear)
+            } else {
+                choice(field, keep, cx)
+            }
+        };
         let read = |id| self.text[id].read(cx).value().trim().to_owned();
         let list = |id| self.lists[id].read(cx).values_for_submit(cx);
-        macro_rules! strings { ($owner:ident; $($name:ident),*) => { $(if available(stringify!($name), caps) { $owner.$name = optional(read(stringify!($name))); })* } }
+        macro_rules! strings { ($owner:ident; $($name:ident),*) => { $($owner.$name = optional(read(stringify!($name)));)* } }
         strings!(spec; dhcp_ipv4_cidr, ipv6_cidr);
-        if available("ipv6_cidr", caps)
-            && spec
-                .ipv6_cidr
-                .as_deref()
-                .is_some_and(|cidr| !ipv6_valid(cidr))
+        if spec
+            .ipv6_cidr
+            .as_deref()
+            .is_some_and(|cidr| !ipv6_valid(cidr))
         {
             return Err(t!("CA-ui.ipv6_invalid").into());
         }
         let flags = spec.flags.get_or_insert_default();
         strings!(flags; default_protocol, encryption_algorithm);
-        macro_rules! numbers { ($($name:ident),*) => { $(if available(stringify!($name), caps) { flags.$name = number(read(stringify!($name)))?; })* } }
+        macro_rules! numbers { ($($name:ident),*) => { $(flags.$name = number(read(stringify!($name)))?;)* } }
         numbers!(
             foreign_relay_bps_limit,
             instance_recv_bps_limit,
             multi_thread_count
         );
-        macro_rules! collect_flags { ($($name:ident),*) => { $(if available(stringify!($name), caps) { flags.$name = self.toggles[stringify!($name)]; })* } }
+        macro_rules! collect_flags { ($($name:ident),*) => { $(flags.$name = self.toggles[stringify!($name)];)* } }
         flag_fields!(collect_flags);
-        if available("udp_broadcast_relay", caps) {
-            flags.enable_udp_broadcast_relay = self.toggles["udp_broadcast_relay"];
-        }
-        macro_rules! collect_lists { ($($name:ident),*) => { $(if available(stringify!($name), caps) { spec.$name = self.present[stringify!($name)].then(|| StringList { values: list(stringify!($name)) }); })* } }
+        flags.enable_udp_broadcast_relay = self.toggles["udp_broadcast_relay"];
+        macro_rules! collect_lists { ($($name:ident),*) => { $(spec.$name = self.present[stringify!($name)].then(|| StringList { values: list(stringify!($name)) });)* } }
         list_fields!(collect_lists);
-        macro_rules! collect_repeated { ($($name:ident),*) => { $(if available(stringify!($name), caps) { spec.$name = list(stringify!($name)); })* } }
+        macro_rules! collect_repeated { ($($name:ident),*) => { $(spec.$name = list(stringify!($name));)* } }
         repeated_fields!(collect_repeated);
-        if available("mapped_listeners", caps)
-            && spec
-                .mapped_listeners
-                .iter()
-                .any(|uri| etd_contract::without_uri_userinfo(uri) != *uri)
+        if spec
+            .mapped_listeners
+            .iter()
+            .any(|uri| etd_contract::without_uri_userinfo(uri) != *uri)
         {
             return Err(t!("UI3-editor.uri_credentials_locked").into());
         }
-        if available("proxy_networks", caps) {
-            spec.proxy_networks = self.present["proxy_networks"].then(|| ProxyNetworks {
-                values: list("proxy_networks")
-                    .into_iter()
-                    .map(|value| match value.split_once('=') {
-                        Some((cidr, mapped)) => ProxyNetwork {
-                            cidr: cidr.trim().into(),
-                            mapped_cidr: Some(mapped.trim().into()),
-                        },
-                        None => ProxyNetwork {
-                            cidr: value,
-                            mapped_cidr: None,
-                        },
-                    })
-                    .collect(),
-            });
-            if spec.proxy_networks.is_some() {
-                spec.proxy_cidrs.clear();
-            }
+        spec.proxy_networks = self.present["proxy_networks"].then(|| ProxyNetworks {
+            values: list("proxy_networks")
+                .into_iter()
+                .map(|value| match value.split_once('=') {
+                    Some((cidr, mapped)) => ProxyNetwork {
+                        cidr: cidr.trim().into(),
+                        mapped_cidr: Some(mapped.trim().into()),
+                    },
+                    None => ProxyNetwork {
+                        cidr: value,
+                        mapped_cidr: None,
+                    },
+                })
+                .collect(),
+        });
+        if spec.proxy_networks.is_some() {
+            spec.proxy_cidrs.clear();
         }
         let mut secrets = ExtendedSecretInputs::default();
-        if available("secure_mode", caps) {
-            let keep = same_identity && self.source == self.original_source;
-            spec.secure_mode = match self.source {
-                0 => None,
-                1 => {
-                    secrets.private_key = Some(choice(&self.keys[0], keep, cx)?);
-                    secrets.public_key = Some(choice(
-                        &self.keys[1],
-                        keep && self.keys[0].mode() == SecretMode::Keep,
+        let keep = same_identity && self.source == self.original_source;
+        spec.secure_mode = match self.source {
+            0 => None,
+            1 => {
+                secrets.private_key = Some(choice(&self.keys[0], keep, cx)?);
+                secrets.public_key = Some(choice(
+                    &self.keys[1],
+                    keep && self.keys[0].mode() == SecretMode::Keep,
+                    cx,
+                )?);
+                Some(SecureMode {
+                    key_source: Some(KeySource::OwnKeys(OwnKeys::default())),
+                })
+            }
+            2 => {
+                secrets.credential = Some(choice(&self.keys[2], keep, cx)?);
+                Some(SecureMode {
+                    key_source: Some(KeySource::Credential(CredentialJoin::default())),
+                })
+            }
+            _ => return Err(t!("CA-ui.awaiting_verification").into()),
+        };
+        spec.managed_credentials = if self.present["managed_credentials"] {
+            let mut values = Vec::new();
+            for row in &self.managed {
+                let id = row.id.read(cx).value().trim().to_owned();
+                if id.is_empty() || secrets.managed.contains_key(&id) {
+                    return Err(t!("CA-ui.credential_id_invalid").into());
+                }
+                secrets.managed.insert(
+                    id.clone(),
+                    choice(
+                        &row.secret,
+                        same_identity
+                            && self.source == self.original_source
+                            && id == row.original_id,
                         cx,
-                    )?);
-                    Some(SecureMode {
-                        key_source: Some(KeySource::OwnKeys(OwnKeys::default())),
-                    })
-                }
-                2 if available("credential", caps) => {
-                    secrets.credential = Some(choice(&self.keys[2], keep, cx)?);
-                    Some(SecureMode {
-                        key_source: Some(KeySource::Credential(CredentialJoin::default())),
-                    })
-                }
-                _ => return Err(t!("CA-ui.awaiting_verification").into()),
-            };
-        }
-        if available("managed_credentials", caps) {
-            spec.managed_credentials = if self.present["managed_credentials"] {
-                let mut values = Vec::new();
-                for row in &self.managed {
-                    let id = row.id.read(cx).value().trim().to_owned();
-                    if id.is_empty() || secrets.managed.contains_key(&id) {
-                        return Err(t!("CA-ui.credential_id_invalid").into());
-                    }
-                    secrets.managed.insert(
-                        id.clone(),
-                        choice(
-                            &row.secret,
-                            same_identity
-                                && self.source == self.original_source
-                                && id == row.original_id,
-                            cx,
-                        )?,
-                    );
-                    values.push(ManagedCredential {
-                        credential_id: id,
-                        groups: row.groups.read(cx).values_for_submit(cx),
-                        allowed_proxy_cidrs: row.proxies.read(cx).values_for_submit(cx),
-                        allow_relay: row.relay,
-                        expiry_unix: expiry_seconds(
-                            row.expiry.read(cx).value(),
-                            row.original_date,
-                            row.original_expiry,
-                            tomorrow(),
-                            TimeZone::system(),
-                        )?,
-                        reusable: if row.reusable == row.original_reusable.unwrap_or(true) {
-                            row.original_reusable
-                        } else {
-                            Some(row.reusable)
-                        },
-                        ..Default::default()
-                    });
-                }
-                Some(ManagedCredentials { values })
-            } else if spec.managed_credentials.is_some() {
-                // The host interprets absent as Keep for the same identity.
-                Some(ManagedCredentials { values: Vec::new() })
-            } else {
-                None
-            };
-        }
+                    )?,
+                );
+                values.push(ManagedCredential {
+                    credential_id: id,
+                    groups: row.groups.read(cx).values_for_submit(cx),
+                    allowed_proxy_cidrs: row.proxies.read(cx).values_for_submit(cx),
+                    allow_relay: row.relay,
+                    expiry_unix: expiry_seconds(
+                        row.expiry.read(cx).value(),
+                        row.original_date,
+                        row.original_expiry,
+                        tomorrow(),
+                        TimeZone::system(),
+                    )?,
+                    reusable: if row.reusable == row.original_reusable.unwrap_or(true) {
+                        row.original_reusable
+                    } else {
+                        Some(row.reusable)
+                    },
+                    ..Default::default()
+                });
+            }
+            Some(ManagedCredentials { values })
+        } else if spec.managed_credentials.is_some() {
+            // The host interprets absent as Keep for the same identity.
+            Some(ManagedCredentials { values: Vec::new() })
+        } else {
+            None
+        };
         if spec
             .flags
             .as_ref()

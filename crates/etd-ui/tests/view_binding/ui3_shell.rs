@@ -738,7 +738,7 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                     cx,
                 );
                 window.input("中文测试net", cx);
-                assert!(window.try_find("secret-mode-replacement").is_none());
+                assert!(window.try_find("secret-mode-replacement").is_some());
                 super::harness::click_scrolled(
                     window,
                     "network-editor-scroll",

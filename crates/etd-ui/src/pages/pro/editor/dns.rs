@@ -157,7 +157,6 @@ impl DnsEditor {
     pub(super) fn collect(
         &mut self,
         spec: &mut etd_contract::NetworkSpec,
-        caps: &[&str],
         cx: &App,
     ) -> Result<(), String> {
         self.problem = None;
@@ -167,9 +166,6 @@ impl DnsEditor {
         }
         if !self.present {
             return Ok(());
-        }
-        if !caps.contains(&capability::CONFIG_DNS) {
-            return Err(t!("CA-ui.awaiting_verification").into());
         }
         match self.parse(spec.magic_dns, cx) {
             Ok(dns) => {
@@ -508,11 +504,6 @@ fn current_dns_problem(view: &MainView, cx: &App) -> Option<Problem> {
 
 fn can_write(view: &MainView, cx: &App) -> bool {
     can_edit(view, cx)
-        && !is_local(view, cx)
-        && etd_app::pro::fields::available_config_capabilities(
-            &view.controller.model.read(cx).store,
-        )
-        .contains(&capability::CONFIG_DNS)
 }
 // Clearing an existing row is supported on 1.2 even when its capability has
 // been withdrawn. Older services cannot understand the marker at all.

@@ -227,7 +227,8 @@ impl ApplyDraft {
 
 // A clear marker describes a row the editor understands, not a claim that
 // the current kernel still implements it. Only rows retained in the new spec
-// require the current Welcome and exact selected-core proof.
+// require the current Welcome. Professional Apply delegates core validation
+// to the host. Simple mode also checks the core before carrying hidden rows.
 fn config_rejection(
     store: &StateStore,
     draft: &ApplyDraft,
@@ -257,7 +258,7 @@ fn config_rejection(
             return Some(ConfigRejection::UnsupportedRow(cap.into()));
         }
     }
-    let available = available_config_capabilities(store);
+    let available = only_batch_b.then(|| available_config_capabilities(store));
     for cap in active.into_iter().filter(|cap| applies(cap)) {
         if !store.has_capability(cap)
             || (cap == etd_contract::capability::CONFIG_VPN_PORTAL
@@ -268,11 +269,13 @@ fn config_rejection(
         {
             return Some(ConfigRejection::UnsupportedRow(cap.into()));
         }
-        if !matches!(store.cores, LoadState::Loaded(_)) {
-            return Some(ConfigRejection::CatalogUnavailable);
-        }
-        if !available.contains(&cap) {
-            return Some(ConfigRejection::UnsupportedRow(cap.into()));
+        if let Some(available) = &available {
+            if !matches!(store.cores, LoadState::Loaded(_)) {
+                return Some(ConfigRejection::CatalogUnavailable);
+            }
+            if !available.contains(&cap) {
+                return Some(ConfigRejection::UnsupportedRow(cap.into()));
+            }
         }
     }
     None
@@ -662,6 +665,7 @@ enum Msg {
         result: Result<Vec<PublicNode>, PublicNodesError>,
     },
     Saved {
+        version: u64,
         error: Option<String>,
     },
 }
@@ -779,7 +783,7 @@ impl Actor {
                 };
                 // Report first: whoever waits for the version then finds the
                 // result already queued.
-                let _ = reports.send(Msg::Saved { error }).await;
+                let _ = reports.send(Msg::Saved { version, error }).await;
                 saved_tx.send_replace(version);
             }
         });
@@ -2810,7 +2814,11 @@ impl Actor {
                 }
             }
             Msg::PublicNodes { load, result } => self.public_nodes_loaded(load, result),
-            Msg::Saved { error } => {
+            Msg::Saved { version, error } => {
+                if error.is_none() && self.profiles.version == version {
+                    self.store.saved_profiles_version = version;
+                    self.dirty = true;
+                }
                 if self.profiles_writable && self.store.profile_error != error {
                     self.store.profile_error = error;
                     self.dirty = true;

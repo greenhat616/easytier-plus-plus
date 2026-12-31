@@ -24,7 +24,7 @@ use etd_app::{
 };
 use etd_client::CallError;
 use etd_contract::{
-    NetworkSpec, RequestId, capability,
+    NetworkSpec, RequestId,
     v1::{PortalDevice, PortalSpec, network_spec::Ipv4},
 };
 use gpui_kit::{
@@ -135,7 +135,6 @@ impl WireGuardEditor {
     pub(super) fn collect(
         &mut self,
         spec: &mut NetworkSpec,
-        caps: &[&str],
         has_secret: bool,
         cx: &App,
     ) -> Result<(), String> {
@@ -145,9 +144,6 @@ impl WireGuardEditor {
         }
         if !self.present {
             return Ok(());
-        }
-        if !caps.contains(&capability::CONFIG_VPN_PORTAL) {
-            return Err(t!("CA-ui.awaiting_verification").into());
         }
         let listen_socket = value(&self.listen, cx);
         let (range, dhcp) = match &spec.ipv4 {
@@ -343,6 +339,9 @@ fn last_host_issue(view: &MainView) -> Option<Issue> {
 }
 
 fn has_secret(view: &MainView, cx: &App) -> bool {
+    if is_local(view, cx) {
+        return true;
+    }
     let stored = view
         .editor
         .editing_instance
@@ -380,11 +379,6 @@ fn status(writable: bool, issues: &[Issue], field: Field) -> FieldState {
 
 fn can_write(view: &MainView, cx: &App) -> bool {
     can_edit(view, cx)
-        && !is_local(view, cx)
-        && etd_app::pro::fields::available_config_capabilities(
-            &view.controller.model.read(cx).store,
-        )
-        .contains(&capability::CONFIG_VPN_PORTAL)
 }
 fn can_clear(view: &MainView, cx: &App) -> bool {
     can_edit(view, cx)
@@ -411,14 +405,9 @@ fn locked(row: &FieldRow, reason: &'static str, view: &MainView, cx: &App) -> An
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
     rows(FieldGroup::WireGuard, view, cx, |row, view, cx| {
         match row.id {
-            "vpn_portal" => Some(render_presence(row, view, cx)),
-            "vpn_portal_listen" => Some(render_listen(row, view, cx)),
-            "vpn_portal_private_key" => Some(
+            "vpn_portal" => Some(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(field_label(row))
+                    .child(render_presence(row, view, cx))
                     .child(note(
                         "editor-wg-managed-key",
                         t!("CB-wg-ui.managed_key"),
@@ -426,6 +415,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
                     ))
                     .into_any_element(),
             ),
+            "vpn_portal_listen" => Some(render_listen(row, view, cx)),
             "vpn_portal_clients" => Some(render_devices(row, view, cx)),
             _ => None,
         }

@@ -532,6 +532,8 @@ pub struct StateStore {
     pub profiles: Vec<Profile>,
     /// Loading or saving the profile library failed.
     pub profile_error: Option<String>,
+    /// Latest complete profile library acknowledged by the disk writer.
+    pub saved_profiles_version: u64,
     pub watched: Option<WatchedInstance>,
     /// Only currently authorized batch C query results.
     pub diagnostics: Option<crate::pro::diagnostics::DiagnosticSnapshot>,
@@ -646,6 +648,7 @@ impl StateStore {
         *self = Self {
             profiles: std::mem::take(&mut self.profiles),
             profile_error: self.profile_error.take(),
+            saved_profiles_version: self.saved_profiles_version,
             ..Self::default()
         };
     }

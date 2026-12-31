@@ -124,7 +124,7 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
         true,
     );
     store.instances.insert(existing.id.clone(), existing);
-    harness.push_store(store, cx);
+    harness.push_store(store.clone(), cx);
     let _ = harness.drain_commands();
 
     // 1. Create a new network: enter secret + apply suggested 11010 listeners.
@@ -180,17 +180,32 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
         "faketcp must never be in suggested listeners"
     );
 
-    // Secret input must be scrubbed immediately after submit.
+    use etd_app::{Operation, OperationKind, OperationStatus};
+    use etd_contract::{Receipt, RequestId};
+    let result = |id: InstanceId, status| Operation {
+        request_id: RequestId("editor-apply".into()),
+        instance: Some(id),
+        kind: OperationKind::Apply,
+        status,
+    };
+    store.operations.push(result(
+        draft.instance_id.clone(),
+        OperationStatus::ReportChanged,
+    ));
+    harness.push_store(store.clone(), cx);
     cx.update(|cx| {
-        let secret_empty = harness
-            .view
-            .read(cx)
-            .editor
-            .secret
-            .replacement()
-            .is_none_or(|input| input.read(cx).value().is_empty());
-        assert!(secret_empty, "secret input was not cleared");
+        assert!(
+            harness
+                .view
+                .read(cx)
+                .editor
+                .secret
+                .replacement()
+                .is_some_and(|field| !field.read(cx).value().is_empty())
+        );
     });
+    cx.update_window(harness.window, |_, w, cx| w.click("editor-cancel", cx))
+        .unwrap();
 
     // 2. Edit existing instance with network_secret_set=true: defaults to Keep, empty input.
     cx.update_window(harness.window, |_, window, cx| {
@@ -221,6 +236,11 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
     assert_eq!(edit_draft.instance_id, InstanceId("exist".into()));
     assert_eq!(edit_draft.secret, SecretInput::Keep);
 
+    store.operations.push(result(
+        edit_draft.instance_id.clone(),
+        OperationStatus::Accepted(Receipt::default()),
+    ));
+    harness.push_store(store, cx);
     // 3. Edit again and choose Clear Secret.
     cx.update_window(harness.window, |_, window, cx| {
         window.click("btn-edit-exist", cx);
@@ -400,23 +420,21 @@ fn offline_editor_saves_a_secret_free_local_profile_without_starting(cx: &mut Te
     cx.update_window(h.window, |_, w, cx| {
         assert_eq!(w.find("editor-save-local").label(), Some("Save locally"));
         assert_eq!(w.find("editor-submit-start").disabled(), Some(true));
-        assert_eq!(w.find("editor-secret-hint").label(), Some("A local save does not include the network secret; enter it when applying to the background service"));
-        assert!(w.try_find("secret-mode-replacement").is_none());
-        assert_eq!(w.find("secret-mode-0").disabled(), Some(true));
+        assert_eq!(w.find("editor-secret-hint").label(), Some("Local profiles omit passwords. Keep this editor open to apply the password when connected."));
+        assert!(w.try_find("secret-mode-replacement").is_some());
+        assert_ne!(w.find("secret-mode-0").disabled(), Some(true));
         // The previously painted online action cannot become a local save.
         h.view
             .update(cx, |v, cx| v.submit_editor(Desired::Stopped, w, cx));
         w.click("editor-submit-start", cx);
         assert!(h.drain_commands().is_empty());
+        expand_editor_groups(w, cx);
+        click_scrolled(w, "network-editor-scroll", "editor-ipv6-cidr", cx);
+        w.input("fd00::2/64", cx);
+        click_scrolled(w, "network-editor-scroll", "editor-console-log-level", cx);
+        w.click("editor-console-log-level-item-3", cx);
         w.click("editor-save-local", cx);
-        assert!(
-            h.view
-                .read(cx)
-                .editor
-                .secret
-                .replacement()
-                .is_none_or(|input| input.read(cx).value().is_empty())
-        );
+        assert!(h.view.read(cx).editor.secret.replacement().is_some_and(|input| input.read(cx).value() == secret.as_str()));
     })
     .unwrap();
     let commands = h.drain_commands();
@@ -425,7 +443,40 @@ fn offline_editor_saves_a_secret_free_local_profile_without_starting(cx: &mut Te
     };
     assert!(!instance_id.as_str().is_empty());
     assert_eq!(spec.get().network_name, "offline-room");
+    assert_eq!(spec.get().ipv6_cidr.as_deref(), Some("fd00::2/64"));
+    assert_eq!(
+        spec.get().console_log_level,
+        Some(etd_contract::v1::KernelLogLevel::Warn as i32)
+    );
     assert!(spec.get().network_secret.is_none() && !spec.get().network_secret_set);
+    let mut state = StateStore {
+        link: HostLink::NoHost,
+        profiles: vec![etd_app::Profile {
+            instance_id: instance_id.clone(),
+            spec: spec.get().clone(),
+            updated_at: Default::default(),
+        }],
+        ..Default::default()
+    };
+    h.push_store(state.clone(), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("editor-local-saved").is_none())
+    })
+    .unwrap();
+    state.saved_profiles_version = 1;
+    h.push_store(state, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        assert!(w.find("editor-local-saved").visible());
+        assert!(
+            h.view
+                .read(cx)
+                .editor
+                .secret
+                .replacement()
+                .is_some_and(|input| input.read(cx).value() == secret.as_str())
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -460,6 +511,7 @@ fn offline_saved_profile_can_be_edited_and_deleted_locally(cx: &mut TestAppConte
         click_scrolled(w, "network-editor-scroll", "editor-display-name", cx);
         w.input("Renamed room", cx);
         w.click("editor-save-local", cx);
+        w.click("editor-cancel", cx);
         w.click(
             gpui_kit::SharedString::from(format!("btn-delete-profile-{}", id.0)),
             cx,
@@ -766,7 +818,7 @@ fn composer_append_does_not_slide_existing_peer_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppContext) {
+fn extended_settings_remain_editable_before_inventory(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
     let h = TestHarness::new(cx, Box::new(tray), installer, false);
@@ -794,16 +846,8 @@ fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppCo
         w.click("btn-edit-ext", cx);
         assert!(w.find("editor-toc-rail").visible());
         assert!(w.try_find("editor-toc-expander").is_none());
-        assert_eq!(
-            w.find("editor-current-ipv6_cidr").label(),
-            Some("fd00::2/64")
-        );
-        for id in [
-            "editor-current-dhcpv6",
-            "editor-current-ipv6_public_addr_auto",
-        ] {
-            assert_eq!(w.find(id).label(), Some("Default"), "{id}");
-        }
+        assert_eq!(w.find("editor-ipv6-cidr").value(), Some("fd00::2/64"));
+        assert!(w.try_find("editor-current-dhcpv6").is_none());
         for row in etd_app::pro::fields::FIELDS {
             assert_eq!(
                 w.find_all(gpui_kit::SharedString::from(format!(
@@ -817,20 +861,9 @@ fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppCo
             );
         }
         w.click("editor-submit-save", cx);
-        assert!(w.find("editor-validation-error").visible());
-        assert!(
-            w.find("editor-validation-error")
-                .label()
-                .unwrap()
-                .contains("IPv6 address")
-        );
     })
     .unwrap();
-    assert!(
-        !h.drain_commands()
-            .iter()
-            .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
-    );
+    assert!(h.drain_commands().iter().any(|cmd| matches!(cmd, UserCommand::Apply(draft) if draft.spec.get().ipv6_cidr.as_deref()==Some("fd00::2/64"))));
 }
 
 #[gpui_kit::test]
@@ -959,7 +992,7 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
         w.click("btn-new-network", cx);
         expand_editor_groups(w, cx);
         assert!(w.try_find("editor-current-ipv6_cidr").is_none());
-        assert!(w.try_find("editor-current-manual_routes").is_some());
+        assert!(w.try_find("editor-current-manual_routes").is_none());
         click_scrolled(w, "network-editor-scroll", "editor-network-name", cx);
         w.input("new-mesh", cx);
         click_scrolled(w, "network-editor-scroll", "secret-mode-1", cx);
@@ -977,14 +1010,14 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
     h.push_store(resyncing, cx);
     cx.update_window(h.window, |_, w, _| {
         assert!(w.try_find("credential-replacement").is_none());
-        assert!(w.try_find("editor-current-credential").is_some());
+        assert!(w.try_find("editor-current-credential").is_none());
     })
     .unwrap();
     let mut loading = store.clone();
     loading.cores = LoadState::Loading;
     h.push_store(loading, cx);
     cx.update_window(h.window, |_, w, _| {
-        assert!(w.try_find("credential-replacement").is_none());
+        assert!(w.try_find("credential-replacement").is_some());
     })
     .unwrap();
     h.push_store(store.clone(), cx);
@@ -1032,50 +1065,15 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
         );
         assert!(w.try_find("editor-rejected-ipv6_cidr").is_none());
         assert_ne!(w.find("editor-submit-save").disabled(), Some(true));
-        assert!(w.try_find("credential-replacement").is_none());
+        assert!(w.try_find("credential-replacement").is_some());
     })
     .unwrap();
-    // A new verified connection, even with the same host and core, does not
-    // inherit the replacement input. A transient read on it cannot revive it.
-    cx.update_window(h.window, |_, w, cx| {
-        click_scrolled(w, "network-editor-scroll", "credential-0", cx);
-        click_scrolled(w, "network-editor-scroll", "credential-replacement", cx);
-        w.input(&material, cx);
-    })
-    .unwrap();
-    store.connection_generation = Some(2);
-    h.push_store(store.clone(), cx);
-    cx.update_window(h.window, |_, w, _| {
-        assert!(w.try_find("credential-replacement").is_none());
-        assert!(w.try_find("editor-current-credential").is_none());
-    })
-    .unwrap();
-    cx.update_window(h.window, |_, w, cx| {
-        click_scrolled(w, "network-editor-scroll", "credential-0", cx);
-        click_scrolled(w, "network-editor-scroll", "credential-replacement", cx);
-        w.input(&material, cx);
-    })
-    .unwrap();
-    let mut revoked = store.clone();
-    revoked.cores = LoadState::Loading;
-    revoked
-        .negotiated
-        .as_mut()
-        .unwrap()
-        .capabilities
-        .retain(|cap| cap != capability::CONFIG_CREDENTIAL);
-    h.push_store(revoked, cx);
-    h.push_store(store.clone(), cx);
-    cx.update_window(h.window, |_, w, _| {
-        assert!(w.try_find("credential-replacement").is_none());
-        assert!(w.try_find("editor-current-credential").is_none());
-    })
-    .unwrap();
+    // A catalog refresh must not discard the replacement or lock the address.
     store.default_core_version = "unknown".into();
     h.push_store(store, cx);
     cx.update_window(h.window, |_, w, _| {
-        assert!(w.try_find("editor-current-ipv6_cidr").is_some());
-        assert!(w.try_find("credential-replacement").is_none());
+        assert!(w.try_find("editor-ipv6-cidr").is_some());
+        assert!(w.try_find("credential-replacement").is_some());
     })
     .unwrap();
 }

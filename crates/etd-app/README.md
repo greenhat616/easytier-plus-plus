@@ -27,7 +27,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `simple::public_nodes` | Explicit HTTPS public-directory loads when a source is configured (currently unset), bounded paging/parsing and a read-only picker state; no room data is sent, no background polling or automatic connection. |
 | `simple::tray_model::SimpleTrayModel` | Selected room status/IP, aggregate indicator and localized menu fields. |
 | `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision; the bridge forwards its observed connection to the client for transport-pinned administrative sends. |
-| `pro::fields::{FIELDS, FieldRow, FieldState}` | Eleven-group configuration registry, with stable field labels, contract locks, host/core capabilities and rejection mapping. |
+| `pro::fields::{FIELDS, FieldRow, FieldState}` | Eleven-group configuration registry, with stable field labels, host/core capabilities and rejection mapping. |
 | `pro::telemetry` / `pro::tray_model::ProTrayModel` | Bounded log and throughput buffers, admin read states, and professional tray rows. |
 | `pro::toml_transfer` | Host-built portable TOML previews; raw `TomlInput` is transient, redacted and cleared on drop (best effort), safe error coordinates are typed, explicit typed patch presence retained, new draft import and saved-instance commit with pinned receipt-only recovery, fixed-schema export with omissions. |
 | `pro::timeline` | Bounded redacted kernel timeline on the exact running profile, independent cursor and explicit retention/epoch/host/reset gaps. |
@@ -181,14 +181,14 @@ reducer drops any secret a snapshot carries, and `Secret`'s `Debug` output is ma
 A secret only travels to the host inside an Apply, as `SecretInput::Set`.
 The professional editor separates 1.1 key and credential choices into
 `ExtendedSecretInputs`; the actor checks explicit understood capabilities against
-the synchronized Welcome and current exact core inventory before injecting them
+the synchronized Welcome before injecting them
 into the wire request. Neither the clean spec nor the saved profile carries them.
 Batch B ACL declaration secrets are write-only choices keyed by exact group name;
 retaining one requires the current matching declaration identity and source.
 Batch B writes require contract 1.2 and explicit understood markers. Rows still
-present in the next configuration require proof from both Welcome and the matching
-profiled core. A cleared row needs only the marker, even if support was withdrawn.
-Simple-mode edits preserve those rows and refuse replacement if that proof cannot
+present in the next configuration require a Welcome capability. Professional Apply
+leaves core validation to the host. A cleared row needs only the marker, even if support was withdrawn.
+Simple-mode edits preserve those rows and refuse replacement if core support cannot
 be established. A pending inventory read defers that edit and its same-network
 jobs, not independent mutations.
 

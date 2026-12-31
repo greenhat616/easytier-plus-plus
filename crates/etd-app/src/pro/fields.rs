@@ -103,16 +103,13 @@ pub enum FieldGroup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldState {
     Available,
-    LockedInThisVersion,
     UnsupportedByCoreOrHost,
     RejectedByHost,
 }
 
-/// A row is either unrepresentable, part of the base contract, or gated by
-/// capabilities. Extended capabilities require both the host and exact core.
+/// How the host reports support for a representable setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
-    Locked,
     Base,
     Host(&'static str),
     Core(&'static str),
@@ -137,9 +134,6 @@ impl FieldRow {
         rejected: &[String],
     ) -> FieldState {
         use FieldState as S;
-        if self.availability == Availability::Locked {
-            return S::LockedInThisVersion;
-        }
         if rejected
             .iter()
             .any(|feature| self.matches_rejection(feature))
@@ -179,8 +173,7 @@ macro_rules! row {
     };
 }
 
-/// Includes every editable base and extended configuration row, plus the
-/// design's currently unrepresentable rows (locked until contract support).
+/// Only settings represented by the contract have editor controls.
 pub const FIELDS: &[FieldRow] = &[
     row!(Identity, "display_name", Base),
     row!(Identity, "network_name", Base),
@@ -194,10 +187,7 @@ pub const FIELDS: &[FieldRow] = &[
     row!(Address, "dhcp", Base),
     row!(Address, "dhcp_ipv4_cidr", Core(CONFIG_DHCP_IPV4_CIDR)),
     row!(Address, "ipv6_cidr", Core(CONFIG_IPV6_CIDR)),
-    row!(Address, "dhcpv6", Locked),
     row!(Address, "public_ipv6_provider", Base),
-    row!(Address, "ipv6_public_addr_auto", Locked),
-    row!(Address, "ipv6_public_addr_prefix", Locked),
     row!(Address, "mtu", Base),
     row!(Listeners, "peers", Base),
     row!(Listeners, "listeners", Base),
@@ -207,11 +197,9 @@ pub const FIELDS: &[FieldRow] = &[
     row!(Listeners, "stun_servers", Core(CONFIG_STUN_SERVERS)),
     row!(Listeners, "stun_servers_v6", Core(CONFIG_STUN_SERVERS)),
     row!(Listeners, "tcp_stun_servers", Core(CONFIG_STUN_SERVERS)),
-    row!(Listeners, "socket_mark", Locked),
     row!(Listeners, "bind_device", Base),
     row!(Routes, "proxy_cidrs", Base),
     row!(Routes, "proxy_networks", Core(CONFIG_PROXY_NETWORK_MAPPING)),
-    row!(Routes, "proxy_forward_by_system", Locked),
     row!(Routes, "manual_routes", Core(CONFIG_MANUAL_ROUTES)),
     row!(Routes, "exit_nodes", Base),
     row!(Routes, "enable_exit_node", Base),
@@ -227,7 +215,6 @@ pub const FIELDS: &[FieldRow] = &[
     row!(MagicDns, "magic_dns_records", Core(CONFIG_DNS)),
     row!(WireGuard, "vpn_portal", Core(CONFIG_VPN_PORTAL)),
     row!(WireGuard, "vpn_portal_listen", Core(CONFIG_VPN_PORTAL)),
-    row!(WireGuard, "vpn_portal_private_key", Locked),
     row!(WireGuard, "vpn_portal_clients", Core(CONFIG_VPN_PORTAL)),
     row!(Access, "acl", Core(CONFIG_ACL)),
     row!(Access, "tcp_whitelist", Core(CONFIG_PORT_WHITELIST)),
