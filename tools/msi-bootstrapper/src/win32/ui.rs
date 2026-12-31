@@ -43,20 +43,45 @@ const LICENSE: usize = 17;
 const LOG: usize = 18;
 const BOTTOM: usize = 19;
 const RESTART: usize = 20;
-// Preview-only toolbar controls (hidden in real installer).
-const PV_PREV: usize = 30;
-const PV_LABEL: usize = 31;
-const PV_NEXT: usize = 32;
-const PV_THEME: usize = 33;
-const PV_LANG: usize = 34;
-const PV_SIM: usize = 35;
-
-const PREVIEW_BAR_H: i32 = 44;
 
 thread_local! {
     static HOVERED_ID: Cell<usize> = const { Cell::new(0) };
 }
 static ORIG_BTN_PROC: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DummyScenario {
+    /// Default end-to-end flow: Upgrade welcome -> Progress -> Attempt 1 cleanup blocked -> Retry -> Progress -> Done.
+    UpgradeBlocked,
+    /// Fresh install welcome -> Progress -> Done.
+    FreshInstall,
+    /// Fresh install welcome -> Progress -> Attempt 1 file-in-use (MSI 32) -> Retry -> Progress -> Done.
+    GenericFailure,
+    /// Same-version maintenance welcome (Repair / Uninstall) -> Progress -> Done.
+    Maintenance,
+    /// Upgrade welcome -> Progress -> Done with exit code 3010 (Restart required).
+    RebootRequired,
+}
+
+impl DummyScenario {
+    fn initial_action(self) -> Action {
+        match self {
+            Self::UpgradeBlocked | Self::RebootRequired => Action::Upgrade,
+            Self::FreshInstall | Self::GenericFailure => Action::Install,
+            Self::Maintenance => Action::Repair,
+        }
+    }
+
+    fn fails_on_first_attempt(self) -> bool {
+        matches!(self, Self::UpgradeBlocked | Self::GenericFailure)
+    }
+}
+
+struct DummySession {
+    scenario: DummyScenario,
+    attempt: u32,
+    tick: Option<u32>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -89,108 +114,6 @@ enum ButtonKind {
     Link,
     Drawer,
     Checkbox,
-    Toolbar,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PreviewScenario {
-    FreshInstall,
-    Upgrade,
-    Maintenance,
-    Progress,
-    CleanupBlocked,
-    GenericFailure,
-    InstallDone,
-    RebootDone,
-}
-
-impl PreviewScenario {
-    const ALL: [Self; 8] = [
-        Self::FreshInstall,
-        Self::Upgrade,
-        Self::Maintenance,
-        Self::Progress,
-        Self::CleanupBlocked,
-        Self::GenericFailure,
-        Self::InstallDone,
-        Self::RebootDone,
-    ];
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
-    }
-
-    fn step(self, delta: isize) -> Self {
-        let len = Self::ALL.len() as isize;
-        let next = (self.index() as isize + delta).rem_euclid(len) as usize;
-        Self::ALL[next]
-    }
-
-    fn label(self, zh: bool) -> &'static str {
-        match self {
-            Self::FreshInstall => {
-                if zh {
-                    "1/8 首次安装"
-                } else {
-                    "1/8 Fresh Install"
-                }
-            }
-            Self::Upgrade => {
-                if zh {
-                    "2/8 版本升级"
-                } else {
-                    "2/8 Upgrade"
-                }
-            }
-            Self::Maintenance => {
-                if zh {
-                    "3/8 维护修复"
-                } else {
-                    "3/8 Maintenance"
-                }
-            }
-            Self::Progress => {
-                if zh {
-                    "4/8 安装进度"
-                } else {
-                    "4/8 Progress"
-                }
-            }
-            Self::CleanupBlocked => {
-                if zh {
-                    "5/8 清理阻塞 ★"
-                } else {
-                    "5/8 Blocked ★"
-                }
-            }
-            Self::GenericFailure => {
-                if zh {
-                    "6/8 一般失败"
-                } else {
-                    "6/8 Failure"
-                }
-            }
-            Self::InstallDone => {
-                if zh {
-                    "7/8 安装完成"
-                } else {
-                    "7/8 Completed"
-                }
-            }
-            Self::RebootDone => {
-                if zh {
-                    "8/8 需重启"
-                } else {
-                    "8/8 Reboot 3010"
-                }
-            }
-        }
-    }
-}
-
-struct PreviewState {
-    scenario: PreviewScenario,
-    sim_step: Option<u32>,
 }
 
 struct FontSet {
@@ -206,7 +129,7 @@ struct FontSet {
 impl FontSet {
     fn new(dpi: u32) -> Self {
         let px = |n: i32| n * dpi as i32 / 96;
-        let make = |face: &str, size: i32, weight: i32, underline: u32| -> HFONT {
+        let make = |face: &str, size: i32, weight: i32| -> HFONT {
             // SAFETY: CreateFontW returns a GDI font handle owned by FontSet.
             unsafe {
                 CreateFontW(
@@ -216,7 +139,7 @@ impl FontSet {
                     0,
                     weight,
                     0,
-                    underline,
+                    0,
                     0,
                     1,
                     0,
@@ -228,13 +151,13 @@ impl FontSet {
             }
         };
         Self {
-            body: make("Segoe UI", 13, 400, 0),
-            body_bold: make("Segoe UI", 13, 600, 0),
-            title: make("Segoe UI", 18, 600, 0),
-            small: make("Segoe UI", 12, 400, 0),
-            small_bold: make("Segoe UI", 12, 600, 0),
-            mono: make("Consolas", 12, 400, 0),
-            badge: make("Segoe UI", 20, 700, 0),
+            body: make("Segoe UI", 13, 400),
+            body_bold: make("Segoe UI", 13, 600),
+            title: make("Segoe UI", 18, 600),
+            small: make("Segoe UI", 12, 400),
+            small_bold: make("Segoe UI", 12, 600),
+            mono: make("Consolas", 12, 400),
+            badge: make("Segoe UI", 20, 700),
         }
     }
 
@@ -261,7 +184,9 @@ impl FontSet {
 struct Window {
     start: std::time::Instant,
     h: HWND,
-    icon: HICON,
+    instance: HMODULE,
+    hero_icon: HICON,
+    hero_icon_dpi: u32,
     m: Arc<Manifest>,
     zh: bool,
     old: Option<Identity>,
@@ -289,7 +214,7 @@ struct Window {
     status_override: Option<String>,
     animation: Option<(std::time::Instant, i32, i32, i32)>,
     shimmer_tick: u32,
-    preview: Option<PreviewState>,
+    dummy: Option<DummySession>,
 }
 
 fn control(h: HWND, id: usize) -> HWND {
@@ -435,9 +360,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> 
                     null_mut(),
                     r.left,
                     r.top,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 PostMessageW(hwnd, CLICK, 0, 0);
                 0
@@ -510,6 +435,31 @@ fn open_shell(h: HWND, path: &str) {
     }
 }
 
+fn center_on_monitor(h: HWND, width: i32, height: i32) {
+    // SAFETY: queries monitor work area for the live window and repositions it once.
+    unsafe {
+        let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut info) != 0 {
+            let wa = info.rcWork;
+            let x = wa.left + ((wa.right - wa.left) - width) / 2;
+            let y = wa.top + ((wa.bottom - wa.top) - height) / 2;
+            SetWindowPos(
+                h,
+                null_mut(),
+                x.max(wa.left),
+                y.max(wa.top),
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 impl Window {
     fn t<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
         if self.zh { zh } else { en }
@@ -520,19 +470,11 @@ impl Window {
     }
 
     fn px(&self, n: i32) -> i32 {
-        n * self.dpi as i32 / 96
+        (n * self.dpi as i32 + 48) / 96
     }
 
-    fn top_offset(&self) -> i32 {
-        if self.preview.is_some() {
-            PREVIEW_BAR_H
-        } else {
-            0
-        }
-    }
-
-    fn is_preview(&self) -> bool {
-        self.preview.is_some()
+    fn is_dummy(&self) -> bool {
+        self.dummy.is_some()
     }
 
     fn is_blocked_failure(&self) -> bool {
@@ -734,7 +676,7 @@ impl Window {
                     .old
                     .as_ref()
                     .map(|i| i.version.as_str())
-                    .unwrap_or("0.2.0");
+                    .unwrap_or("0.2.0-beta.2");
                 Some(format!("{prev}  →  {}", self.m.display))
             }
             _ => None,
@@ -805,20 +747,12 @@ impl Window {
             LICENSE => ButtonKind::Link,
             DETAILS => ButtonKind::Drawer,
             LAUNCH => ButtonKind::Checkbox,
-            PV_PREV | PV_LABEL | PV_NEXT | PV_THEME | PV_LANG | PV_SIM => ButtonKind::Toolbar,
             _ => ButtonKind::Secondary,
         }
     }
 
     fn button_has_shield(&self, id: usize) -> bool {
-        if self.is_preview() {
-            return match id {
-                MAIN => matches!(self.page, Page::Welcome | Page::Failed),
-                REMOVE => self.page == Page::Welcome && self.action == Action::Repair,
-                _ => false,
-            };
-        }
-        if elevated() {
+        if !self.is_dummy() && elevated() {
             return false;
         }
         match id {
@@ -894,26 +828,6 @@ impl Window {
             LICENSE => self.t("软件许可协议 ↗", "Software License ↗").to_owned(),
             LAUNCH => format!("{} {}", self.t("立即启动", "Launch"), self.m.brand.name),
             RESTART => self.t("立即重启", "Restart now").to_owned(),
-            PV_PREV => "◀".to_owned(),
-            PV_NEXT => "▶".to_owned(),
-            PV_LABEL => self
-                .preview
-                .as_ref()
-                .map(|p| p.scenario.label(self.zh).to_owned())
-                .unwrap_or_default(),
-            PV_THEME => match self.theme_mode {
-                ThemeMode::System => self.t("主题: 系统", "Theme: Auto").to_owned(),
-                ThemeMode::Light => self.t("主题: 浅色", "Theme: Light").to_owned(),
-                ThemeMode::Dark => self.t("主题: 深色", "Theme: Dark").to_owned(),
-            },
-            PV_LANG => {
-                if self.zh {
-                    "EN".to_owned()
-                } else {
-                    "中文".to_owned()
-                }
-            }
-            PV_SIM => self.t("模拟演示", "Simulate").to_owned(),
             _ => String::new(),
         }
     }
@@ -953,20 +867,44 @@ impl Window {
         self.palette = Palette::resolve(dark, eff_contrast, self.m.brand.light, self.m.brand.dark);
     }
 
-    fn render(&mut self) {
+    fn refresh_hero_icon(&mut self) {
+        if self.hero_icon_dpi == self.dpi {
+            return;
+        }
+        let size = self.px(44);
+        // SAFETY: loads the best-matching icon frame for the current monitor DPI.
+        unsafe {
+            if !self.hero_icon.is_null() {
+                DestroyIcon(self.hero_icon);
+                self.hero_icon = null_mut();
+            }
+            let loaded = LoadImageW(
+                self.instance,
+                1usize as _,
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            );
+            self.hero_icon = loaded as HICON;
+            self.hero_icon_dpi = self.dpi;
+        }
+    }
+
+    fn render(&mut self, initial_center: bool) {
         let h = self.h;
         // SAFETY: all HWNDs and GDI handles are confined to the GUI thread.
         unsafe {
             self.dpi = GetDpiForWindow(h).max(96);
             self.resolve_palette();
+            self.refresh_hero_icon();
             let p = self.palette;
 
             let dark_attr = i32::from(p.dark);
             DwmSetWindowAttribute(h, 20, (&dark_attr as *const i32).cast(), 4);
             DwmSetWindowAttribute(h, 33, (&2i32 as *const i32).cast(), 4);
             if !p.high_contrast {
-                let caption = if self.is_preview() { p.foot } else { p.bg };
-                DwmSetWindowAttribute(h, 35, (&caption as *const u32).cast(), 4);
+                DwmSetWindowAttribute(h, 35, (&p.bg as *const u32).cast(), 4);
             }
 
             if let Some(old) = self.fonts.replace(FontSet::new(self.dpi)) {
@@ -996,11 +934,10 @@ impl Window {
             self.rebuild_log_widget();
 
             // Window size & smooth height animation on drawer toggle.
-            let top = self.top_offset();
             let extra = if self.details { 160 } else { 0 };
             let mut rect = RECT {
                 right: self.px(480),
-                bottom: self.px(360 + top + extra),
+                bottom: self.px(360 + extra),
                 ..Default::default()
             };
             AdjustWindowRectExForDpi(&mut rect, GetWindowLongW(h, GWL_STYLE) as _, 0, 0, self.dpi);
@@ -1016,7 +953,11 @@ impl Window {
                 (&mut animate as *mut i32).cast(),
                 0,
             );
-            if !p.high_contrast
+            if initial_center {
+                self.animation = None;
+                KillTimer(h, 2);
+                center_on_monitor(h, width, height);
+            } else if !p.high_contrast
                 && animate != 0
                 && IsWindowVisible(h) != 0
                 && old_height.abs_diff(height) == self.px(160) as u32
@@ -1040,7 +981,6 @@ impl Window {
             // Hide all interactive controls before laying out current page.
             for id in [
                 MAIN, CLOSE, REMOVE, DETAILS, COPY, OPEN, LAUNCH, LICENSE, LOG, BOTTOM, RESTART,
-                PV_PREV, PV_LABEL, PV_NEXT, PV_THEME, PV_LANG, PV_SIM,
             ] {
                 ShowWindow(self.c(id), SW_HIDE);
             }
@@ -1055,17 +995,7 @@ impl Window {
                 ShowWindow(c, SW_SHOW);
             };
 
-            // Preview toolbar at top (y = 0..44)
-            if self.is_preview() {
-                place(PV_PREV, 12, 8, 26, 28);
-                place(PV_LABEL, 42, 8, 128, 28);
-                place(PV_NEXT, 174, 8, 26, 28);
-                place(PV_THEME, 210, 8, 92, 28);
-                place(PV_LANG, 308, 8, 48, 28);
-                place(PV_SIM, 362, 8, 106, 28);
-            }
-
-            let foot_btn_y = top + 315 + extra;
+            let foot_btn_y = 315 + extra;
             let running = self.page == Page::Running;
             let failed = self.page == Page::Failed;
             let done = self.page == Page::Done;
@@ -1073,44 +1003,44 @@ impl Window {
             // Page-specific middle controls
             if self.page == Page::Welcome
                 && !self.m.brand.license.is_empty()
-                && (!elevated() || self.is_preview())
+                && (!elevated() || self.is_dummy())
                 && self.action != Action::Repair
             {
-                place(LICENSE, 20, top + 258, 136, 28);
+                place(LICENSE, 20, 258, 136, 28);
             }
 
             if running {
-                place(DETAILS, 20, top + 166, 440, 34);
+                place(DETAILS, 20, 166, 440, 34);
                 if self.details {
                     MoveWindow(
                         log,
                         self.px(22),
-                        self.px(top + 212),
+                        self.px(212),
                         self.px(436),
                         self.px(236),
                         1,
                     );
                     ShowWindow(log, SW_SHOW);
                     if !self.follow {
-                        place(BOTTOM, 352, top + 169, 104, 28);
+                        place(BOTTOM, 352, 169, 104, 28);
                     }
                 }
             }
 
             if failed {
-                place(DETAILS, 20, top + 206, 440, 32);
+                place(DETAILS, 20, 206, 440, 32);
                 if self.details {
                     MoveWindow(
                         log,
                         self.px(22),
-                        self.px(top + 248),
+                        self.px(248),
                         self.px(436),
                         self.px(200),
                         1,
                     );
                     ShowWindow(log, SW_SHOW);
                     if !self.follow {
-                        place(BOTTOM, 352, top + 208, 104, 28);
+                        place(BOTTOM, 352, 208, 104, 28);
                     }
                 }
             }
@@ -1118,17 +1048,17 @@ impl Window {
             if done
                 && self.code == 0
                 && matches!(self.action, Action::Install | Action::Upgrade)
-                && (!elevated() || self.is_preview())
+                && (!elevated() || self.is_dummy())
                 && !self.m.brand.launch.is_empty()
             {
-                place(LAUNCH, 20, top + 186, 360, 32);
+                place(LAUNCH, 20, 186, 360, 32);
             }
 
             // Footer buttons
             if failed {
                 place(COPY, 16, foot_btn_y, 118, 34);
             }
-            if (failed || done) && (!elevated() || self.is_preview()) {
+            if (failed || done) && (!elevated() || self.is_dummy()) {
                 place(OPEN, if failed { 140 } else { 16 }, foot_btn_y, 104, 34);
             }
             if self.page == Page::Welcome && self.action == Action::Repair {
@@ -1140,7 +1070,7 @@ impl Window {
                     464 - close_w
                 } else {
                     let has_primary = !failed
-                        || self.is_preview()
+                        || self.is_dummy()
                         || (self.commands.is_some() && retryable(self.code));
                     if has_primary {
                         let main_w = self.primary_width();
@@ -1159,7 +1089,7 @@ impl Window {
 
             let show_primary = !running
                 && (!failed
-                    || self.is_preview()
+                    || self.is_dummy()
                     || (self.commands.is_some() && retryable(self.code)));
             if show_primary {
                 let w = self.primary_width();
@@ -1167,11 +1097,11 @@ impl Window {
             }
 
             // Update window title bar text
-            let title_text = if self.is_preview() {
+            let title_text = if self.is_dummy() {
                 if self.zh {
-                    format!("{} 安装程序 · UI 预览 (Dummy)", self.m.brand.name)
+                    format!("{} 安装程序（演示模式）", self.m.brand.name)
                 } else {
-                    format!("{} Setup · UI Preview (Dummy)", self.m.brand.name)
+                    format!("{} Setup (Demo)", self.m.brand.name)
                 }
             } else if self.zh {
                 format!("{} 安装程序", self.m.brand.name)
@@ -1224,26 +1154,11 @@ impl Window {
             DeleteObject(bg_brush);
             SetBkMode(mem, TRANSPARENT as i32);
 
-            let top = self.top_offset();
             let extra = if self.details { 160 } else { 0 };
 
-            // 1. Preview toolbar surface
-            if self.is_preview() {
-                let bar_rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: cw,
-                    bottom: self.px(PREVIEW_BAR_H),
-                };
-                let bar_brush = CreateSolidBrush(p.foot);
-                FillRect(mem, &bar_rect, bar_brush);
-                DeleteObject(bar_brush);
-                draw_hline(mem, 0, cw, self.px(PREVIEW_BAR_H) - 1, p.border);
-            }
-
-            // 2. Hero icon / status badge (44x44 at x=20, y=top+18)
+            // 1. Hero icon / status badge (44x44 at x=20, y=18)
             let ico_x = self.px(20);
-            let ico_y = self.px(top + 18);
+            let ico_y = self.px(18);
             let ico_s = self.px(44);
             match self.page {
                 Page::Failed => {
@@ -1299,12 +1214,12 @@ impl Window {
                     );
                 }
                 Page::Welcome | Page::Running => {
-                    if !self.icon.is_null() {
+                    if !self.hero_icon.is_null() {
                         DrawIconEx(
                             mem,
                             ico_x,
                             ico_y,
-                            self.icon,
+                            self.hero_icon,
                             ico_s,
                             ico_s,
                             0,
@@ -1342,7 +1257,7 @@ impl Window {
                 }
             }
 
-            // 3. Hero title, subtitle, and optional version pill
+            // 2. Hero title, subtitle, and optional version pill
             let tx = self.px(76);
             let tr = self.px(460);
             self.draw_text(
@@ -1351,9 +1266,9 @@ impl Window {
                 fonts.title,
                 p.fg,
                 tx,
-                self.px(top + 16),
+                self.px(16),
                 tr,
-                self.px(top + 40),
+                self.px(40),
                 DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             self.draw_text(
@@ -1362,9 +1277,9 @@ impl Window {
                 fonts.small,
                 p.fg2,
                 tx,
-                self.px(top + 42),
+                self.px(42),
                 tr,
-                self.px(top + 60),
+                self.px(60),
                 DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             if let Some(pill) = self.version_pill() {
@@ -1385,7 +1300,7 @@ impl Window {
                 );
                 SelectObject(mem, old_f);
                 let pw = (measure.right - measure.left + self.px(18)).min(self.px(360));
-                let py = self.px(top + 64);
+                let py = self.px(64);
                 let ph = self.px(21);
                 fill_round_rect(
                     mem,
@@ -1410,16 +1325,16 @@ impl Window {
                 );
             }
 
-            // 4. Page-specific middle surface
+            // 3. Page-specific middle surface
             match self.page {
-                Page::Welcome => self.paint_welcome_body(mem, fonts, top),
-                Page::Running => self.paint_running_body(mem, fonts, top),
-                Page::Failed => self.paint_failed_body(mem, fonts, top),
-                Page::Done => self.paint_done_body(mem, fonts, top),
+                Page::Welcome => self.paint_welcome_body(mem, fonts),
+                Page::Running => self.paint_running_body(mem, fonts),
+                Page::Failed => self.paint_failed_body(mem, fonts),
+                Page::Done => self.paint_done_body(mem, fonts),
             }
 
-            // 5. Footer bar surface + subtle left note
-            let foot_y = self.px(top + 304 + extra);
+            // 4. Footer bar surface + subtle left note
+            let foot_y = self.px(304 + extra);
             let foot_rect = RECT {
                 left: 0,
                 top: foot_y,
@@ -1435,8 +1350,11 @@ impl Window {
                 Page::Welcome if self.action == Action::Repair => {
                     Some(self.t("也可从「设置 → 应用」卸载", "Or use Windows Installed apps"))
                 }
-                Page::Welcome => Some(if self.is_preview() {
-                    self.t("预览模式 · 不修改系统", "Preview · Safe dummy mode")
+                Page::Welcome => Some(if self.is_dummy() {
+                    self.t(
+                        "安全演示包 · 不修改系统",
+                        "Safe dummy build · No system changes",
+                    )
                 } else {
                     self.t("已签名安装包 · 单次 UAC", "Signed package · Single UAC")
                 }),
@@ -1468,13 +1386,12 @@ impl Window {
         }
     }
 
-    unsafe fn paint_welcome_body(&self, hdc: HDC, fonts: &FontSet, top: i32) {
+    unsafe fn paint_welcome_body(&self, hdc: HDC, fonts: &FontSet) {
         let p = self.palette;
         unsafe {
             if self.action == Action::Repair {
-                // Two Fluent maintenance tiles (Repair + Uninstall)
-                let y1 = self.px(top + 96);
-                let y2 = self.px(top + 224);
+                let y1 = self.px(96);
+                let y2 = self.px(224);
                 let tiles = [
                     (
                         self.px(20),
@@ -1530,11 +1447,10 @@ impl Window {
                     );
                 }
             } else {
-                // Fluent KV Info Card
                 let x1 = self.px(20);
                 let x2 = self.px(460);
-                let y1 = self.px(top + 98);
-                let y2 = self.px(top + 210);
+                let y1 = self.px(98);
+                let y2 = self.px(210);
                 fill_round_rect(hdc, x1, y1, x2, y2, self.px(7), p.card, Some(p.border));
 
                 let dir_val = format!("C:\\Program Files\\{}\\", self.m.brand.name);
@@ -1611,10 +1527,9 @@ impl Window {
                 }
             }
 
-            // Bottom note or UAC-denied callout
             if self.denied {
-                let ny1 = self.px(top + 224);
-                let ny2 = self.px(top + 260);
+                let ny1 = self.px(224);
+                let ny2 = self.px(260);
                 fill_round_rect(
                     hdc,
                     self.px(20),
@@ -1649,16 +1564,16 @@ impl Window {
                     fonts.small,
                     p.muted,
                     self.px(20),
-                    self.px(top + 224),
+                    self.px(224),
                     self.px(460),
-                    self.px(top + 252),
+                    self.px(252),
                     DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
                 );
             }
         }
     }
 
-    unsafe fn paint_running_body(&self, hdc: HDC, fonts: &FontSet, top: i32) {
+    unsafe fn paint_running_body(&self, hdc: HDC, fonts: &FontSet) {
         let p = self.palette;
         unsafe {
             let stage = if self.stage.is_empty() {
@@ -1672,9 +1587,9 @@ impl Window {
                 fonts.body_bold,
                 p.fg,
                 self.px(20),
-                self.px(top + 104),
+                self.px(104),
                 self.px(390),
-                self.px(top + 126),
+                self.px(126),
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             let pct_str = if self.percent > 0 {
@@ -1688,24 +1603,22 @@ impl Window {
                 fonts.small_bold,
                 p.muted,
                 self.px(396),
-                self.px(top + 104),
+                self.px(104),
                 self.px(460),
-                self.px(top + 126),
+                self.px(126),
                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
 
-            // Fluent 7px rounded progress track + accent fill
             let tx1 = self.px(20);
             let tx2 = self.px(460);
-            let ty1 = self.px(top + 136);
-            let ty2 = self.px(top + 144);
+            let ty1 = self.px(136);
+            let ty2 = self.px(144);
             let tw = tx2 - tx1;
             fill_round_rect(hdc, tx1, ty1, tx2, ty2, self.px(4), p.track, None);
             if self.percent > 0 {
                 let fw = (tw * self.percent.min(100) as i32 / 100).max(self.px(12));
                 fill_round_rect(hdc, tx1, ty1, tx1 + fw, ty2, self.px(4), p.accent, None);
             } else {
-                // Smooth indeterminate pill when percent == 0
                 let seg = tw / 3;
                 let travel = tw - seg;
                 let phase = (self.shimmer_tick % 40) as i32;
@@ -1714,14 +1627,13 @@ impl Window {
                 fill_round_rect(hdc, sx, ty1, sx + seg, ty2, self.px(4), p.accent, None);
             }
 
-            // Log container frame when expanded
             if self.details {
                 fill_round_rect(
                     hdc,
                     self.px(20),
-                    self.px(top + 210),
+                    self.px(210),
                     self.px(460),
-                    self.px(top + 450),
+                    self.px(450),
                     self.px(6),
                     p.log_bg,
                     Some(p.log_border),
@@ -1730,14 +1642,13 @@ impl Window {
         }
     }
 
-    unsafe fn paint_failed_body(&self, hdc: HDC, fonts: &FontSet, top: i32) {
+    unsafe fn paint_failed_body(&self, hdc: HDC, fonts: &FontSet) {
         let p = self.palette;
         unsafe {
-            // Actionable Error Callout Card
             let cx1 = self.px(20);
             let cx2 = self.px(460);
-            let cy1 = self.px(top + 82);
-            let cy2 = self.px(top + 196);
+            let cy1 = self.px(82);
+            let cy2 = self.px(196);
             fill_round_rect(
                 hdc,
                 cx1,
@@ -1782,14 +1693,13 @@ impl Window {
                 DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
 
-            // Log container frame when expanded
             if self.details {
                 fill_round_rect(
                     hdc,
                     self.px(20),
-                    self.px(top + 246),
+                    self.px(246),
                     self.px(460),
-                    self.px(top + 450),
+                    self.px(450),
                     self.px(6),
                     p.log_bg,
                     Some(p.log_border),
@@ -1798,7 +1708,7 @@ impl Window {
         }
     }
 
-    unsafe fn paint_done_body(&self, hdc: HDC, fonts: &FontSet, top: i32) {
+    unsafe fn paint_done_body(&self, hdc: HDC, fonts: &FontSet) {
         let p = self.palette;
         unsafe {
             let (bg, border, fg, msg) = if self.code == 3010 {
@@ -1833,8 +1743,8 @@ impl Window {
                 )
             };
 
-            let cy1 = self.px(top + 102);
-            let cy2 = self.px(top + 168);
+            let cy1 = self.px(102);
+            let cy2 = self.px(168);
             fill_round_rect(
                 hdc,
                 self.px(20),
@@ -1904,9 +1814,7 @@ impl Window {
 
         // SAFETY: owner-drawn child button DC is valid during WM_DRAWITEM.
         unsafe {
-            // Paint parent surface behind rounded corners so edges look seamless.
             let parent_bg = match kind {
-                ButtonKind::Toolbar => p.foot,
                 ButtonKind::Primary
                 | ButtonKind::Secondary
                 | ButtonKind::Danger
@@ -2078,10 +1986,7 @@ impl Window {
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
                 }
-                ButtonKind::Primary
-                | ButtonKind::Secondary
-                | ButtonKind::Danger
-                | ButtonKind::Toolbar => {
+                ButtonKind::Primary | ButtonKind::Secondary | ButtonKind::Danger => {
                     let (fill, border, fg) = match kind {
                         ButtonKind::Primary => {
                             let bg = if disabled {
@@ -2105,27 +2010,6 @@ impl Window {
                             };
                             (bg, Some(p.err_border), p.err_fg)
                         }
-                        ButtonKind::Toolbar => {
-                            let is_sim = id == PV_SIM;
-                            let bg = if is_sim {
-                                if pressed {
-                                    p.accent_pressed
-                                } else if hovered {
-                                    p.accent_hover
-                                } else {
-                                    p.accent
-                                }
-                            } else if pressed {
-                                p.btn_pressed
-                            } else if hovered {
-                                p.btn_hover
-                            } else {
-                                p.btn_bg
-                            };
-                            let fg = if is_sim { p.accent_fg } else { p.btn_fg };
-                            let bdr = if is_sim { None } else { Some(p.btn_border) };
-                            (bg, bdr, fg)
-                        }
                         _ => {
                             let bg = if disabled {
                                 p.card_alt
@@ -2144,11 +2028,6 @@ impl Window {
                         }
                     };
                     fill_round_rect(hdc, r.left, r.top, r.right, r.bottom, radius, fill, border);
-                    let font = if kind == ButtonKind::Toolbar {
-                        fonts.small_bold
-                    } else {
-                        fonts.body_bold
-                    };
                     let shield = self.button_has_shield(id);
                     if shield {
                         let mut measure = RECT {
@@ -2157,7 +2036,7 @@ impl Window {
                             right: r.right - r.left,
                             bottom: r.bottom - r.top,
                         };
-                        let old_f = SelectObject(hdc, font);
+                        let old_f = SelectObject(hdc, fonts.body_bold);
                         let wt = wide(&text);
                         DrawTextW(
                             hdc,
@@ -2183,7 +2062,7 @@ impl Window {
                         self.draw_text(
                             hdc,
                             &text,
-                            font,
+                            fonts.body_bold,
                             fg,
                             start_x + s_size + gap,
                             r.top,
@@ -2195,7 +2074,7 @@ impl Window {
                         self.draw_text(
                             hdc,
                             &text,
-                            font,
+                            fonts.body_bold,
                             fg,
                             r.left + self.px(4),
                             r.top,
@@ -2207,9 +2086,10 @@ impl Window {
                 }
             }
 
-            // 2px Fluent focus ring when keyboard focused
+            // DPI-scaled 2px Fluent focus ring when keyboard focused
             if focused {
-                let pen = CreatePen(PS_SOLID, 2, p.focus);
+                let ring = self.px(2).max(2);
+                let pen = CreatePen(PS_SOLID, ring, p.focus);
                 let old_p = SelectObject(hdc, pen);
                 let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
                 RoundRect(
@@ -2226,15 +2106,6 @@ impl Window {
                 DeleteObject(pen);
             }
         }
-    }
-
-    fn clear_log(&mut self) {
-        self.entries.clear();
-        self.log_raw.clear();
-        let log = self.c(LOG);
-        send(log, EM_SETREADONLY, 0, 0);
-        label(log, "");
-        send(log, EM_SETREADONLY, 1, 0);
     }
 
     fn push_log_entry(&mut self, prefix: String, text: String, tone: LogTone) {
@@ -2467,105 +2338,110 @@ impl Window {
                 }
             },
         }
-        self.render();
+        self.render(false);
     }
 
-    fn apply_preview_scenario(&mut self, scenario: PreviewScenario) {
-        if let Some(pv) = &mut self.preview {
-            pv.scenario = scenario;
-            pv.sim_step = None;
-        }
-        self.status_override = None;
-        self.denied = false;
-        self.copied = false;
-        self.follow = true;
+    fn start_dummy_attempt(&mut self) {
+        let attempt = {
+            let Some(dummy) = &mut self.dummy else {
+                return;
+            };
+            dummy.attempt += 1;
+            dummy.tick = Some(0);
+            dummy.attempt
+        };
+        self.page = Page::Running;
         self.allowed = true;
+        self.details = false;
+        self.copied = false;
+        self.status_override = None;
         self.summary = Summary::default();
         self.error = None;
-        self.clear_log();
+        self.stage = self
+            .t("正在校验安装包完整性…", "Verifying installer integrity…")
+            .to_owned();
+        self.percent = 6;
+        self.follow = true;
+        self.code = 1602;
+        self.append(&format!(
+            "──── {} {} {} (Attempt #{attempt}) ────",
+            self.action_verb(),
+            self.m.brand.name,
+            self.m.display,
+        ));
+        self.render(false);
+    }
 
-        let old_id = Identity {
-            product: "{11111111-1111-1111-1111-111111111111}".into(),
-            package: "{22222222-2222-2222-2222-222222222222}".into(),
-            version: "0.2.0-beta.2".into(),
-            rank: "v00000200000002".into(),
+    fn tick_dummy_flow(&mut self) {
+        let (scenario, attempt, next_tick) = {
+            let Some(d) = &mut self.dummy else {
+                return;
+            };
+            let Some(t) = d.tick else {
+                return;
+            };
+            let next = t + 1;
+            d.tick = Some(next);
+            (d.scenario, d.attempt, next)
         };
 
-        match scenario {
-            PreviewScenario::FreshInstall => {
-                self.page = Page::Welcome;
-                self.action = Action::Install;
-                self.old = None;
-                self.details = false;
-                self.percent = 0;
-                self.code = 0;
-            }
-            PreviewScenario::Upgrade => {
-                self.page = Page::Welcome;
-                self.action = Action::Upgrade;
-                self.old = Some(old_id);
-                self.details = false;
-                self.percent = 0;
-                self.code = 0;
-            }
-            PreviewScenario::Maintenance => {
-                self.page = Page::Welcome;
-                self.action = Action::Repair;
-                self.old = Some(self.m.id.clone());
-                self.details = false;
-                self.percent = 0;
-                self.code = 0;
-            }
-            PreviewScenario::Progress => {
-                self.page = Page::Running;
-                self.action = Action::Upgrade;
-                self.old = Some(old_id);
-                self.details = true;
-                self.percent = 62;
-                self.code = 1602;
+        let first_fail = attempt == 1 && scenario.fails_on_first_attempt();
+        let should_block = first_fail && scenario == DummyScenario::UpgradeBlocked;
+        let should_fail = first_fail && scenario == DummyScenario::GenericFailure;
+
+        match next_tick {
+            3 => {
                 self.stage = self
-                    .t(
-                        "正在检查并清理旧版服务…",
-                        "Checking and cleaning up legacy service…",
-                    )
+                    .t("正在检查磁盘空间…", "Checking disk space…")
                     .to_owned();
-                for (ts, line, tone) in [
-                    (
-                        "[00:01]",
-                        "校验内嵌 MSI 完整性 (SHA-256) — 通过",
-                        LogTone::Success,
-                    ),
-                    (
-                        "[00:02]",
-                        "MSI 阶段: CostFinalize — 所需空间 68.4 MB",
-                        LogTone::Normal,
-                    ),
-                    (
-                        "[00:03]",
-                        "MSI 阶段: StopServices — 正在停止 EasytierPPHost",
-                        LogTone::Normal,
-                    ),
-                    (
-                        "[00:04]",
-                        "Action: PrepareService → 调用旧版 edpp-host.exe uninstall",
-                        LogTone::Normal,
-                    ),
-                    (
-                        "[00:05]",
-                        "edpp-host: Reclaim: 1 generations, 2 candidates...",
-                        LogTone::Dim,
-                    ),
-                    ("[00:06]", "正在验证并迁移旧版服务状态…", LogTone::Normal),
-                ] {
-                    self.push_log_entry(ts.into(), line.into(), tone);
+                self.percent = 18;
+                self.append("校验内嵌 MSI 完整性 (SHA-256) — 通过");
+                self.append("MSI 阶段: CostFinalize — 所需空间 68.4 MB");
+            }
+            8 => {
+                if self.action == Action::Upgrade || self.action == Action::Remove {
+                    self.stage = self
+                        .t("正在停止旧版后台服务…", "Stopping legacy service…")
+                        .to_owned();
+                    self.append("MSI 阶段: StopServices — 正在停止 EasytierPPHost");
+                } else {
+                    self.stage = self
+                        .t("正在准备安装目录…", "Preparing install folder…")
+                        .to_owned();
+                    self.append("MSI 阶段: ProtectPayload — 保护安装目录权限");
+                }
+                self.percent = 36;
+            }
+            14 => {
+                if should_block {
+                    self.stage = self
+                        .t("正在检查并清理旧版服务…", "Checking legacy cleanup…")
+                        .to_owned();
+                    self.percent = 58;
+                    self.append("Action: PrepareService → 调用旧版 edpp-host.exe uninstall");
+                    self.append("edpp-host: Reclaim: 1 generations, 2 candidates, 2 conflicts");
+                } else if should_fail {
+                    self.stage = self.t("正在复制程序文件…", "Copying files…").to_owned();
+                    self.percent = 52;
+                    self.append("MSI 阶段: InstallFiles — 正在写入 edpp-ui.exe");
+                } else {
+                    self.stage = self
+                        .t("正在检查并清理旧版服务…", "Checking legacy cleanup…")
+                        .to_owned();
+                    self.percent = 56;
+                    if attempt > 1 {
+                        self.append(
+                            "Action: PrepareService → Reclaim: 0 candidates, 0 conflicts — 通过",
+                        );
+                    } else {
+                        self.append("Action: PrepareService — 通过");
+                    }
                 }
             }
-            PreviewScenario::CleanupBlocked => {
-                self.page = Page::Failed;
-                self.action = Action::Upgrade;
-                self.old = Some(old_id);
-                self.details = true;
-                self.percent = 62;
+            20 if should_block => {
+                if let Some(d) = &mut self.dummy {
+                    d.tick = None;
+                }
                 self.code = 1603;
                 self.stage = "PrepareService".into();
                 self.summary = Summary {
@@ -2573,168 +2449,89 @@ impl Window {
                     other: true,
                     incomplete: false,
                 };
-                for (ts, line, tone) in [
-                    (
-                        "[00:04]",
-                        "Action: PrepareService — 旧版清理（已先停服）",
-                        LogTone::Dim,
-                    ),
-                    (
-                        "[00:05]",
-                        "Reclaim: 1 generations, 2 candidates, 2 conflicts",
-                        LogTone::Normal,
-                    ),
-                    (
-                        "[00:05]",
-                        "blocking: candidate win.firewall_rule EasyTier etd-403c2d4b - TCP Protocol (Inbound) [record 00000000000000000777]",
-                        LogTone::Error,
-                    ),
-                    (
-                        "[00:05]",
-                        "blocking: candidate win.firewall_rule EasyTier etd-403c2d4b - TCP Protocol (Outbound) [record 00000000000000000778]",
-                        LogTone::Error,
-                    ),
-                    (
-                        "[00:05]",
-                        "  related open: record 00000000000000000005 / 00000000000000000006 (easytier-core.exe Inbound/Outbound)",
-                        LogTone::Dim,
-                    ),
-                    (
-                        "[00:05]",
-                        "  related conflict: driver Service WinDivert / wintun (waiting for generation to close)",
-                        LogTone::Dim,
-                    ),
-                    (
-                        "[00:05]",
-                        "blocking: generation 0b956131... epoch 1 not closed (Quarantined: 2 candidate(s) await confirmation)",
-                        LogTone::Error,
-                    ),
-                    (
-                        "[00:06]",
-                        "MSI Rollback 完成 (exit 1603) · 旧版服务启动状态未保证恢复",
-                        LogTone::Dim,
-                    ),
+                for line in [
+                    "blocking: candidate win.firewall_rule EasyTier etd-403c2d4b - TCP Protocol (Inbound) [record 00000000000000000777]",
+                    "blocking: candidate win.firewall_rule EasyTier etd-403c2d4b - TCP Protocol (Outbound) [record 00000000000000000778]",
+                    "  related open: record 00000000000000000005 / 00000000000000000006 (easytier-core.exe Inbound/Outbound)",
+                    "  related conflict: driver Service WinDivert / wintun (waiting for generation to close)",
+                    "blocking: generation 0b956131... epoch 1 not closed (Quarantined: 2 candidate(s) await confirmation)",
+                    "MSI Rollback 完成 (exit 1603) · 旧版服务启动状态未保证恢复",
                 ] {
-                    self.push_log_entry(ts.into(), line.into(), tone);
+                    self.append(line);
                 }
-            }
-            PreviewScenario::GenericFailure => {
                 self.page = Page::Failed;
-                self.action = Action::Install;
-                self.old = None;
                 self.details = true;
-                self.percent = 34;
+                self.render(false);
+                return;
+            }
+            20 if should_fail => {
+                if let Some(d) = &mut self.dummy {
+                    d.tick = None;
+                }
                 self.code = 1603;
                 self.error = Some(32);
                 self.stage = "InstallFiles".into();
-                for (ts, line, tone) in [
-                    (
-                        "[00:01]",
-                        "──── 安装 Easytier++ 0.2.0-beta.5 ────",
-                        LogTone::Dim,
-                    ),
-                    (
-                        "[00:02]",
-                        "CostFinalize — 所需空间 68.4 MB",
-                        LogTone::Normal,
-                    ),
-                    (
-                        "[00:03]",
-                        "InstallFiles — 正在写入 edpp-ui.exe",
-                        LogTone::Normal,
-                    ),
-                    (
-                        "[00:04]",
-                        "MSI 32 — 目标文件正被另一进程占用",
-                        LogTone::Error,
-                    ),
-                    ("[00:05]", "Result 1603", LogTone::Error),
-                ] {
-                    self.push_log_entry(ts.into(), line.into(), tone);
+                self.append("MSI 32 — 目标文件 edpp-ui.exe 正被另一进程占用");
+                self.append("Result 1603");
+                self.page = Page::Failed;
+                self.details = true;
+                self.render(false);
+                return;
+            }
+            22 => {
+                self.stage = if self.action == Action::Remove {
+                    self.t("正在移除程序文件…", "Removing program files…")
+                        .to_owned()
+                } else {
+                    self.t("正在复制新版本文件…", "Copying program files…")
+                        .to_owned()
+                };
+                self.percent = 76;
+                self.append(if self.action == Action::Remove {
+                    "MSI 阶段: RemoveFiles — 清理安装目录"
+                } else {
+                    "MSI 阶段: InstallFiles — 写入客户端与后台服务组件"
+                });
+            }
+            28 => {
+                self.stage = if self.action == Action::Remove {
+                    self.t("正在完成清理…", "Finalizing removal…").to_owned()
+                } else {
+                    self.t("正在启动并验证后台服务…", "Starting & verifying service…")
+                        .to_owned()
+                };
+                self.percent = 94;
+                self.append(if self.action == Action::Remove {
+                    "MSI 阶段: CleanupRuntime — 通过"
+                } else {
+                    "MSI 阶段: VerifyServing — 后台服务已就绪"
+                });
+            }
+            32 => {
+                if let Some(d) = &mut self.dummy {
+                    d.tick = None;
                 }
-            }
-            PreviewScenario::InstallDone => {
-                self.page = Page::Done;
-                self.action = Action::Upgrade;
-                self.old = Some(old_id);
-                self.details = false;
+                let final_code = if scenario == DummyScenario::RebootRequired {
+                    3010
+                } else {
+                    0
+                };
+                self.code = final_code;
                 self.percent = 100;
-                self.code = 0;
-                self.launch_checked = true;
-                self.push_log_entry(
-                    "[00:08]".into(),
-                    "Result 0 · 升级完成".into(),
-                    LogTone::Success,
-                );
-            }
-            PreviewScenario::RebootDone => {
-                self.page = Page::Done;
-                self.action = Action::Upgrade;
-                self.old = Some(old_id);
                 self.details = false;
-                self.percent = 100;
-                self.code = 3010;
-                self.launch_checked = false;
-                self.push_log_entry(
-                    "[00:09]".into(),
-                    "Result 3010 · 需要重启以完成驱动替换".into(),
-                    LogTone::Normal,
-                );
-            }
-        }
-        self.render();
-    }
-
-    fn tick_preview_simulation(&mut self) {
-        let Some(pv) = &mut self.preview else {
-            return;
-        };
-        let Some(step) = pv.sim_step else {
-            return;
-        };
-        let next = step + 1;
-        pv.sim_step = Some(next);
-        match next {
-            1 => {
-                self.stage = self
-                    .t("正在校验安装包签名…", "Verifying package…")
-                    .to_owned();
-                self.percent = 18;
-                self.append("校验内嵌 MSI 完整性 (SHA-256) — 通过");
-            }
-            4 => {
-                self.stage = self
-                    .t("正在停止旧版后台服务…", "Stopping legacy service…")
-                    .to_owned();
-                self.percent = 42;
-                self.append("MSI 阶段: StopServices — 正在停止 EasytierPPHost");
-            }
-            7 => {
-                self.stage = self
-                    .t("正在检查并清理旧版服务…", "Checking legacy cleanup…")
-                    .to_owned();
-                self.percent = 68;
-                self.append("Action: PrepareService → 调用旧版 edpp-host.exe uninstall");
-            }
-            10 => {
-                self.stage = self
-                    .t("正在复制新版本文件…", "Copying new files…")
-                    .to_owned();
-                self.percent = 88;
-                self.append("MSI 阶段: InstallFiles — 写入程序与服务组件");
-            }
-            13 => {
-                if let Some(p) = &mut self.preview {
-                    p.sim_step = None;
-                }
-                self.apply_preview_scenario(PreviewScenario::InstallDone);
+                self.page = Page::Done;
+                self.launch_checked =
+                    final_code == 0 && matches!(self.action, Action::Install | Action::Upgrade);
+                self.append(&format!("Result {final_code}"));
+                self.render(false);
                 return;
             }
             _ => {
-                self.percent = (self.percent + 4).min(96);
+                self.percent = (self.percent + 2).min(97);
             }
         }
-        // SAFETY: repaint canvas for progress bar animation.
+
+        // SAFETY: repaint canvas for smooth progress bar animation.
         unsafe {
             InvalidateRect(self.h, null(), 0);
         }
@@ -2742,42 +2539,7 @@ impl Window {
 
     fn click(&mut self, id: usize) -> bool {
         match id {
-            0 => self.render(),
-            PV_PREV if self.is_preview() => {
-                if let Some(pv) = &self.preview {
-                    self.apply_preview_scenario(pv.scenario.step(-1));
-                }
-            }
-            PV_NEXT | PV_LABEL if self.is_preview() => {
-                if let Some(pv) = &self.preview {
-                    self.apply_preview_scenario(pv.scenario.step(1));
-                }
-            }
-            PV_THEME if self.is_preview() => {
-                self.theme_mode = match self.theme_mode {
-                    ThemeMode::System => ThemeMode::Light,
-                    ThemeMode::Light => ThemeMode::Dark,
-                    ThemeMode::Dark => ThemeMode::System,
-                };
-                self.render();
-            }
-            PV_LANG if self.is_preview() => {
-                self.zh = !self.zh;
-                if let Some(pv) = &self.preview {
-                    self.apply_preview_scenario(pv.scenario);
-                } else {
-                    self.render();
-                }
-            }
-            PV_SIM if self.is_preview() => {
-                self.apply_preview_scenario(PreviewScenario::Progress);
-                self.details = true;
-                self.percent = 6;
-                if let Some(pv) = &mut self.preview {
-                    pv.sim_step = Some(0);
-                }
-                self.render();
-            }
+            0 => self.render(false),
             LAUNCH => {
                 self.launch_checked = !self.launch_checked;
                 // SAFETY: repaint owner-drawn checkbox.
@@ -2786,11 +2548,13 @@ impl Window {
                 }
             }
             CLOSE if self.page == Page::Running => {
-                if self.is_preview() {
-                    if let Some(pv) = &mut self.preview {
-                        pv.sim_step = None;
+                if self.is_dummy() {
+                    if let Some(d) = &mut self.dummy {
+                        d.tick = None;
                     }
-                    self.apply_preview_scenario(PreviewScenario::FreshInstall);
+                    self.page = Page::Welcome;
+                    self.details = false;
+                    self.render(false);
                     return false;
                 }
                 // SAFETY: modal prompt owned by the wizard.
@@ -2814,15 +2578,15 @@ impl Window {
             }
             CLOSE => return true,
             RESTART if self.page == Page::Done && self.code == 3010 => {
-                if self.is_preview() {
+                if self.is_dummy() {
                     self.status_override = Some(
                         self.t(
-                            "预览模式：已拦截真实重启请求（实际安装将确认后重启）。",
-                            "Preview mode: system restart intercepted safely.",
+                            "演示模式：已安全拦截重启请求，不会重启本机。",
+                            "Demo mode: system restart intercepted safely.",
                         )
                         .to_owned(),
                     );
-                    self.render();
+                    self.render(false);
                     return false;
                 }
                 let confirm = self.t(
@@ -2849,13 +2613,12 @@ impl Window {
                         )
                         .to_owned(),
                     );
-                    self.render();
+                    self.render(false);
                 }
             }
             MAIN if self.page == Page::Done => {
-                if self.is_preview() {
-                    self.apply_preview_scenario(PreviewScenario::FreshInstall);
-                    return false;
+                if self.is_dummy() {
+                    return true;
                 }
                 if self.launch_checked && launch(&self.m).is_err() {
                     self.status_override = Some(
@@ -2866,7 +2629,7 @@ impl Window {
                         .to_owned(),
                     );
                     self.launch_checked = false;
-                    self.render();
+                    self.render(false);
                     return false;
                 }
                 return true;
@@ -2874,22 +2637,17 @@ impl Window {
             MAIN | REMOVE
                 if self.page == Page::Welcome
                     || self.page == Page::Failed
-                        && (self.is_preview()
+                        && (self.is_dummy()
                             || (retryable(self.code) && self.commands.is_some())) =>
             {
-                if self.is_preview() {
-                    self.apply_preview_scenario(PreviewScenario::Progress);
-                    self.percent = 8;
-                    if let Some(pv) = &mut self.preview {
-                        pv.sim_step = Some(0);
-                    }
-                    self.render();
+                if self.page == Page::Welcome && id == REMOVE {
+                    self.action = Action::Remove;
+                }
+                if self.is_dummy() {
+                    self.start_dummy_attempt();
                     return false;
                 }
                 if self.page == Page::Welcome {
-                    if id == REMOVE {
-                        self.action = Action::Remove;
-                    }
                     let (tx, commands) = mpsc::channel();
                     let (updates, rx) = mpsc::channel();
                     let (m, a, zh, old) = (self.m.clone(), self.action, self.zh, self.old.clone());
@@ -2923,18 +2681,18 @@ impl Window {
                     self.m.brand.name,
                     self.m.display
                 ));
-                self.render();
+                self.render(false);
             }
             DETAILS if matches!(self.page, Page::Running | Page::Failed) => {
                 self.details = !self.details;
-                self.render();
+                self.render(false);
             }
             BOTTOM => {
                 self.follow = true;
                 let end = send(self.c(LOG), WM_GETTEXTLENGTH, 0, 0);
                 send(self.c(LOG), EM_SETSEL, end as _, end);
                 send(self.c(LOG), EM_SCROLLCARET, 0, 0);
-                self.render();
+                self.render(false);
             }
             COPY => {
                 let log = self.c(LOG);
@@ -2948,15 +2706,15 @@ impl Window {
                     InvalidateRect(self.c(COPY), null(), 0);
                 }
             }
-            OPEN if self.is_preview() => {
+            OPEN if self.is_dummy() => {
                 self.status_override = Some(
                     self.t(
-                        "预览模式：不向系统临时目录写入日志文件。",
-                        "Preview mode: no temporary log file written.",
+                        "演示模式：日志已在窗口中展示，不向磁盘写入临时文件。",
+                        "Demo mode: log is shown inline without writing temporary files.",
                     )
                     .to_owned(),
                 );
-                self.render();
+                self.render(false);
             }
             OPEN if !elevated() => {
                 if let Ok(n) = super::engine::nonce() {
@@ -2969,15 +2727,15 @@ impl Window {
                     }
                 }
             }
-            LICENSE if self.is_preview() => {
+            LICENSE if self.is_dummy() => {
                 self.status_override = Some(
                     self.t(
-                        "预览模式：不打开外部浏览器链接。",
-                        "Preview mode: external browser link intercepted.",
+                        "演示模式：已拦截外部浏览器链接。",
+                        "Demo mode: external browser link intercepted.",
                     )
                     .to_owned(),
                 );
-                self.render();
+                self.render(false);
             }
             LICENSE if !elevated() => open_shell(self.h, &self.m.brand.license),
             _ => (),
@@ -2992,16 +2750,40 @@ pub(super) fn show(m: Manifest, zh: bool, remove: bool) -> Result<u32> {
         .as_ref()
         .map_err(|c| *c)
         .and_then(|old| select(&m.id, old.as_ref(), remove));
-    run_window(m, zh, registration.ok().flatten(), action, None)
+    run_window(
+        m,
+        zh,
+        registration.ok().flatten(),
+        action,
+        ThemeMode::System,
+        None,
+    )
 }
 
-/// Launch the standalone dummy UI previewer with zero MSI, UAC, or registry side effects.
-pub(super) fn show_preview(m: Manifest, zh: bool) -> Result<u32> {
-    let initial = PreviewState {
-        scenario: PreviewScenario::CleanupBlocked,
-        sim_step: None,
+/// Launch the standalone dummy installer with realistic end-to-end flow and zero OS side effects.
+pub(super) fn show_dummy(
+    m: Manifest,
+    zh: bool,
+    scenario: DummyScenario,
+    theme: ThemeMode,
+) -> Result<u32> {
+    let old = match scenario {
+        DummyScenario::UpgradeBlocked | DummyScenario::RebootRequired => Some(Identity {
+            product: "{11111111-1111-1111-1111-111111111111}".into(),
+            package: "{22222222-2222-2222-2222-222222222222}".into(),
+            version: "0.2.0-beta.2".into(),
+            rank: "v00000200000002".into(),
+        }),
+        DummyScenario::Maintenance => Some(m.id.clone()),
+        DummyScenario::FreshInstall | DummyScenario::GenericFailure => None,
     };
-    run_window(m, zh, None, Ok(Action::Upgrade), Some(initial))
+    let action = Ok(scenario.initial_action());
+    let dummy = DummySession {
+        scenario,
+        attempt: 0,
+        tick: None,
+    };
+    run_window(m, zh, old, action, theme, Some(dummy))
 }
 
 fn run_window(
@@ -3009,24 +2791,25 @@ fn run_window(
     zh: bool,
     old: Option<Identity>,
     action: Result<Action>,
-    preview: Option<PreviewState>,
+    theme_mode: ThemeMode,
+    dummy: Option<DummySession>,
 ) -> Result<u32> {
     // SAFETY: initialized controls live until DestroyWindow; pump handles messages on this thread only.
     unsafe {
         InitCommonControls();
         require(!LoadLibraryW(wide("Msftedit.dll").as_ptr()).is_null())?;
         let instance = GetModuleHandleW(null());
-        let class = wide(if preview.is_some() {
-            "MsiSetupPreviewWindow"
+        let class = wide(if dummy.is_some() {
+            "MsiSetupDummyWindow"
         } else {
             "MsiSetupWindow"
         });
-        let icon = LoadIconW(instance, 1usize as _);
+        let win_icon = LoadIconW(instance, 1usize as _);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance,
             lpszClassName: class.as_ptr(),
-            hIcon: icon,
+            hIcon: win_icon,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             ..Default::default()
         };
@@ -3038,8 +2821,8 @@ fn run_window(
             WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            500,
-            400,
+            480,
+            360,
             null_mut(),
             null_mut(),
             instance,
@@ -3048,8 +2831,7 @@ fn run_window(
         require(!h.is_null())?;
 
         for id in [
-            PV_PREV, PV_LABEL, PV_NEXT, PV_THEME, PV_LANG, PV_SIM, LICENSE, LAUNCH, DETAILS,
-            BOTTOM, LOG, COPY, OPEN, REMOVE, CLOSE, RESTART, MAIN,
+            LICENSE, LAUNCH, DETAILS, BOTTOM, LOG, COPY, OPEN, REMOVE, CLOSE, RESTART, MAIN,
         ] {
             let (name, style) = match id {
                 LOG => (
@@ -3087,11 +2869,12 @@ fn run_window(
         send(control(h, LOG), EM_SETLIMITTEXT, 600_000, 0);
 
         let initial_palette = Palette::resolve(false, false, m.brand.light, m.brand.dark);
-        let is_preview = preview.is_some();
         let mut w = Window {
             start: std::time::Instant::now(),
             h,
-            icon,
+            instance,
+            hero_icon: null_mut(),
+            hero_icon_dpi: 0,
             m: Arc::new(m),
             zh,
             old,
@@ -3101,7 +2884,7 @@ fn run_window(
             } else {
                 Page::Welcome
             },
-            code: action.err().unwrap_or(1602),
+            code: action.err().unwrap_or(0),
             percent: 0,
             commands: None,
             updates: None,
@@ -3116,22 +2899,18 @@ fn run_window(
             error: None,
             fonts: None,
             palette: initial_palette,
-            theme_mode: ThemeMode::System,
+            theme_mode,
             dpi: 96,
             denied: false,
             follow: true,
             status_override: None,
             animation: None,
             shimmer_tick: 0,
-            preview,
+            dummy,
         };
 
         SetWindowLongPtrW(h, GWLP_USERDATA, (&mut w as *mut Window) as isize);
-        if is_preview {
-            w.apply_preview_scenario(PreviewScenario::CleanupBlocked);
-        } else {
-            w.render();
-        }
+        w.render(true);
         ShowWindow(h, SW_SHOW);
         SetTimer(h, 1, 80, None);
 
@@ -3167,8 +2946,8 @@ fn run_window(
                         w.shimmer_tick = w.shimmer_tick.wrapping_add(1);
                         InvalidateRect(h, null(), 0);
                     }
-                    if w.is_preview() {
-                        w.tick_preview_simulation();
+                    if w.is_dummy() {
+                        w.tick_dummy_flow();
                     } else {
                         for _ in 0..128 {
                             let Some(u) = w.updates.as_ref().and_then(|rx| rx.try_recv().ok())
@@ -3208,7 +2987,7 @@ fn run_window(
                     } else {
                         if delta > 0 && w.follow {
                             w.follow = false;
-                            w.render();
+                            w.render(false);
                         }
                         send(w.c(LOG), WM_MOUSEWHEEL, msg.wParam, msg.lParam);
                     }
@@ -3227,6 +3006,9 @@ fn run_window(
             let _ = tx.send(Command::Close);
         }
         DestroyWindow(h);
+        if !w.hero_icon.is_null() {
+            DestroyIcon(w.hero_icon);
+        }
         if let Some(fonts) = w.fonts.take() {
             fonts.destroy();
         }
@@ -3239,11 +3021,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_scenario_cycles_both_directions() {
-        let first = PreviewScenario::FreshInstall;
-        assert_eq!(first.step(-1), PreviewScenario::RebootDone);
-        assert_eq!(PreviewScenario::RebootDone.step(1), first);
-        assert_eq!(PreviewScenario::ALL.len(), 8);
+    fn dummy_scenarios_map_initial_actions_and_first_attempt_behavior() {
+        assert_eq!(
+            DummyScenario::UpgradeBlocked.initial_action(),
+            Action::Upgrade
+        );
+        assert!(DummyScenario::UpgradeBlocked.fails_on_first_attempt());
+        assert_eq!(
+            DummyScenario::FreshInstall.initial_action(),
+            Action::Install
+        );
+        assert!(!DummyScenario::FreshInstall.fails_on_first_attempt());
+        assert_eq!(
+            DummyScenario::GenericFailure.initial_action(),
+            Action::Install
+        );
+        assert!(DummyScenario::GenericFailure.fails_on_first_attempt());
+        assert_eq!(DummyScenario::Maintenance.initial_action(), Action::Repair);
+        assert_eq!(
+            DummyScenario::RebootRequired.initial_action(),
+            Action::Upgrade
+        );
     }
 
     #[test]

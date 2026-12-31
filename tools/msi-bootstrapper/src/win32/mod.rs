@@ -163,6 +163,7 @@ fn elevated() -> bool {
 pub fn run() -> Result<u32> {
     // SAFETY: restrict subsequent dynamic loads before invoking any shell or MSI operations.
     require(unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } != 0)?;
+    enable_per_monitor_v2_dpi();
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
@@ -219,25 +220,59 @@ pub fn run() -> Result<u32> {
     ui::show(m, zh, remove)
 }
 
-/// Launch the safe, standalone UI previewer with dummy data (no MSI, UAC, or registry access).
+/// Enable Per-Monitor V2 DPI awareness before any window or GDI object is created.
+fn enable_per_monitor_v2_dpi() {
+    // SAFETY: pure process-wide DPI awareness configuration; safe to call before GUI creation.
+    unsafe {
+        let _ = windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+}
+
+/// Launch the safe, standalone dummy installer flow with zero MSI, UAC, or registry side effects.
 pub fn preview() -> Result<u32> {
     // SAFETY: restrict subsequent dynamic loads before creating any window.
     require(unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } != 0)?;
+    enable_per_monitor_v2_dpi();
     // SAFETY: reads only the calling user's UI language.
     let mut zh =
         unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 1023 == 4;
+    let mut scenario = ui::DummyScenario::UpgradeBlocked;
+    let mut theme = theme::ThemeMode::System;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--lang" {
-            zh = match args.next().as_deref() {
-                Some("zh-CN") => true,
-                Some("en-US") => false,
-                _ => return Err(1639),
-            };
+        match arg.as_str() {
+            "--lang" => {
+                zh = match args.next().as_deref() {
+                    Some("zh-CN") => true,
+                    Some("en-US") => false,
+                    _ => return Err(1639),
+                };
+            }
+            "--scenario" => {
+                scenario = match args.next().as_deref() {
+                    Some("upgrade-blocked") | Some("blocked") => ui::DummyScenario::UpgradeBlocked,
+                    Some("fresh") | Some("install") => ui::DummyScenario::FreshInstall,
+                    Some("fail") | Some("error") => ui::DummyScenario::GenericFailure,
+                    Some("maintenance") | Some("repair") => ui::DummyScenario::Maintenance,
+                    Some("reboot") | Some("3010") => ui::DummyScenario::RebootRequired,
+                    _ => return Err(1639),
+                };
+            }
+            "--theme" => {
+                theme = match args.next().as_deref() {
+                    Some("system") => theme::ThemeMode::System,
+                    Some("light") => theme::ThemeMode::Light,
+                    Some("dark") => theme::ThemeMode::Dark,
+                    _ => return Err(1639),
+                };
+            }
+            _ => return Err(1639),
         }
     }
     let manifest = dummy_manifest();
-    ui::show_preview(manifest, zh)
+    ui::show_dummy(manifest, zh, scenario, theme)
 }
 
 fn dummy_manifest() -> Manifest {
