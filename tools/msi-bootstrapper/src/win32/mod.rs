@@ -3,6 +3,7 @@ mod cache;
 mod engine;
 mod package;
 mod session;
+mod theme;
 mod ui;
 mod version;
 use crate::model::{Action, Identity, Manifest, select};
@@ -162,6 +163,7 @@ fn elevated() -> bool {
 pub fn run() -> Result<u32> {
     // SAFETY: restrict subsequent dynamic loads before invoking any shell or MSI operations.
     require(unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } != 0)?;
+    enable_per_monitor_v2_dpi();
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
@@ -216,4 +218,121 @@ pub fn run() -> Result<u32> {
         return engine::unattended(&m, action, zh, log, passive && !quiet);
     }
     ui::show(m, zh, remove)
+}
+
+/// Enable Per-Monitor V2 DPI awareness before any window or GDI object is created.
+fn enable_per_monitor_v2_dpi() {
+    // SAFETY: pure process-wide DPI awareness configuration; safe to call before GUI creation.
+    unsafe {
+        let _ = windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+}
+
+/// Launch the safe, standalone dummy installer flow with zero MSI, UAC, or registry side effects.
+pub fn preview() -> Result<u32> {
+    // SAFETY: restrict subsequent dynamic loads before creating any window.
+    require(unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } != 0)?;
+    enable_per_monitor_v2_dpi();
+    // SAFETY: reads only the calling user's UI language.
+    let mut zh =
+        unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 1023 == 4;
+    let mut scenario = ui::DummyScenario::UpgradeBlocked;
+    let mut theme = theme::ThemeMode::System;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--lang" => {
+                zh = match args.next().as_deref() {
+                    Some("zh-CN") => true,
+                    Some("en-US") => false,
+                    _ => return Err(1639),
+                };
+            }
+            "--scenario" => {
+                scenario = match args.next().as_deref() {
+                    Some("upgrade-blocked") | Some("blocked") => ui::DummyScenario::UpgradeBlocked,
+                    Some("fresh") | Some("install") => ui::DummyScenario::FreshInstall,
+                    Some("fail") | Some("error") => ui::DummyScenario::GenericFailure,
+                    Some("maintenance") | Some("repair") => ui::DummyScenario::Maintenance,
+                    Some("reboot") | Some("3010") => ui::DummyScenario::RebootRequired,
+                    _ => return Err(1639),
+                };
+            }
+            "--theme" => {
+                theme = match args.next().as_deref() {
+                    Some("system") => theme::ThemeMode::System,
+                    Some("light") => theme::ThemeMode::Light,
+                    Some("dark") => theme::ThemeMode::Dark,
+                    _ => return Err(1639),
+                };
+            }
+            _ => return Err(1639),
+        }
+    }
+    let manifest = dummy_manifest();
+    ui::show_dummy(manifest, zh, scenario, theme)
+}
+
+fn dummy_manifest() -> Manifest {
+    use crate::model::{Brand, Text};
+    use std::collections::BTreeMap;
+
+    let mut stages = BTreeMap::new();
+    stages.insert(
+        "PrepareService".into(),
+        Text {
+            zh: "正在检查并清理旧版服务".into(),
+            en: "Checking and cleaning up the previous service".into(),
+        },
+    );
+    stages.insert(
+        "VerifyServing".into(),
+        Text {
+            zh: "正在验证服务是否可用".into(),
+            en: "Checking that the service is ready".into(),
+        },
+    );
+    Manifest {
+        brand: Brand {
+            schema: 1,
+            name: "Easytier++".into(),
+            upgrade: "{89AB7D73-819C-4BB3-BA52-DCB90C01C4ED}".into(),
+            icon: String::new(),
+            rank_key: r"SOFTWARE\EasytierPP.Package".into(),
+            rank_value: "Rank".into(),
+            component: "EtdUi".into(),
+            launch: "edpp-ui.exe".into(),
+            light: 0xB8465B,
+            dark: 0xF77D8F,
+            license: "https://github.com/greenhat616/easytier-plus-plus/blob/main/LICENSE".into(),
+            tagline: Text {
+                zh: "安全、轻量的去中心化异地组网客户端".into(),
+                en: "Secure, lightweight decentralized mesh networking client".into(),
+            },
+            stages,
+            blocked: Text {
+                zh: "旧版服务可能已停用。已识别的防火墙候选".into(),
+                en: "Service may be stopped. Identified firewall candidates".into(),
+            },
+            advice: Text {
+                zh: "请在下方核对待确认规则与关联记录，在「高级防火墙」确认归属后再处理，切勿仅凭名称删除。如需排查协助，点击「脱敏复制详情」；处理完毕后直接点右下角「重试升级」。".into(),
+                en: "Review the pending rules and related records below in Windows Firewall before removing (never delete by name alone). Use Copy sanitized details if needed, then click Retry upgrade.".into(),
+            },
+            install_checked: true,
+            upgrade_checked: true,
+        },
+        id: Identity {
+            product: "{33333333-3333-3333-3333-333333333333}".into(),
+            package: "{44444444-4444-4444-4444-444444444444}".into(),
+            version: "0.2.0.5".into(),
+            rank: "v00000200000005".into(),
+        },
+        display: "0.2.0-beta.5".into(),
+        component_id: "{55555555-5555-5555-5555-555555555555}".into(),
+        hash: "0".repeat(64),
+        length: 68 * 1024 * 1024,
+        signer: "preview".into(),
+    }
 }
