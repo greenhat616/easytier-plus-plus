@@ -1771,6 +1771,30 @@ mod tests {
     }
 
     #[test]
+    fn derp_and_comments_each_need_their_own_host_capability() {
+        let mut host = Negotiated::from(etd_contract::Welcome {
+            major: 1,
+            minor: 2,
+            ..Default::default()
+        });
+        let mut spec = etd_contract::NetworkSpec {
+            peers: vec!["derp://relay.example".into()],
+            ..Default::default()
+        };
+        assert!(
+            matches!(check_peer_and_forward_capabilities(&host, Some(&spec)), Err(CallError::Unsupported(row)) if row == capability::CONFIG_DERP)
+        );
+        host.capabilities.push(capability::CONFIG_DERP.into());
+        spec.port_forwards.push(etd_contract::v1::PortForward {
+            comment: Some(String::new()),
+            ..Default::default()
+        });
+        assert!(
+            matches!(check_peer_and_forward_capabilities(&host, Some(&spec)), Err(CallError::Unsupported(row)) if row == capability::CONFIG_PORT_FORWARD_COMMENT)
+        );
+    }
+
+    #[test]
     fn diagnostic_query_role_minor_capability_and_response_shape_fail_closed() {
         use query_response::Result as Wire;
         let mut negotiated = Negotiated {

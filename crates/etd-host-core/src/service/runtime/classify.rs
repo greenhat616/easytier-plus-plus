@@ -319,6 +319,16 @@ mod tests {
         for (rules, live) in [
             (vec![b.clone()], true),
             (vec![c.clone(), b.clone(), a.clone()], true),
+            (
+                vec![
+                    PortForward {
+                        comment: Some("label".into()),
+                        ..a.clone()
+                    },
+                    b.clone(),
+                ],
+                false,
+            ),
             (vec![changed.clone(), b.clone(), c.clone()], false),
             (vec![a.clone(), a.clone(), b.clone()], false),
             (vec![a.clone(), c.clone()], false),
