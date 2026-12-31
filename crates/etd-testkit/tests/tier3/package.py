@@ -401,10 +401,9 @@ def preserve_disabled(service, a, b):
     nothing_left(service, "disabled service uninstall")
 
 
-def wait_for_shortcut():
-    # A successful CreateShortcuts action precedes publication in AppsFolder,
-    # especially after several rapid uninstall/install cycles. Wait for the
-    # same shell name as notifier(), then submit the real toast exactly once.
+def probe_shortcut():
+    # Run once in a disposable process. Shell calls can block in COM even
+    # when the parent has a deadline for AppsFolder publication.
     ole = ctypes.WinDLL("ole32")
     ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
     ole.CoTaskMemFree.restype = ole.CoUninitialize.restype = None
@@ -413,19 +412,26 @@ def wait_for_shortcut():
     parse.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
                       ctypes.c_ulong, ctypes.c_void_p]
 
-    def resolve():
+    initialized = ole.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
+    assert initialized >= 0, f"CoInitializeEx failed: 0x{initialized & 0xffffffff:08x}"
+    try:
         item = ctypes.c_void_p()
         hr = parse(r"shell:AppsFolder\EasytierPP.App", None, ctypes.byref(item), 0, None)
         if item.value:
             ole.CoTaskMemFree(item)
-        return hr
-
-    initialized = ole.CoInitialize(None)
-    assert initialized >= 0, f"CoInitialize failed: 0x{initialized & 0xffffffff:08x}"
-    try:
-        eventually("EasytierPP.App in AppsFolder", resolve, lambda hr: hr == 0)
+        print(hr)
     finally:
         ole.CoUninitialize()
+
+
+def wait_for_shortcut():
+    def resolve():
+        result = command(sys.executable, "-B", __file__, "probe_shortcut", timeout=10)
+        return int(result.stdout)
+
+    print("Waiting for EasytierPP.App in AppsFolder", flush=True)
+    eventually("EasytierPP.App in AppsFolder", resolve, lambda hr: hr == 0, timeout=60)
+    print("AppsFolder entry ready, testing the installed toast", flush=True)
 
 
 def msi_lifecycle():
@@ -541,4 +547,4 @@ def msi_lifecycle():
 if __name__ == "__main__":
     require_runner()
     assert sys.platform == "win32", "the MSI case runs on Windows"
-    {"msi_lifecycle": msi_lifecycle}[sys.argv[1]]()
+    {"msi_lifecycle": msi_lifecycle, "probe_shortcut": probe_shortcut}[sys.argv[1]]()
