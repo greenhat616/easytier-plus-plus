@@ -142,9 +142,23 @@ fn setup_lifecycle() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "installs, upgrades and removes the Windows MSI on a disposable hosted runner"]
-fn msi_installs_upgrades_downgrades_and_uninstalls() {
-    run_script("package.py", "msi_lifecycle");
+#[ignore = "installs and removes the Windows MSI on a disposable hosted runner"]
+fn msi_install_and_toast() {
+    run_script("package.py", "msi_install_and_toast");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "installs and removes the Windows MSI on a disposable hosted runner"]
+fn msi_repair_and_upgrade() {
+    run_script("package.py", "msi_repair_and_upgrade");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "installs and removes the Windows MSI on a disposable hosted runner"]
+fn msi_cleanup() {
+    run_script("package.py", "msi_cleanup");
 }
 
 #[cfg(windows)]

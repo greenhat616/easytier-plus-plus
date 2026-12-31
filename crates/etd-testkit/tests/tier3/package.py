@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import winreg
+from contextlib import contextmanager
 from pathlib import Path
 
 from service import (
@@ -469,22 +470,13 @@ def wait_for_shortcut():
     print("AppsFolder entry ready, testing the installed toast", flush=True)
 
 
-def msi_lifecycle():
-    service = package_service()
-    a, a2, b, c = (Path(os.environ[name])
-                   for name in ("ETD_MSI_A", "ETD_MSI_A2", "ETD_MSI_B", "ETD_MSI_C"))
-    stage("verify payloads")
-    images = {msi: digest(payload_image(msi)) for msi in (a, a2, b, c)}
-    assert len(set(images.values())) == 4, "the packages must carry distinct images"
-    stage("failed first install")
-    failed_first_install(service, a)
-    stage("redirected state")
-    refuse_redirected_state(a)
-    stage("replace previous installations")
-    replace_previous(service, a, Path(os.environ["ETD_MSI_D"]), Path(os.environ["ETD_MSI_BETA2"]))
+@contextmanager
+def installed_msi(service, msi, uninstall_version):
+    # Keep separate transaction logs for each independently installed test.
+    case = sys.argv[1]
 
     def install():
-        result = msiexec("/i", a, "install", f"ETD_ALLOW_USER={ALLOWED}")
+        result = msiexec("/i", msi, f"{case}-install", f"ETD_ALLOW_USER={ALLOWED}")
         assert result.returncode == 0, f"msiexec exited {result.returncode}"
 
     def uninstall():
@@ -498,17 +490,43 @@ def msi_lifecycle():
         result = None
         for code, version in products():
             removed.append(version)
-            result = msiexec("/x", code, f"uninstall-{version}")
+            result = msiexec("/x", code, f"{case}-uninstall-{version}")
         assert result is not None, "no Easytier++ product to uninstall"
         return result
 
     removed = []
 
     with service.installed(install=install, uninstall=uninstall):
-        # 2. First install.
-        stage("verify first install")
-        [(code_a, version)] = products()
+        [(code, version)] = products()
         assert version == "0.1.0", version
+        assert ALLOWED.encode() in settings(service), "ETD_ALLOW_USER did not reach the allow list"
+        yield code
+
+    stage("verify uninstall")
+    assert removed == [uninstall_version], f"uninstalled {removed}"
+    assert not PAYLOAD.exists(), f"uninstall left {PAYLOAD}"
+    assert not MENU.exists(), f"uninstall left {MENU}"
+    assert app_path() is None, "uninstall left the App Paths entry"
+    assert not machine_path_has_payload(), "uninstall left Easytier++ on machine PATH"
+    assert url_handler() is None, "uninstall left the easytierpp:// URL scheme"
+    assert not products(), products()
+    assert not service_registered()
+    print("uninstalled: no payload, shortcut, App Paths entry, URL scheme, product or service",
+          flush=True)
+
+
+def msi_install_and_toast():
+    service = package_service()
+    a = Path(os.environ["ETD_MSI_A"])
+    stage("failed first install")
+    failed_first_install(service, a)
+    stage("redirected state")
+    refuse_redirected_state(a)
+    stage("replace previous installations")
+    replace_previous(service, a, Path(os.environ["ETD_MSI_D"]), Path(os.environ["ETD_MSI_BETA2"]))
+
+    with installed_msi(service, a, "0.1.0") as code_a:
+        stage("verify first install")
         for name in (
             "edpp-ui.exe",
             "edpp-host.exe",
@@ -532,10 +550,19 @@ def msi_lifecycle():
         icon = Path(product_icon(code_a))
         assert icon.is_file() and icon.read_bytes()[:4] == b"\0\0\1\0", f"product icon {icon}"
         print(f"product icon: {icon}", flush=True)
-        assert digest(service.host) == images[a], "the service image is not the payload's"
-        assert ALLOWED.encode() in settings(service), "ETD_ALLOW_USER did not reach the allow list"
+        assert digest(service.host) == digest(payload_image(a)), "the service image is not the payload's"
         assert_native_service(service)
         assert (PAYLOAD / "allow-user").read_text() == ALLOWED
+
+
+def msi_repair_and_upgrade():
+    service = package_service()
+    a, a2, b, c = (Path(os.environ[name])
+                   for name in ("ETD_MSI_A", "ETD_MSI_A2", "ETD_MSI_B", "ETD_MSI_C"))
+    stage("verify payloads")
+    images = {msi: digest(payload_image(msi)) for msi in (a, a2, b, c)}
+    assert len(set(images.values())) == 4, "the packages must carry distinct images"
+    with installed_msi(service, a, "0.1.1") as code_a:
         kept = settings(service)
         key = digest(service.state / "repair-index.json")
         service.client.unlink()
@@ -543,7 +570,7 @@ def msi_lifecycle():
         serving(service, "repair restored the CLI")
         assert digest(service.state / "repair-index.json") == key and settings(service) == kept
 
-        # 2b. A rebuild of the same version upgrades in place.
+        # A rebuild of the same version upgrades in place.
         result = msiexec("/i", a2, "same-version")
         assert result.returncode == 0, f"msiexec exited {result.returncode}"
         [(code_a2, version)] = products()
@@ -554,7 +581,7 @@ def msi_lifecycle():
         assert settings(service) == kept
         no_backups(service)
 
-        # 3. Major upgrade.
+        # Major upgrade.
         result = msiexec("/i", b, "upgrade")
         assert result.returncode == 0, f"msiexec exited {result.returncode}"
         [(code_b, version)] = products()
@@ -571,23 +598,14 @@ def msi_lifecycle():
         assert digest(service.host) == images[a] and settings(service) == kept
         assert msiexec("/i", b, "upgrade-again").returncode == 0
 
-        # 5. References and open handles to driver files inside the package.
+        # References and open handles to driver files inside the package.
         stage("probe driver references")
         probe_driver_references(service, b)
 
-    # 6. Full uninstall (Service.installed compared the machine).
-    stage("verify uninstall")
-    assert removed == ["0.1.1"], f"uninstalled {removed}"
-    assert not PAYLOAD.exists(), f"uninstall left {PAYLOAD}"
-    assert not MENU.exists(), f"uninstall left {MENU}"
-    assert app_path() is None, "uninstall left the App Paths entry"
-    assert not machine_path_has_payload(), "uninstall left Easytier++ on machine PATH"
-    assert url_handler() is None, "uninstall left the easytierpp:// URL scheme"
-    assert not products(), products()
-    assert not service_registered()
-    print("uninstalled: no payload, shortcut, App Paths entry, URL scheme, product or service",
-          flush=True)
 
+def msi_cleanup():
+    service = package_service()
+    a, b, c = (Path(os.environ[name]) for name in ("ETD_MSI_A", "ETD_MSI_B", "ETD_MSI_C"))
     stage("service deletion")
     serviceless_product(service, a, b)
     stage("retry cleanup")
@@ -599,4 +617,9 @@ def msi_lifecycle():
 if __name__ == "__main__":
     require_runner()
     assert sys.platform == "win32", "the MSI case runs on Windows"
-    {"msi_lifecycle": msi_lifecycle, "probe_shortcut": probe_shortcut}[sys.argv[1]]()
+    {
+        "msi_install_and_toast": msi_install_and_toast,
+        "msi_repair_and_upgrade": msi_repair_and_upgrade,
+        "msi_cleanup": msi_cleanup,
+        "probe_shortcut": probe_shortcut,
+    }[sys.argv[1]]()

@@ -154,7 +154,7 @@ jobs:
           @'
 
           [[profile.privileged.overrides]]
-          filter = 'test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_uninstall_restores_machine) | test(=service_stop_with_a_running_network_is_bounded) | test(=setup_lifecycle) | test(=msi_installs_upgrades_downgrades_and_uninstalls) | test(=msi_wizard_supports_custom_folders_and_both_languages) | test(/^session_/)'
+          filter = 'test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_uninstall_restores_machine) | test(=service_stop_with_a_running_network_is_bounded) | test(=setup_lifecycle) | test(=msi_wizard_supports_custom_folders_and_both_languages) | test(/^session_/)'
           slow-timeout = { period = "120s", terminate-after = 15 }
           '@ | Add-Content -LiteralPath .config/nextest.toml
       - name: Allow for Linux package transactions
@@ -405,10 +405,18 @@ jobs:
       - name: Pre-existing inactive program rule (fresh administrator runner)
         if: matrix.suite == 'program'
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=preexisting_program_rule_blocks_start)' --success-output immediate
-      - name: Windows MSI replacement, repair, upgrade and cleanup retry (administrator)
-        timeout-minutes: 15
+      - name: Windows MSI replacement, first install and toast (administrator)
+        timeout-minutes: 10
         if: matrix.suite == 'msi'
-        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_installs_upgrades_downgrades_and_uninstalls)' --no-capture
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_install_and_toast)' --no-capture
+      - name: Windows MSI repair, upgrade, downgrade and driver references (administrator)
+        timeout-minutes: 10
+        if: matrix.suite == 'msi'
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_repair_and_upgrade)' --no-capture
+      - name: Windows MSI service deletion, cleanup retry and disabled service (administrator)
+        timeout-minutes: 10
+        if: matrix.suite == 'msi'
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_cleanup)' --no-capture
       - name: Windows MSI wizard, custom folder and languages (administrator)
         if: matrix.suite == 'msi'
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_wizard_supports_custom_folders_and_both_languages)' --success-output immediate
