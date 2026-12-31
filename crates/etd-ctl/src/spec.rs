@@ -136,6 +136,23 @@ pub struct ParsedSpec {
     pub understood: Vec<String>,
 }
 
+impl ParsedSpec {
+    /// An ordinary peer or forwarding list can clear a previously active row.
+    /// Keep active markers for the client's unsupported-feature check, but
+    /// don't require old hosts to understand a clear they cannot need.
+    pub fn for_host(mut self, host: &etd_contract::Negotiated) -> Self {
+        let active = etd_contract::configured_capabilities(&self.spec);
+        self.understood.retain(|row| {
+            !matches!(
+                row.as_str(),
+                capability::CONFIG_DERP | capability::CONFIG_PORT_FORWARD_COMMENT
+            ) || host.has_capability(row)
+                || active.contains(&row.as_str())
+        });
+        self
+    }
+}
+
 /// Only explicitly present fields claim a configuration row, including null
 /// or empty values intended to clear it. Grouped rows replace all their fields.
 pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
@@ -147,6 +164,8 @@ pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
     object.claims(
         &mut understood,
         &[
+            (capability::CONFIG_DERP, &["peers"]),
+            (capability::CONFIG_PORT_FORWARD_COMMENT, &["port_forwards"]),
             (capability::CONFIG_SECURE_MODE, &["secure_mode"]),
             (capability::CONFIG_CREDENTIAL, &["secure_mode"]),
             (capability::CONFIG_DHCP_IPV4_CIDR, &["dhcp_ipv4_cidr"]),
@@ -285,14 +304,6 @@ pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
             return Err(
                 "DERP requires a nonblank network password of at least 16 UTF-8 bytes".into(),
             );
-        }
-    }
-    for row in etd_contract::configured_capabilities(&spec) {
-        if matches!(
-            row,
-            capability::CONFIG_PORT_FORWARD_COMMENT | capability::CONFIG_DERP
-        ) {
-            understood.push(row.into());
         }
     }
     Ok(ParsedSpec { spec, understood })
@@ -556,6 +567,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(spec, expected);
+    }
+
+    #[test]
+    fn explicit_lists_can_clear_the_last_derp_peer_or_comment() {
+        use capability::{CONFIG_DERP, CONFIG_PORT_FORWARD_COMMENT};
+        let host = etd_contract::Negotiated::from(etd_contract::Welcome {
+            capabilities: vec![CONFIG_DERP.into(), CONFIG_PORT_FORWARD_COMMENT.into()],
+            ..Default::default()
+        });
+        let parse = |text| parse_with_capabilities(text).unwrap().for_host(&host);
+        assert_eq!(parse(r#"{"peers":[]}"#).understood, [CONFIG_DERP]);
+        assert_eq!(
+            parse(r#"{"port_forwards":[]}"#).understood,
+            [CONFIG_PORT_FORWARD_COMMENT]
+        );
+        let cleared = parse(
+            r#"{"port_forwards":[{"protocol":"tcp","bind":"127.0.0.1:8080","destination":"192.0.2.1:80","comment":null}]}"#,
+        );
+        assert_eq!(cleared.spec.port_forwards[0].comment, None);
+        assert_eq!(cleared.understood, [CONFIG_PORT_FORWARD_COMMENT]);
+        assert!(parse("{}").understood.is_empty());
+    }
+
+    #[test]
+    fn ordinary_lists_do_not_require_derp_or_comment_support_on_old_hosts() {
+        let host = etd_contract::Negotiated::from(etd_contract::Welcome::default());
+        let ordinary = parse_with_capabilities(r#"{"peers":["tcp://relay.example:11010"],"port_forwards":[{"protocol":"udp","bind":"127.0.0.1:5353","destination":"192.0.2.1:53"}]}"#).unwrap().for_host(&host);
+        assert!(ordinary.understood.is_empty());
+        let active =
+            parse_with_capabilities(r#"{"port_forwards":[{"protocol":"tcp","comment":""}]}"#)
+                .unwrap()
+                .for_host(&host);
+        assert_eq!(active.understood, [capability::CONFIG_PORT_FORWARD_COMMENT]);
     }
 
     #[test]
