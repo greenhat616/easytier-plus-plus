@@ -38,6 +38,10 @@
       <RegistrySearch Root="HKLM" Key="SOFTWARE\EasytierPP.Package"
                       Name="InstallDir" Type="raw" Bitness="always64" />
     </Property>
+    <Property Id="ETD_FIXED_FOLDER">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\edpp-ctl.exe"
+                      Name="Path" Type="raw" Bitness="always64" />
+    </Property>
     <SetProperty Id="INSTALLFOLDER" Action="ReuseInstallFolder" Sequence="both"
                  Before="CostFinalize" Condition="ETD_PREVIOUS_FOLDER AND (Installed OR NOT INSTALLFOLDER)"
                  Value="[ETD_PREVIOUS_FOLDER]" />

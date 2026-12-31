@@ -16,10 +16,10 @@ for (var i = 0; i < folder.length; i++)
     hex += ("000" + folder.charCodeAt(i).toString(16)).slice(-4);
 var removing = String(Session.Property("REMOVE")).toUpperCase() == "ALL" ? "1" : "";
 // The read-only action checks this claim against HKLM before removal.
-// Older fixed-folder MSIs registered only their App Paths entry.
-var prior = Session.Property("ETD_PREVIOUS_FOLDER") ||
-    (Session.Property("ProgramFiles64Folder") + "Easytier++\\");
-var registered = Session.Property("WIX_UPGRADE_DETECTED") &&
+// Fixed-folder edpp packages registered only App Paths. A related
+// etd package in EasyTier Desktop has no claim on the new directory.
+var prior = Session.Property("ETD_PREVIOUS_FOLDER") || Session.Property("ETD_FIXED_FOLDER");
+var registered = Session.Property("WIX_UPGRADE_DETECTED") && prior &&
     prior.toLowerCase() == folder.toLowerCase() ? "1" : "";
 
 // Immediate WixQuietExec formats its command again. Keep all PowerShell

@@ -102,18 +102,22 @@ def installed_in_place(service, msi, what):
     return code
 
 
-def custom_folder(a, b):
-    folder = PAYLOAD.with_name("Easytier Test Custom")
+def reject_shared_folder(msi, folder, name):
     folder.mkdir()
     foreign = folder / "allow-user"
     foreign.write_bytes(b"keep")
     try:
-        assert msiexec("/i", a, "shared-folder", f"INSTALLFOLDER={folder}", "DISABLEROLLBACK=1").returncode == 1603
-        failed_action("shared-folder", "InspectTarget")
+        assert msiexec("/i", msi, name, f"INSTALLFOLDER={folder}", "DISABLEROLLBACK=1").returncode == 1603
+        failed_action(name, "InspectTarget")
         assert list(folder.iterdir()) == [foreign] and foreign.read_bytes() == b"keep"
     finally:
         foreign.unlink()
         folder.rmdir()
+
+
+def custom_folder(a, b):
+    folder = PAYLOAD.with_name("Easytier Test Custom")
+    reject_shared_folder(a, folder, "shared-folder")
     transform = Path(os.environ["RUNNER_TEMP"]) / "folder.mst"
     powershell("msi_transform.ps1", "-Msi", a, "-Folder", str(folder), "-Out", transform)
     for name, prop in [("command-line", f"INSTALLFOLDER={folder}"), ("transform", f"TRANSFORMS={transform}")]:
@@ -353,6 +357,9 @@ def upgrades_across_languages(service, a, b, old, d):
                 output = wizard(name, "/i", d, ["下一步", "安装", "完成"], [transforms])
                 no_launch(output, name)
             else:
+                # The legacy product owns EasyTier Desktop, not Easytier++.
+                reject_shared_folder(d, PAYLOAD, "legacy-shared-folder")
+                legacy_serving("after rejected shared-folder upgrade")
                 result = msiexec("/i", d, name)
                 assert result.returncode == 0, f"msiexec exited {result.returncode}"
             upgraded(service, d, name, "0.2.0", language)
