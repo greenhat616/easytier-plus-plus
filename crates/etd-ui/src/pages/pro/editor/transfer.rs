@@ -33,8 +33,8 @@ use gpui_kit::{
 };
 use std::{
     fs::File,
-    io::{ErrorKind, Read, Write},
-    path::{Path, PathBuf},
+    io::{ErrorKind, Read},
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -485,28 +485,6 @@ fn confirm_import(
     cx.notify();
 }
 
-fn create_new(path: &Path) -> Result<File, ErrorKind> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    options.open(path).map_err(|error| error.kind())
-}
-
-fn write_export(mut file: File, bytes: Vec<u8>) -> bool {
-    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
-    wipe(bytes);
-    if result.is_err() {
-        // Only modify our open handle, not a path that may have been replaced.
-        let _ = file.set_len(0);
-        return false;
-    }
-    true
-}
-
 fn save_export(view: &mut MainView, displayed_id: u64, cx: &mut Context<MainView>) {
     let Some(open) = &view.transfer.open else {
         return;
@@ -556,12 +534,7 @@ fn save_export(view: &mut MainView, displayed_id: u64, cx: &mut Context<MainView
                 return;
             };
             let file = match path {
-                Ok(Ok(Some(path))) => create_new(&path).map_err(|err| match err {
-                    ErrorKind::AlreadyExists => t!("CE-ui.file_exists"),
-                    ErrorKind::PermissionDenied => t!("CE-ui.file_permission"),
-                    ErrorKind::NotFound => t!("CE-ui.folder_missing"),
-                    _ => t!("CE-ui.file_create_failed"),
-                }),
+                Ok(Ok(Some(path))) => Ok(path),
                 Ok(Ok(None)) => {
                     if let Some(open) = &mut view.transfer.open {
                         open.busy = false;
@@ -578,15 +551,13 @@ fn save_export(view: &mut MainView, displayed_id: u64, cx: &mut Context<MainView
                         open.notice = Some(message);
                     }
                 }
-                Ok(file) => {
-                    // The reviewed export is already verified secret-free by
-                    // the app. Copy only now, after independent file creation.
+                Ok(path) => {
                     let bytes = preview.text().as_bytes().to_vec();
                     let writer = cx
                         .background_executor()
-                        .spawn(async move { write_export(file, bytes) });
+                        .spawn(async move { super::super::export::save(&path, &bytes) });
                     cx.spawn(async move |this, cx| {
-                        let success = writer.await;
+                        let result = writer.await;
                         let _ = this.update(cx, |view, cx| {
                             if !matches_open(view, &tag, cx) {
                                 return;
@@ -611,14 +582,18 @@ fn save_export(view: &mut MainView, displayed_id: u64, cx: &mut Context<MainView
                                 return;
                             };
                             open.busy = false;
-                            if success {
+                            if let Err(error) = result {
+                                open.notice = Some(match error.kind() {
+                                    ErrorKind::PermissionDenied => t!("CE-ui.file_permission"),
+                                    ErrorKind::NotFound => t!("CE-ui.folder_missing"),
+                                    _ => t!("CE-ui.file_write_failed"),
+                                });
+                            } else {
                                 open.phase = Phase::Saved;
                                 open.cancel_on_drop = false;
                                 view.controller
                                     .try_send_command(UserCommand::CancelTomlExport);
                                 open.notice = None;
-                            } else {
-                                open.notice = Some(t!("CE-ui.file_write_failed"));
                             }
                             cx.notify();
                         });
@@ -1138,7 +1113,7 @@ pub(super) fn dialog(
                     t!("CE-ui.save_new_file")
                 }
             }),
-            secondary: None,
+            secondary: (!importing && primary.is_some()).then(|| t!("CE-ui.copy")),
             close: t!("control.close"),
             default: DialogResult::None,
         },
@@ -1147,7 +1122,14 @@ pub(super) fn dialog(
                 if !matches_open(view, &tag, cx) {
                     return;
                 }
-                if result == DialogResult::Primary {
+                if result == DialogResult::Secondary && !importing {
+                    if let Some(open) = &view.transfer.open
+                        && let Some(preview) = current_export(open, view.controller.model.read(cx))
+                        && Some(preview.id) == primary
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(preview.text().to_owned()));
+                    }
+                } else if result == DialogResult::Primary {
                     let Some(displayed_id) = primary else {
                         return;
                     };
@@ -1236,23 +1218,5 @@ mod tests {
         assert!(rejected.contains('2'));
         assert_ne!(unsupported, rejected);
         assert_ne!(mtu, rejected);
-    }
-
-    #[test]
-    fn export_uses_new_file_and_leaves_existing_file_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("network.toml");
-        let sample = b"hostname = 'fixture'\n";
-        assert!(write_export(create_new(&path).unwrap(), sample.to_vec()));
-        assert!(matches!(create_new(&path), Err(ErrorKind::AlreadyExists)));
-        assert_eq!(std::fs::read(&path).unwrap(), sample);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
-                0
-            );
-        }
     }
 }

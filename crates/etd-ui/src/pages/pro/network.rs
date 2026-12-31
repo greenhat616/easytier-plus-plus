@@ -186,7 +186,7 @@ fn render_tab_body(
             .child(t!("UI3-shell.logs"))
             .child(super::logs::render(view, cx))
             .into_any_element(),
-        DetailTab::WireGuard => super::wireguard::render(view, cx),
+        DetailTab::WireGuard => super::wireguard::render(view, window, cx),
         DetailTab::Timeline => super::timeline::render(view, window, cx),
         DetailTab::Configuration => {
             let mut config = div().id("page-configuration").flex().flex_col().gap_2();

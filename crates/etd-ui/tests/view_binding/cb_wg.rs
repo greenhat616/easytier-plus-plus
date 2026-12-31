@@ -547,6 +547,9 @@ fn claim_confirmation_is_session_bound_and_only_admin_can_send(cx: &mut TestAppC
         w.click("tab-overview", cx);
         w.render_frame(cx);
         assert!(w.try_find("wireguard-config-preview").is_none());
+        w.click("tab-wireguard", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("wireguard-claim-0").disabled(), Some(true));
     })
     .unwrap();
     let commands = h.drain_commands();
