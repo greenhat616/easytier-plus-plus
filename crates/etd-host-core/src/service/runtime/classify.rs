@@ -240,6 +240,7 @@ mod tests {
         PortForward {
             bind: format!("127.0.0.1:{port}"),
             destination: "10.0.0.2:80".into(),
+            comment: None,
             protocol: TransportProtocol::Tcp as i32,
         }
     }

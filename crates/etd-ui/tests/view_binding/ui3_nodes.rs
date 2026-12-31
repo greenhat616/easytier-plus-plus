@@ -45,6 +45,7 @@ fn fixture(cx: &mut TestAppContext) -> (TestHarness, StateStore) {
             tx_bytes: 268_435_456,
             version: "2.4.5".into(),
             is_self: false,
+            overlay_owner_peer_id: None,
         },
     ]);
     store.watched = Some(watched);

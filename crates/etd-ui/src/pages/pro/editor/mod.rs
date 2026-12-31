@@ -667,6 +667,7 @@ impl NetworkEditorState {
                     protocol: protocol as i32,
                     bind,
                     destination,
+                    comment: None,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

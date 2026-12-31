@@ -520,6 +520,7 @@ async fn bundled_release_rejects_persisting_patches_before_commit() {
             protocol: TransportProtocol::Tcp as i32,
             bind: "127.0.0.1:22001".into(),
             destination: "192.0.2.10:80".into(),
+            comment: None,
         }],
         ..base.clone()
     };

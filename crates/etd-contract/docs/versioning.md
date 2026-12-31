@@ -11,7 +11,7 @@ this crate, the root `buf.yaml`, the handshake and guard in `etd-host-core`
 | Constant | Value | Rule |
 | --- | --- | --- |
 | `VERSION_MAJOR` | `1` | Must match exactly between client and host |
-| `VERSION_MINOR` | `2` | Minor versions only add; nobody compares it |
+| `VERSION_MINOR` | `3` | Minor versions only add; nobody compares it |
 
 The Protobuf package name carries the major version (`etd.v1`). A major version is
 needed for any change that an existing peer could misread: removing, renumbering,
@@ -169,6 +169,16 @@ identity; absent list retains it, present list replaces it, empty clears it.
 Snapshots and events return presence hints only. New secret fields enter the
 canonical request digest only as domain-separated keyed MACs; output-only
 hints never restore a secret.
+
+### DERP peers and port forwarding comments (1.3)
+
+Any `derp://` entry in `NetworkSpec.peers` requires `config.derp`. A present
+`PortForward.comment`, including an empty string, independently requires
+`config.port_forward_comment`. Rule identity remains protocol, bind and
+destination. Hosts advertise each capability only once they support it.
+
+In node queries, `Node.overlay_owner_peer_id` identifies the peer that owns
+a logical relay. Older hosts omit the field.
 
 ## Per-call version metadata
 

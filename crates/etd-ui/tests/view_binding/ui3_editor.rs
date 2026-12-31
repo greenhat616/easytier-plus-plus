@@ -707,6 +707,7 @@ fn all_base_fields_roundtrip_without_exposing_the_secret(cx: &mut TestAppContext
         protocol: TransportProtocol::Tcp as i32,
         bind: "127.0.0.1:1234".into(),
         destination: "192.0.2.1:1235".into(),
+        comment: None,
     }];
     spec.flags = Some(NetworkFlags {
         latency_first: true,
@@ -1378,6 +1379,7 @@ pub(super) fn capture_editor_screenshots() {
                 protocol: etd_contract::v1::TransportProtocol::Tcp as i32,
                 bind: "127.0.0.1:1234".into(),
                 destination: "192.0.2.1:1235".into(),
+                comment: None,
             }];
             store.instances.insert(entry.id.clone(), entry);
             controller.apply_store(store, cx);

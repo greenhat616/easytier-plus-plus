@@ -218,6 +218,7 @@ mod tests {
             protocol: TransportProtocol::Tcp as i32,
             bind: "127.0.0.1:9123".into(),
             destination: "[fe80::1%12]:80".into(),
+            comment: None,
         };
         let cfg = forward(&rule).unwrap();
         assert_eq!(cfg.socket_addrs().1, rule.destination.parse().unwrap());

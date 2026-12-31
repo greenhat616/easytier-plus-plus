@@ -710,6 +710,7 @@ impl From<v1::PortForward> for Forward {
             protocol,
             bind,
             destination,
+            comment: _,
         } = value;
         Self {
             protocol,
@@ -729,6 +730,7 @@ impl From<Forward> for v1::PortForward {
             protocol,
             bind,
             destination,
+            comment: None,
         }
     }
 }

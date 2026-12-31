@@ -623,6 +623,7 @@ impl From<PortForward> for StoredPortForward {
             protocol,
             bind,
             destination,
+            comment: _,
         } = forward;
         Self {
             protocol,
@@ -638,6 +639,7 @@ impl From<StoredPortForward> for PortForward {
             protocol: stored.protocol,
             bind: stored.bind,
             destination: stored.destination,
+            comment: None,
         }
     }
 }
