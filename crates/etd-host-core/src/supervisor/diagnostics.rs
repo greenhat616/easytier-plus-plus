@@ -92,7 +92,12 @@ pub(super) fn endpoints(
                     return false;
                 }
                 row.id = id.hyphenated().to_string();
-                row.protocol = protocol(&row.protocol).to_owned();
+                if row.protocol == "derp" {
+                    row.local = None;
+                    row.remote = None;
+                } else {
+                    row.protocol = protocol(&row.protocol).to_owned();
+                }
                 row.loss_ratio = row.loss_ratio.filter(|n| (0.0..=1.0).contains(n));
                 socket(&mut row.local);
                 socket(&mut row.remote);

@@ -189,6 +189,22 @@ fn endpoints(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> Opt
         .gap_2()
         .child(field_label(row))
         .child(list(view, peers, cx));
+    if peers
+        && view
+            .editor
+            .peers
+            .iter()
+            .any(|row| etd_app::simple::derp::is_derp(&row.value.read(cx).value()))
+    {
+        content = content.child(t!("UI3-editor.derp_hint"));
+        if view.editor.peers.iter().any(|row| {
+            let uri = row.value.read(cx).value();
+            etd_app::simple::derp::is_derp(&uri)
+                && etd_app::simple::derp::endpoint(uri.trim()).is_none()
+        }) {
+            content = content.child(t!("UI3-editor.derp_address"));
+        }
+    }
     if can_edit(view, cx) {
         if peers {
             content = content.child(action_button(

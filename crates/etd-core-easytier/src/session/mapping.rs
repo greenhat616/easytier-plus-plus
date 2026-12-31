@@ -96,6 +96,23 @@ fn peer_stats(peer: &PeerInfo) -> PeerStats {
     result
 }
 
+#[test]
+fn overlay_routes_report_their_owner() {
+    let mut route = WireRoute {
+        peer_id: 7,
+        ..Default::default()
+    };
+    route
+        .feature_flag
+        .get_or_insert_default()
+        .overlay_owner_peer_id = Some(8);
+    let list = nodes(NetworkInstanceRunningInfo {
+        routes: vec![route],
+        ..Default::default()
+    });
+    assert_eq!(list.nodes[0].overlay_owner_peer_id, Some(8));
+}
+
 fn nodes(info: NetworkInstanceRunningInfo) -> NodeList {
     let mut nodes = BTreeMap::<u32, Node>::new();
     for r in info.routes {
@@ -103,6 +120,7 @@ fn nodes(info: NetworkInstanceRunningInfo) -> NodeList {
             r.peer_id,
             Node {
                 peer_id: r.peer_id,
+                overlay_owner_peer_id: r.feature_flag.and_then(|flag| flag.overlay_owner_peer_id),
                 hostname: r.hostname,
                 ipv4_cidr: ipv4(r.ipv4_addr).unwrap_or_default(),
                 ipv6_cidr: ipv6(r.ipv6_addr).unwrap_or_default(),

@@ -245,6 +245,48 @@ pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
             .map(|values| ManagedCredentials { values }),
     };
     object.finish()?;
+    let derp = |uri: &String| {
+        uri.split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("derp"))
+    };
+    if spec
+        .listeners
+        .iter()
+        .chain(&spec.mapped_listeners)
+        .any(derp)
+        || spec
+            .flags
+            .as_ref()
+            .and_then(|flags| flags.default_protocol.as_deref())
+            .is_some_and(|p| p.eq_ignore_ascii_case("derp"))
+    {
+        return Err("DERP is supported only in peers".into());
+    }
+    if spec.peers.iter().any(derp) {
+        if !matches!(
+            spec.secure_mode
+                .as_ref()
+                .and_then(|mode| mode.key_source.as_ref()),
+            Some(KeySource::OwnKeys(_))
+        ) || spec
+            .managed_credentials
+            .as_ref()
+            .is_some_and(|list| !list.values.is_empty())
+        {
+            return Err(
+                "DERP requires secure mode with own keys and no temporary credentials".into(),
+            );
+        }
+        if spec
+            .network_secret
+            .as_ref()
+            .is_some_and(|s| s.len() < 16 || s.trim().is_empty())
+        {
+            return Err(
+                "DERP requires a nonblank network password of at least 16 UTF-8 bytes".into(),
+            );
+        }
+    }
     for row in etd_contract::configured_capabilities(&spec) {
         if matches!(
             row,
@@ -514,6 +556,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(spec, expected);
+    }
+
+    #[test]
+    fn derp_is_peer_only_and_requires_own_keys() {
+        assert!(parse(r#"{"listeners":["derp://example.org"]}"#).is_err());
+        assert!(parse(r#"{"peers":["derp://example.org"]}"#).is_err());
     }
 
     #[test]

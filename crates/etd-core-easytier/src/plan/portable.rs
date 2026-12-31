@@ -122,6 +122,9 @@ fn safe_uri(value: &str, listener: bool) -> bool {
     let Some(host) = uri.host() else {
         return false;
     };
+    if uri.scheme() == "derp" {
+        return !listener && super::spec::Endpoint::parse("peers", value, false).is_ok();
+    }
     let safe_host = match host {
         url::Host::Domain(name) => dns_name(name),
         url::Host::Ipv4(_) | url::Host::Ipv6(_) => true,

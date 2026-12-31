@@ -136,7 +136,10 @@ static SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock
     rows
 });
 
-const RELEASE_ROWS: &[&str] = &[capability::CONFIG_PORT_FORWARD_COMMENT];
+const RELEASE_ROWS: &[&str] = &[
+    capability::CONFIG_PORT_FORWARD_COMMENT,
+    capability::CONFIG_DERP,
+];
 
 static RELEASE_USER: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| [VERIFIED_ROWS, RELEASE_ROWS].concat());

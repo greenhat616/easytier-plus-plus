@@ -241,7 +241,7 @@ impl TomlField {
     }
 }
 
-fn dns_name(name: &str) -> bool {
+pub(crate) fn dns_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 253
         && name.split('.').all(|part| {
@@ -264,6 +264,13 @@ fn cidr(value: &str, ipv6: Option<bool>) -> bool {
         return false;
     };
     ipv6.is_none_or(|v6| v6 == addr.is_ipv6()) && prefix <= if addr.is_ipv6() { 128 } else { 32 }
+}
+
+fn safe_peer(value: &str) -> bool {
+    if crate::simple::derp::is_derp(value) {
+        return value.len() <= 2048 && crate::simple::derp::endpoint(value).is_some();
+    }
+    safe_uri(value)
 }
 
 fn safe_uri(value: &str) -> bool {
@@ -368,7 +375,7 @@ fn check_addresses<T>(
 
 fn check_patch(patch: &TomlPatch) -> Result<(), TomlFailure> {
     if let Some(peers) = &patch.peers {
-        check_addresses(&peers.values, TomlField::Peers, |uri| safe_uri(uri))?;
+        check_addresses(&peers.values, TomlField::Peers, |uri| safe_peer(uri))?;
     }
     if let Some(listeners) = &patch.listeners {
         check_addresses(&listeners.values, TomlField::Listeners, |uri| safe_uri(uri))?;
@@ -690,7 +697,7 @@ impl PortableDocument {
         // The host must omit the entire unrepresentable row; never silently
         // manufacture a partial list if the exported document violates that.
         if let Some(peers) = &self.peer {
-            check_addresses(peers, TomlField::Peers, |peer| safe_uri(&peer.uri))?;
+            check_addresses(peers, TomlField::Peers, |peer| safe_peer(&peer.uri))?;
         }
         if let Some(listeners) = &self.listeners {
             check_addresses(listeners, TomlField::Listeners, |uri| safe_uri(uri))?;

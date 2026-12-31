@@ -155,6 +155,7 @@ pub fn diagnose(
     };
     let remote_connection = nodes.iter().any(|node| {
         !node.is_self
+            && node.overlay_owner_peer_id.is_none()
             && node
                 .tunnels
                 .iter()

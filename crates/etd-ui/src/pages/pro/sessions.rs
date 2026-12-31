@@ -428,7 +428,9 @@ impl RenderOnce for PeerPicker {
             if let Some(choice) = PeerSelection::capture(m, id, node.peer_id) {
                 choices.push(choice);
                 rows.push(ListRow {
-                    title: if node.hostname.is_empty() {
+                    title: if let Some(owner) = node.overlay_owner_peer_id {
+                        t!("UI3-detail.nodes.overlay", id = owner).into()
+                    } else if node.hostname.is_empty() {
                         node.peer_id.to_string().into()
                     } else {
                         node.hostname.clone().into()

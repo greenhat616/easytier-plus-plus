@@ -326,7 +326,7 @@ fn peer_composer(window: &mut Window, cx: &mut App) -> Entity<UrlInput> {
     cx.new(|cx| {
         UrlInput::new(
             "editor-peer-composer",
-            ["tcp", "udp", "wg", "quic", "ws", "wss"]
+            ["tcp", "udp", "wg", "quic", "ws", "wss", "derp"]
                 .map(SharedString::from)
                 .to_vec(),
             "".into(),
@@ -650,6 +650,17 @@ impl NetworkEditorState {
         } else {
             endpoint_values(&self.listeners, cx)?
         };
+        if spec
+            .listeners
+            .iter()
+            .any(|uri| etd_app::simple::derp::is_derp(uri))
+            || spec.peers.iter().any(|uri| {
+                etd_app::simple::derp::is_derp(uri)
+                    && etd_app::simple::derp::endpoint(uri).is_none()
+            })
+        {
+            return Err(t!("UI3-editor.derp_address").into());
+        }
         if spec.proxy_networks.is_none() {
             spec.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
         }
@@ -795,6 +806,36 @@ impl NetworkEditorState {
             self.portal_has_secret(host_spec, cx),
             cx,
         )?;
+        if clean
+            .peers
+            .iter()
+            .any(|uri| etd_app::simple::derp::is_derp(uri))
+        {
+            if !etd_app::simple::derp::valid_name(&clean.network_name) {
+                return Err(t!("UI3-editor.derp_name").into());
+            }
+            if !matches!(
+                clean
+                    .secure_mode
+                    .as_ref()
+                    .and_then(|mode| mode.key_source.as_ref()),
+                Some(etd_contract::v1::secure_mode::KeySource::OwnKeys(_))
+            ) || clean
+                .managed_credentials
+                .as_ref()
+                .is_some_and(|list| !list.values.is_empty())
+            {
+                return Err(t!("UI3-editor.derp_secure").into());
+            }
+            if !self.portal_has_secret(host_spec, cx)
+                || self
+                    .secret
+                    .replacement()
+                    .is_some_and(|s| !etd_app::simple::derp::valid_password(&s.read(cx).value()))
+            {
+                return Err(t!("UI3-editor.derp_password").into());
+            }
+        }
         let mut needed = etd_contract::configured_capabilities(&clean);
         if self.acl.cleared {
             needed.push(etd_contract::capability::CONFIG_ACL);

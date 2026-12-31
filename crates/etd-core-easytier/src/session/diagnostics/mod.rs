@@ -92,13 +92,23 @@ fn connection(peer_id: u32, conn: wire::Connection) -> Option<ConnectionDetail> 
     }
     let id = Uuid::parse_str(&conn.id).ok()?.hyphenated().to_string();
     let tunnel = conn.tunnel.unwrap_or_default();
+    let derp = tunnel.tunnel_type == "derp";
     let socket = |url: Option<common::Url>| {
+        // DERP tunnel addresses identify keys, not server endpoints.
+        if derp {
+            return None;
+        }
         url.and_then(|u| parse_url(&u.url).map(|(_, addr)| endpoint(addr)))
     };
     Some(ConnectionDetail {
         id,
         peer_id,
-        protocol: proto(&tunnel.tunnel_type).into(),
+        protocol: if derp {
+            "derp"
+        } else {
+            proto(&tunnel.tunnel_type)
+        }
+        .into(),
         local: socket(tunnel.local_addr),
         remote: socket(tunnel.resolved_remote_addr).or_else(|| socket(tunnel.remote_addr)),
         latency_us: conn.stats.as_ref().map(|s| s.latency_us),
@@ -373,6 +383,28 @@ mod tests {
         assert_eq!(list.unavailable.len(), 2);
         assert_eq!(list.unavailable[0].transport(), ProxyTransport::Kcp);
         assert_eq!(list.unavailable[1].side(), ProxySide::Server);
+    }
+
+    #[test]
+    fn derp_connections_hide_both_endpoints_and_never_become_listeners() {
+        let addr = common::Url {
+            url: "tcp://192.0.2.1:443".into(),
+        };
+        let c = wire::Connection {
+            peer_id: 4,
+            id: Uuid::nil().to_string(),
+            tunnel: Some(common::TunnelInfo {
+                tunnel_type: "derp".into(),
+                local_addr: Some(addr.clone()),
+                resolved_remote_addr: Some(addr),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let projected = connection(4, c).unwrap();
+        assert_eq!(projected.protocol, "derp");
+        assert!(projected.local.is_none() && projected.remote.is_none());
+        assert!(parse_url("derp://192.0.2.1:443").is_none());
     }
 
     #[test]

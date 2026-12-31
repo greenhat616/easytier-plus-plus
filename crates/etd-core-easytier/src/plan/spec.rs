@@ -15,6 +15,7 @@ use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 pub(crate) mod acl;
+mod derp;
 mod dns;
 mod extended;
 pub(crate) mod portal;
@@ -93,6 +94,18 @@ impl Endpoint {
             .split_once("://")
             .ok_or_else(|| invalid("is not a scheme://host:port URI"))?;
         let scheme = scheme.to_ascii_lowercase();
+        if scheme == "derp" {
+            if listener || derp::endpoint(uri).is_none() {
+                return Err(CoreError::InvalidSpec(format!(
+                    "{field}: expected a DERP peer with a host and optional nonzero port"
+                )));
+            }
+            return Ok(Self {
+                uri: uri.to_owned(),
+                scheme,
+                socket: None,
+            });
+        }
         let known = IP_SCHEMES.contains(&scheme.as_str())
             || (!listener && DISCOVERY_SCHEMES.contains(&scheme.as_str()));
         if !known {
@@ -266,6 +279,9 @@ impl Settings {
             .iter()
             .map(|uri| Endpoint::parse("peers", uri, false))
             .collect::<Result<Vec<_>, _>>()?;
+        if peers.iter().any(|p| p.scheme == "derp") {
+            derp::validate(spec)?;
+        }
         if spec.no_listener && !spec.listeners.is_empty() {
             return Err(invalid("listeners given with no_listener set".into()));
         }
