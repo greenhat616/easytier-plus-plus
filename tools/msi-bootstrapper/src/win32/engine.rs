@@ -16,12 +16,15 @@ use std::{
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::LocalFree,
+    Foundation::{ERROR_MORE_DATA, LocalFree},
     Globalization::GetUserDefaultUILanguage,
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
     System::{ApplicationInstallationAndServicing::*, Com::CoCreateGuid},
+    UI::WindowsAndMessaging::{
+        IDABORT, IDCANCEL, IDIGNORE, IDOK, MB_ABORTRETRYIGNORE, MB_TYPEMASK,
+    },
 };
 
 pub(super) fn nonce() -> Result<String> {
@@ -60,6 +63,7 @@ pub(super) fn private<T>(sddl: &str, f: impl FnOnce(&SECURITY_ATTRIBUTES) -> T) 
 enum Record {
     Action(String),
     Line(String),
+    FilesInUse(String),
     Progress([i32; 4]),
     Cancel(bool),
     Error(u32),
@@ -68,7 +72,66 @@ struct Context<'a> {
     send: SyncSender<Record>,
     allowed: AtomicBool,
     cancel: &'a AtomicBool,
+    zh: bool,
 }
+
+fn files_in_use(rm: bool, zh: bool, count: u32, text: impl Fn(u32) -> String) -> String {
+    let heading = match (rm, zh) {
+        (true, true) => "文件占用（重启管理器）",
+        (true, false) => "Files in use (Restart Manager)",
+        (false, true) => "文件占用（可能需要重启系统）",
+        (false, false) => "Files in use (restart may be required)",
+    };
+    // Bound work in the callback and keep the serialized detail below the
+    // 4096-byte pipe limit even with four-byte characters in every name.
+    const MAX_FIELDS: u32 = 24;
+    let mut apps = Vec::new();
+    for i in (1..=count.min(MAX_FIELDS)).step_by(2) {
+        let first = text(i);
+        let second = if i < count {
+            text(i + 1)
+        } else {
+            String::new()
+        };
+        // RM supplies PID/name. Legacy FilesInUse can supply file/PID
+        // or file/window title. Never export a window title or full path.
+        let (pid, name) = if rm || first.parse::<u32>().is_ok() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let mut name = name
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        name.retain(|c| c.is_alphanumeric() || " ._()-+…".contains(c));
+        if let Some((end, _)) = name.char_indices().nth(64) {
+            name.truncate(end);
+            name.push('…');
+        }
+        match (name.trim(), pid.parse::<u32>().ok().filter(|p| *p != 0)) {
+            ("", None) => (),
+            ("", Some(p)) => apps.push(format!("PID {p}")),
+            (s, None) => apps.push(s.to_owned()),
+            (s, Some(p)) => apps.push(format!("{s} (PID {p})")),
+        }
+    }
+    if count > MAX_FIELDS {
+        apps.push("…".into());
+    }
+    if apps.is_empty() {
+        heading.into()
+    } else {
+        format!(
+            "{heading}{}{}",
+            if zh { "：" } else { ": " },
+            apps.join(", ")
+        )
+    }
+}
+
 unsafe extern "system" fn callback(ptr: *mut std::ffi::c_void, msg: u32, h: u32) -> i32 {
     std::panic::catch_unwind(|| {
         // SAFETY: context is shared, valid until callback removal. The borrowed record is read only in this callback.
@@ -78,15 +141,24 @@ unsafe extern "system" fn callback(ptr: *mut std::ffi::c_void, msg: u32, h: u32)
             let send = |r| {
                 let _ = ctx.send.try_send(r);
             };
+            let kind = msg as i32 & INSTALLMESSAGE_TYPEMASK;
             let text = |n| {
                 let mut buf = [0; 1024];
-                if MsiRecordGetStringW(h, n, buf.as_mut_ptr(), &mut 1024) == 0 {
-                    string(&buf)
-                } else {
-                    String::new()
+                match MsiRecordGetStringW(h, n, buf.as_mut_ptr(), &mut 1024) {
+                    0 => string(&buf),
+                    ERROR_MORE_DATA
+                        if matches!(
+                            kind,
+                            INSTALLMESSAGE_RMFILESINUSE | INSTALLMESSAGE_FILESINUSE
+                        ) =>
+                    {
+                        "…".into()
+                    }
+                    _ => String::new(),
                 }
             };
-            match msg as i32 & INSTALLMESSAGE_TYPEMASK {
+            let mut response = 0;
+            match kind {
                 INSTALLMESSAGE_COMMONDATA if field(1) == 2 => {
                     let on = field(2) == 1;
                     ctx.allowed.store(on, Ordering::Release);
@@ -114,18 +186,26 @@ unsafe extern "system" fn callback(ptr: *mut std::ffi::c_void, msg: u32, h: u32)
                 // A repair requests the original MSI even when it is already
                 // cached. Only Windows Installer may resolve that request.
                 INSTALLMESSAGE_RESOLVESOURCE => return 0,
-                INSTALLMESSAGE_FILESINUSE
-                | INSTALLMESSAGE_RMFILESINUSE
-                | INSTALLMESSAGE_OUTOFDISKSPACE => {
+                INSTALLMESSAGE_FILESINUSE | INSTALLMESSAGE_RMFILESINUSE => {
+                    let rm = kind == INSTALLMESSAGE_RMFILESINUSE;
+                    let count = if h == 0 { 0 } else { MsiRecordGetFieldCount(h) };
+                    send(Record::FilesInUse(files_in_use(rm, ctx.zh, count, text)));
+                    response = if rm { IDOK } else { IDIGNORE };
+                }
+                INSTALLMESSAGE_OUTOFDISKSPACE => {
                     send(Record::Error(msg >> 24));
-                    return if msg & 15 == 2 { 3 } else { 2 };
+                    return if msg & MB_TYPEMASK == MB_ABORTRETRYIGNORE {
+                        IDABORT
+                    } else {
+                        IDCANCEL
+                    };
                 }
                 _ => return 0,
             }
             if ctx.allowed.load(Ordering::Acquire) && ctx.cancel.load(Ordering::Acquire) {
-                2
+                IDCANCEL
             } else {
-                0
+                response
             }
         }
     })
@@ -162,6 +242,7 @@ impl Engine<'_> {
             send,
             allowed: AtomicBool::new(false),
             cancel: self.cancel,
+            zh: self.zh,
         };
         // SAFETY: query the account actually calling MSI, which can differ from the UI's.
         let props = properties(action, self.zh, unsafe { GetUserDefaultUILanguage() });
@@ -289,6 +370,7 @@ impl MsiEngine for Engine<'_> {
                             out(Event::Detail(line))
                         }
                     }
+                    Ok(Record::FilesInUse(s)) => out(Event::Detail(s)),
                     Ok(Record::Error(n)) => out(Event::Error(n)),
                     Ok(Record::Cancel(allowed)) => out(Event::Cancel(allowed)),
                     Err(mpsc::RecvTimeoutError::Disconnected) => done = true,
@@ -363,6 +445,82 @@ pub(super) fn unattended(
 mod tests {
     use super::*;
 
+    fn response(msg: i32, allowed: bool, cancel: bool) -> (i32, Record) {
+        let (send, events) = mpsc::sync_channel(2);
+        let context = Context {
+            send,
+            allowed: AtomicBool::new(allowed),
+            cancel: &AtomicBool::new(cancel),
+            zh: false,
+        };
+        // SAFETY: the context outlives this call and zero denotes no record.
+        let result = unsafe {
+            callback(
+                std::ptr::from_ref(&context).cast_mut().cast(),
+                msg as u32,
+                0,
+            )
+        };
+        let event = events.try_recv().unwrap();
+        assert!(events.try_recv().is_err());
+        (result, event)
+    }
+
+    #[test]
+    fn files_in_use_continue_unless_cancelled() {
+        for (msg, expected) in [
+            (INSTALLMESSAGE_RMFILESINUSE, 1),
+            (INSTALLMESSAGE_FILESINUSE | 2, 5),
+        ] {
+            let (result, record) = response(msg, true, false);
+            assert_eq!(result, expected);
+            assert!(matches!(record, Record::FilesInUse(s) if s.starts_with("Files in use")));
+            assert_eq!(response(msg, false, true).0, expected);
+            assert_eq!(response(msg, true, true).0, 2);
+        }
+    }
+
+    #[test]
+    fn files_in_use_log_keeps_pairs_and_bounds_private_fields() {
+        let fields = ["42", "编辑器", "", "Viewer", "", "", "99"];
+        let line = files_in_use(true, true, fields.len() as u32, |i| {
+            fields[i as usize - 1].into()
+        });
+        assert_eq!(
+            line,
+            "文件占用（重启管理器）：编辑器 (PID 42), Viewer, PID 99"
+        );
+        let fields = [r"C:\Private\app.exe", "window title", "other.exe", "123"];
+        let line = files_in_use(false, false, fields.len() as u32, |i| {
+            fields[i as usize - 1].into()
+        });
+        assert_eq!(
+            line,
+            "Files in use (restart may be required): app.exe, other.exe (PID 123)"
+        );
+        let line = files_in_use(true, false, u32::MAX, |i| {
+            if i % 2 == 1 {
+                u32::MAX.to_string()
+            } else {
+                format!("\r\n{}", "𠀀".repeat(512))
+            }
+        });
+        assert!(line.ends_with('…') && !line.contains(char::is_control));
+        assert!(serde_json::to_vec(&Event::Detail(line)).unwrap().len() <= 4096);
+    }
+
+    #[test]
+    fn out_of_disk_space_still_stops_installation() {
+        assert!(matches!(
+            response(INSTALLMESSAGE_OUTOFDISKSPACE, true, false),
+            (2, Record::Error(7))
+        ));
+        assert!(matches!(
+            response(INSTALLMESSAGE_OUTOFDISKSPACE | 2, true, false),
+            (3, Record::Error(7))
+        ));
+    }
+
     #[test]
     fn only_force_chinese_when_installer_will_not_select_it() {
         for action in [Action::Install, Action::Upgrade] {
@@ -392,6 +550,7 @@ mod tests {
             send,
             allowed: AtomicBool::new(true),
             cancel: &AtomicBool::new(false),
+            zh: false,
         };
         // SAFETY: the context lives through this synchronous call. The
         // source request must be passed through without reading a record.
