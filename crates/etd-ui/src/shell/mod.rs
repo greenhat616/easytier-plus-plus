@@ -314,20 +314,17 @@ impl MainView {
             .map(|p| &p.spec);
         match self.editor.profile_spec(existing, cx) {
             Ok((instance_id, spec)) => {
+                let request_id = etd_client::new_request_id();
                 if !self.controller.try_send_command(UserCommand::SaveProfile {
-                    instance_id: instance_id.clone(),
-                    spec: spec.clone(),
+                    request_id: request_id.clone(),
+                    instance_id,
+                    spec,
                 }) {
                     self.editor.validation_error = Some(t!("UI3-shell.save_local_failed").into());
                     cx.notify();
                     return;
                 }
-                self.editor.track_local_save(
-                    instance_id,
-                    spec,
-                    model.store.saved_profiles_version,
-                    cx,
-                );
+                self.editor.track_local_save(request_id, cx);
                 self.editor.validation_error = None;
                 cx.notify();
             }

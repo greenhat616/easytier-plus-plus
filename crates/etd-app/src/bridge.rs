@@ -409,7 +409,9 @@ pub enum UserCommand {
     /// Exit intent: stop this simple instance on the service host only,
     /// after any already-queued Apply. Session lease release is separate.
     DisconnectSimpleOnExit(InstanceId),
+    /// A fresh request ID binds the editor baseline to a successful disk write.
     SaveProfile {
+        request_id: RequestId,
         instance_id: InstanceId,
         spec: SecretFreeSpec,
     },
@@ -694,6 +696,9 @@ struct ProfileWriter {
     queue: watch::Sender<(u64, Arc<Vec<Profile>>)>,
     saved: watch::Receiver<u64>,
     version: u64,
+    // A coalesced write includes the pending edit unless that same profile
+    // was replaced or deleted. There is only one local editor.
+    pending_local: Option<(InstanceId, RequestId)>,
 }
 
 struct Actor {
@@ -833,6 +838,7 @@ impl Actor {
                 queue,
                 saved,
                 version: 0,
+                pending_local: None,
             },
             profiles_writable,
             exiting: false,
@@ -1023,7 +1029,7 @@ impl Actor {
             }
             UserCommand::Refresh => self.request_resync(),
             UserCommand::Apply(draft) => {
-                self.save_profile(draft.instance_id.clone(), draft.spec.clone());
+                self.save_profile(draft.instance_id.clone(), draft.spec.clone(), None);
                 self.enqueue(Intent::Apply(draft));
             }
             UserCommand::SetDesired { instance, desired } => {
@@ -1178,7 +1184,13 @@ impl Actor {
             UserCommand::DisconnectSimpleOnExit(instance) => {
                 self.disconnect_simple_on_exit(instance)
             }
-            UserCommand::SaveProfile { instance_id, spec } => self.save_profile(instance_id, spec),
+            UserCommand::SaveProfile {
+                request_id,
+                instance_id,
+                spec,
+            } => {
+                self.save_profile(instance_id, spec, Some(request_id));
+            }
             UserCommand::DeleteProfile(instance) => self.delete_profile(&instance),
         }
     }
@@ -1908,7 +1920,7 @@ impl Actor {
                         self.config_rejected(&job.id, reason);
                         continue;
                     }
-                    self.save_profile(draft.instance_id.clone(), draft.spec.clone());
+                    self.save_profile(draft.instance_id.clone(), draft.spec.clone(), None);
                     if creating {
                         self.store.simple_create =
                             Some((draft.instance_id.clone(), job.id.clone()));
@@ -2501,21 +2513,35 @@ impl Actor {
 
     // ---------------------------------------------------------- profiles
 
-    fn schedule_save(&mut self) {
+    fn schedule_save(&mut self, changed: &InstanceId, request: Option<RequestId>) {
+        if request.is_some()
+            || self
+                .profiles
+                .pending_local
+                .as_ref()
+                .is_some_and(|(id, _)| id == changed)
+        {
+            self.profiles.pending_local = request.map(|tag| (changed.clone(), tag));
+        }
         self.profiles.version += 1;
         self.profiles
             .queue
             .send_replace((self.profiles.version, Arc::new(self.store.profiles.clone())));
     }
 
-    fn save_profile(&mut self, instance_id: InstanceId, spec: SecretFreeSpec) {
+    fn save_profile(
+        &mut self,
+        instance_id: InstanceId,
+        spec: SecretFreeSpec,
+        request: Option<RequestId>,
+    ) {
         if !self.profiles_writable {
             // The load error stays visible; saving now would drop what the
             // unreadable library holds.
             return;
         }
         let profile = Profile {
-            instance_id,
+            instance_id: instance_id.clone(),
             spec: spec.get().clone(),
             updated_at: jiff::Timestamp::now(),
         };
@@ -2528,7 +2554,7 @@ impl Actor {
             Some(existing) => *existing = profile,
             None => self.store.profiles.push(profile),
         }
-        self.schedule_save();
+        self.schedule_save(&instance_id, request);
     }
 
     fn delete_profile(&mut self, instance: &InstanceId) {
@@ -2538,7 +2564,7 @@ impl Actor {
         let before = self.store.profiles.len();
         self.store.profiles.retain(|p| &p.instance_id != instance);
         if self.store.profiles.len() != before {
-            self.schedule_save();
+            self.schedule_save(instance, None);
         }
     }
 
@@ -2815,8 +2841,11 @@ impl Actor {
             }
             Msg::PublicNodes { load, result } => self.public_nodes_loaded(load, result),
             Msg::Saved { version, error } => {
-                if error.is_none() && self.profiles.version == version {
-                    self.store.saved_profiles_version = version;
+                if self.profiles.version == version
+                    && let Some((_, request)) = self.profiles.pending_local.take()
+                    && error.is_none()
+                {
+                    self.store.saved_profile_request = Some(request);
                     self.dirty = true;
                 }
                 if self.profiles_writable && self.store.profile_error != error {

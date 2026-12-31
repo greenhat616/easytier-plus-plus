@@ -82,36 +82,22 @@ impl DraftObservers {
 }
 
 pub(super) struct LocalSave {
-    instance: etd_contract::InstanceId,
-    spec: etd_app::SecretFreeSpec,
-    previous: u64,
+    request: etd_contract::RequestId,
     baseline: Vec<SharedString>,
 }
 
 impl NetworkEditorState {
-    pub(crate) fn track_local_save(
-        &mut self,
-        instance: etd_contract::InstanceId,
-        spec: etd_app::SecretFreeSpec,
-        previous: u64,
-        cx: &App,
-    ) {
+    pub(crate) fn track_local_save(&mut self, request: etd_contract::RequestId, cx: &App) {
         self.local_saved = false;
         self.local_save = Some(LocalSave {
-            instance,
-            spec,
-            previous,
+            request,
             baseline: self.scan_draft(cx).values,
         });
     }
 
     pub(crate) fn finish_local_save(&mut self, store: &etd_app::StateStore) {
         if let Some(save) = &mut self.local_save
-            && store.saved_profiles_version > save.previous
-            && store
-                .profiles
-                .iter()
-                .any(|p| p.instance_id == save.instance && &p.spec == save.spec.get())
+            && store.saved_profile_request.as_ref() == Some(&save.request)
         {
             // Preserve later edits and all write-only input for a subsequent Apply.
             self.draft_baseline = std::mem::take(&mut save.baseline);

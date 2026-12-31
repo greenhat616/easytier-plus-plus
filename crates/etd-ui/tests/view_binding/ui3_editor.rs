@@ -438,7 +438,14 @@ fn offline_editor_saves_a_secret_free_local_profile_without_starting(cx: &mut Te
     })
     .unwrap();
     let commands = h.drain_commands();
-    let [UserCommand::SaveProfile { instance_id, spec }] = commands.as_slice() else {
+    let [
+        UserCommand::SaveProfile {
+            instance_id,
+            spec,
+            request_id: first,
+        },
+    ] = commands.as_slice()
+    else {
         panic!("expected one local profile save");
     };
     assert!(!instance_id.as_str().is_empty());
@@ -463,7 +470,47 @@ fn offline_editor_saves_a_secret_free_local_profile_without_starting(cx: &mut Te
         assert!(w.try_find("editor-local-saved").is_none())
     })
     .unwrap();
-    state.saved_profiles_version = 1;
+    // Submit B before observing A's success. The state channel can combine
+    // A's receipt with the optimistic in-memory profile from B.
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "network-editor-scroll", "editor-display-name", cx);
+        w.input("later edit", cx);
+        w.click("editor-save-local", cx);
+    })
+    .unwrap();
+    let second = h.drain_commands();
+    let [
+        UserCommand::SaveProfile {
+            request_id: second_id,
+            spec,
+            ..
+        },
+    ] = second.as_slice()
+    else {
+        panic!("expected second save")
+    };
+    assert_ne!(first, second_id);
+    state.profiles[0].spec = spec.get().clone();
+    state.saved_profile_request = Some(first.clone());
+    h.push_store(state.clone(), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("editor-local-saved").is_none())
+    })
+    .unwrap();
+    state.profile_error = Some("disk full".into());
+    h.push_store(state.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        assert!(w.try_find("editor-local-saved").is_none());
+        w.click("editor-save-local", cx);
+    })
+    .unwrap();
+    let retry = h.drain_commands();
+    let [UserCommand::SaveProfile { request_id, .. }] = retry.as_slice() else {
+        panic!("expected retry")
+    };
+    assert_ne!(second_id, request_id);
+    state.profile_error = None;
+    state.saved_profile_request = Some(request_id.clone());
     h.push_store(state, cx);
     cx.update_window(h.window, |_, w, cx| {
         assert!(w.find("editor-local-saved").visible());
@@ -520,7 +567,9 @@ fn offline_saved_profile_can_be_edited_and_deleted_locally(cx: &mut TestAppConte
     .unwrap();
     let cmds = h.drain_commands();
     let [
-        UserCommand::SaveProfile { instance_id, spec },
+        UserCommand::SaveProfile {
+            instance_id, spec, ..
+        },
         UserCommand::DeleteProfile(deleted),
     ] = cmds.as_slice()
     else {

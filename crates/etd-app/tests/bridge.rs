@@ -1732,6 +1732,7 @@ fn profile_failures_are_visible_and_never_overwrite_the_library() {
     profiles.fail_load(ProfileError::Corrupt("bad file".into()));
     let mut app = App::with(HostMode::Service, profiles);
     app.send(UserCommand::SaveProfile {
+        request_id: etd_client::new_request_id(),
         instance_id: InstanceId(id(1)),
         spec: SecretFreeSpec::new(NetworkSpec::default()),
     });
@@ -1742,21 +1743,44 @@ fn profile_failures_are_visible_and_never_overwrite_the_library() {
     let mut app = App::start(HostMode::Service);
     app.profiles.fail_save(ProfileError::Io("disk full".into()));
     let save = |n| UserCommand::SaveProfile {
+        request_id: etd_contract::RequestId(id(n)),
         instance_id: InstanceId(id(n)),
         spec: SecretFreeSpec::new(NetworkSpec::default()),
     };
     app.send(save(1));
     app.wait("save error", |_, s| {
-        assert_eq!(s.saved_profiles_version, 0);
+        assert!(s.saved_profile_request.is_none());
         s.profile_error
             .as_ref()
             .is_some_and(|e| e.contains("disk full"))
     });
     app.send(save(2));
     app.wait("recovered", |_, s| {
-        s.profile_error.is_none() && s.saved_profiles_version == 2
+        s.profile_error.is_none() && s.saved_profile_request == Some(etd_contract::RequestId(id(2)))
     });
     assert_eq!(app.profiles.profiles().len(), 2);
+    app.profiles.fail_save(ProfileError::Io("disk full".into()));
+    app.send(UserCommand::SaveProfile {
+        request_id: etd_contract::RequestId(id(3)),
+        instance_id: InstanceId(id(2)),
+        spec: SecretFreeSpec::new(NetworkSpec {
+            display_name: "later edit".into(),
+            ..Default::default()
+        }),
+    });
+    app.wait("second write failed", |_, s| {
+        s.profile_error.is_some()
+            && s.saved_profile_request == Some(etd_contract::RequestId(id(2)))
+            && s.profiles
+                .iter()
+                .any(|p| p.spec.display_name == "later edit")
+    });
+    assert!(
+        app.profiles
+            .profiles()
+            .iter()
+            .all(|p| p.spec.display_name != "later edit")
+    );
     app.exit();
 }
 
@@ -2004,6 +2028,7 @@ fn what_was_clicked_before_exit_is_still_done() {
     let mut app = App::connected(HostMode::User, &[RUNNING]);
     app.send(stop(1));
     app.send(UserCommand::SaveProfile {
+        request_id: etd_client::new_request_id(),
         instance_id: InstanceId(id(1)),
         spec: SecretFreeSpec::new(NetworkSpec::default()),
     });
