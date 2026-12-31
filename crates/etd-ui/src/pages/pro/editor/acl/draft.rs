@@ -393,7 +393,7 @@ impl AclEditor {
     }
     pub(in super::super) fn collect(
         &self,
-        same_identity: bool,
+        target: super::super::SaveTarget,
         cx: &App,
     ) -> Result<(Option<AclPolicy>, BTreeMap<String, AclSecretInput>), String> {
         let mut choices = BTreeMap::new();
@@ -410,10 +410,14 @@ impl AclEditor {
                 return Err(t!("CB-acl.group_invalid").into());
             }
             let choice = match &g.secret {
+                _ if target == super::super::SaveTarget::Local => AclSecretInput::Keep,
                 Some(s) if !s.read(cx).value().is_empty() => {
                     AclSecretInput::Set(Secret::new(s.read(cx).value().to_string()))
                 }
-                None if !g.replacing && same_identity && g.original.as_ref() == Some(&name) => {
+                None if !g.replacing
+                    && target == super::super::SaveTarget::KeepIdentity
+                    && g.original.as_ref() == Some(&name) =>
+                {
                     AclSecretInput::Keep
                 }
                 _ => return Err(t!("CB-app.acl_secret_required", group = idx + 1)),

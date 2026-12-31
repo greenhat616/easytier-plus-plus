@@ -30,7 +30,7 @@ fn secret(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> Option
             .editing_instance
             .as_ref()
             .is_some_and(|id| view.controller.model.read(cx).store.instance(id).is_some());
-    let disabled = local || !can_edit(view, cx);
+    let disabled = !can_edit(view, cx);
     let hint = if local {
         t!("UI3-editor.local_secret_hint")
     } else if allow_keep && view.editor.host_has_secret {
@@ -55,10 +55,7 @@ fn secret(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> Option
         }),
         move |mode, window, app| {
             let _ = weak.update(app, |this, cx| {
-                if can_edit(this, cx)
-                    && !is_local(this, cx)
-                    && (mode != super::SecretMode::Keep || allow_keep)
-                {
+                if can_edit(this, cx) && (mode != super::SecretMode::Keep || allow_keep) {
                     this.editor.secret.select(mode, window, cx);
                     cx.notify();
                 }

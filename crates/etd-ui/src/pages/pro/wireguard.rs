@@ -2,9 +2,10 @@
 use crate::{
     i18n::t,
     kit::{
+        code_box::{TextStyle, code_box_readonly},
         dialogs::{DialogButtons, DialogResult, content_dialog},
         feedback::{Status, status_badge},
-        layout::{card, scroll_viewer_horizontal},
+        layout::card,
         progress::loading_state,
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -21,19 +22,13 @@ use etd_app::{
 use etd_client::CallError;
 use etd_contract::{ErrorCode, InstanceId};
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
-    TextAlign, canvas,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Styled as _, Task, TestSupportExt as _, Window,
+    component::input::TextareaState,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
-    div, point, px,
+    div,
 };
-use std::{
-    cell::RefCell,
-    fs::File,
-    io::{ErrorKind, Write},
-    path::Path,
-    rc::Rc,
-};
+use std::{cell::RefCell, io::ErrorKind, rc::Rc, sync::Arc};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Confirmation {
@@ -93,20 +88,12 @@ impl Scope {
 }
 
 #[derive(Default)]
-struct DisplaySlot {
-    config: Option<PortalDeviceConfig>,
-    visible: bool,
-}
-type Slot = Rc<RefCell<DisplaySlot>>;
-
-#[derive(Default)]
 pub(crate) struct WireGuardPageState {
     selected: Option<InstanceId>,
     confirmation: Option<Confirmation>,
     scope: Option<Scope>,
-    config: Slot,
-    /// The preview's horizontal ScrollViewer.
-    preview_scroll: ScrollHandle,
+    config: Option<Arc<PortalDeviceConfig>>,
+    preview: RefCell<Option<Entity<TextareaState>>>,
     task: Option<Task<()>>,
     export: Option<Task<()>>,
     busy: bool,
@@ -150,14 +137,8 @@ impl Confirmation {
 
 impl WireGuardPageState {
     pub(crate) fn clear(&mut self) {
-        {
-            let mut slot = self.config.borrow_mut();
-            slot.visible = false;
-            slot.config.take();
-        }
-        if Rc::strong_count(&self.config) > 1 {
-            self.config = Slot::default();
-        }
+        self.config = None;
+        self.preview.take();
         self.selected = None;
         self.confirmation = None;
         self.scope = None;
@@ -168,8 +149,7 @@ impl WireGuardPageState {
     }
     pub(crate) fn reconcile(&mut self, model: &UiModel, visible: bool) {
         if !active(model, visible) {
-            self.clear();
-            return;
+            self.confirmation = None;
         }
         if self.selected != model.selected_instance {
             self.clear();
@@ -185,12 +165,6 @@ impl WireGuardPageState {
             self.notice = Some(t!("UI3-admin.session_changed"));
         }
         self.selected = model.selected_instance.clone();
-        self.config.borrow_mut().visible = model.store.sync == SyncState::Synced;
-    }
-}
-impl Drop for WireGuardPageState {
-    fn drop(&mut self) {
-        self.clear();
     }
 }
 
@@ -204,7 +178,7 @@ fn currently_visible(view: &MainView, cx: &App) -> bool {
 fn offer(view: &mut MainView, choice: Confirmation, cx: &mut Context<MainView>) {
     if currently_visible(view, cx)
         && !view.wireguard.busy
-        && view.wireguard.config.borrow().config.is_none()
+        && view.wireguard.config.is_none()
         && choice.current(view.controller.model.read(cx))
     {
         view.wireguard.selected = view.controller.model.read(cx).selected_instance.clone();
@@ -256,7 +230,6 @@ fn confirm(
                         let result = receive.await;
                         let _ = this.update(cx, |view, cx| {
                             if view.wireguard.scope.as_ref() != Some(&scope)
-                                || !currently_visible(view, cx)
                                 || !scope.current(view.controller.model.read(cx))
                             {
                                 return;
@@ -265,7 +238,7 @@ fn confirm(
                             view.wireguard.notice = match result {
                                 Ok(Ok(result)) => {
                                     if let Some(config) = result.configuration {
-                                        view.wireguard.config.borrow_mut().config = Some(config);
+                                        view.wireguard.config = Some(Arc::new(config));
                                         None
                                     } else {
                                         Some(t!("CB-wg-ui.receipt_only"))
@@ -314,7 +287,7 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
     if !currently_visible(view, cx)
         || view.controller.model.read(cx).store.sync != SyncState::Synced
         || view.wireguard.busy
-        || view.wireguard.config.borrow().config.is_none()
+        || view.wireguard.config.is_none()
     {
         return;
     }
@@ -334,12 +307,14 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
     view.wireguard.export = Some(cx.spawn(async move |this, cx| {
         let path = picker.await;
         let _ = this.update(cx, |view, cx| {
-            if !currently_visible(view, cx)
-                || view.wireguard.scope.as_ref() != Some(&scope)
+            if view.wireguard.scope.as_ref() != Some(&scope)
                 || !scope.current(view.controller.model.read(cx))
             {
-                // Reconciliation clears the slot and resets busy when the
-                // page or captured scope is no longer current.
+                return;
+            }
+            view.wireguard.busy = false;
+            if !currently_visible(view, cx) {
+                cx.notify();
                 return;
             }
             if view.controller.model.read(cx).store.sync != SyncState::Synced {
@@ -350,55 +325,39 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
             }
             match path {
                 Ok(Ok(Some(path))) => {
-                    let prepared =
-                        take_for_export(&path, &mut view.wireguard.config.borrow_mut().config);
-                    let (file, config) = match prepared {
-                        Ok(Some(value)) => value,
-                        Ok(None) => {
-                            view.wireguard.busy = false;
-                            cx.notify();
-                            return;
-                        }
-                        Err(error) => {
-                            view.wireguard.busy = false;
-                            view.wireguard.notice = Some(match error {
-                                ErrorKind::AlreadyExists => t!("CB-wg-ui.export_exists"),
-                                ErrorKind::Unsupported => t!("CB-wg-ui.export_private_permissions"),
-                                ErrorKind::PermissionDenied => t!("CB-wg-ui.export_permission"),
-                                ErrorKind::NotFound => t!("CB-wg-ui.export_missing_folder"),
-                                _ => t!("CB-wg-ui.export_open_failed"),
-                            });
-                            cx.notify();
-                            return;
-                        }
+                    let Some(config) = view.wireguard.config.clone() else {
+                        return;
                     };
-                    let owner = Rc::clone(&view.wireguard.config);
-                    let write = cx.background_executor().spawn(async move {
-                        write_config(file, config, PortalDeviceConfig::as_bytes)
-                    });
-                    // Once the new file has been opened at the user's chosen
-                    // destination, complete the approved write even if the page closes.
+                    view.wireguard.busy = true;
+                    let owner = Arc::downgrade(&config);
+                    let write = cx
+                        .background_executor()
+                        .spawn(async move { super::export::save(&path, config.as_bytes()) });
                     cx.spawn(async move |this, cx| {
                         let result = write.await;
                         let _ = this.update(cx, |view, cx| {
-                            if Rc::ptr_eq(&view.wireguard.config, &owner)
-                                && view.wireguard.scope.as_ref() == Some(&scope)
-                                && currently_visible(view, cx)
-                                && scope.current(view.controller.model.read(cx))
+                            if view
+                                .wireguard
+                                .config
+                                .as_ref()
+                                .is_some_and(|c| owner.ptr_eq(&Arc::downgrade(c)))
                             {
                                 view.wireguard.busy = false;
-                                view.wireguard.notice = Some(match result {
+                                view.wireguard.notice = Some(match result.map_err(|e| e.kind()) {
                                     Ok(()) => t!("CB-wg-ui.exported"),
-                                    Err(config) => {
-                                        // Restore the same disposable owner, not a copy.
-                                        // During a refresh the slot stays hidden until proof returns.
-                                        view.wireguard.config.borrow_mut().config = Some(config);
-                                        t!("CB-wg-ui.export_failed")
+                                    Err(ErrorKind::Unsupported) => {
+                                        t!("CB-wg-ui.export_private_permissions")
                                     }
+                                    Err(ErrorKind::PermissionDenied) => {
+                                        t!("CB-wg-ui.export_permission")
+                                    }
+                                    Err(ErrorKind::NotFound) => {
+                                        t!("CB-wg-ui.export_missing_folder")
+                                    }
+                                    Err(_) => t!("CB-wg-ui.export_failed"),
                                 });
                                 cx.notify();
                             }
-                            // Otherwise the failed result drops its disposable bytes.
                         });
                     })
                     .detach();
@@ -416,142 +375,40 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
     cx.notify();
 }
 
-/// Create a new file before transferring the one-time owner. A failed open
-/// leaves the original slot untouched. Generic over the owner so tests can
-/// use nonsecret bytes without exposing a PortalDeviceConfig constructor.
-fn take_for_export<T>(path: &Path, slot: &mut Option<T>) -> Result<Option<(File, T)>, ErrorKind> {
-    if slot.is_none() {
-        return Ok(None);
-    }
-    #[cfg(windows)]
-    let file = etd_sysfx_os::service::create_private_export(path);
-    #[cfg(not(windows))]
-    let file = {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        options.open(path)
-    };
-    let file = file.map_err(|error| error.kind())?;
-    Ok(slot.take().map(|config| (file, config)))
-}
-
-fn write_config<T>(mut file: File, config: T, bytes: impl FnOnce(&T) -> &[u8]) -> Result<(), T> {
-    if file
-        .write_all(bytes(&config))
-        .and_then(|()| file.sync_all())
-        .is_err()
-    {
-        // Only touch the just-created handle; never delete a name that may have changed.
-        let _ = file.set_len(0);
-        return Err(config);
-    }
-    Ok(())
-}
-
-const COLS: usize = 76;
-
-fn preview_rows(bytes: &[u8]) -> Option<usize> {
-    if bytes.len() > 65536
-        || bytes
-            .iter()
-            .any(|b| !matches!(b, b' '..=b'~' | b'\n' | b'\r'))
-    {
-        return None;
-    }
-    Some(
-        bytes
-            .split(|&b| b == b'\n')
-            .map(|line| line.len().div_ceil(COLS).max(1))
-            .sum(),
-    )
-}
-
-fn preview(slot: &Slot, scroll: &ScrollHandle, cx: &App) -> AnyElement {
-    let rows = slot
-        .borrow()
+fn preview(state: &WireGuardPageState, window: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(text) = state
         .config
         .as_ref()
-        .and_then(|c| preview_rows(c.as_bytes()));
-    let Some(rows) = rows else {
+        .and_then(|c| std::str::from_utf8(c.as_bytes()).ok())
+    else {
         return div()
             .child(t!("CB-wg-ui.export_to_view"))
             .into_any_element();
     };
-    let slot = Rc::clone(slot);
-    let area = div().child(
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
-                let data = slot.borrow();
-                if !data.visible {
-                    return;
-                }
-                let Some(config) = data.config.as_ref() else {
-                    return;
-                };
-                // Shape the public ASCII alphabet, never a line of configuration.
-                // Only the transient painted arrangement reveals the borrowed bytes.
-                let run = window.text_style().to_run(1);
-                let glyphs = (b' '..=b'~')
-                    .map(|b| {
-                        window.text_system().shape_line(
-                            (b as char).to_string().into(),
-                            px(13.),
-                            std::slice::from_ref(&run),
-                            None,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let cell = glyphs
-                    .iter()
-                    .map(|g| g.width())
-                    .fold(px(0.), |a, b| a.max(b));
-                let (mut x, mut y) = (0usize, 0usize);
-                for &b in config.as_bytes() {
-                    if b == b'\r' {
-                        continue;
-                    }
-                    if b == b'\n' {
-                        x = 0;
-                        y += 1;
-                        continue;
-                    }
-                    if x == COLS {
-                        x = 0;
-                        y += 1;
-                    }
-                    if let Some(glyph) = b.checked_sub(b' ').and_then(|i| glyphs.get(i as usize)) {
-                        let _ = glyph.paint(
-                            point(
-                                bounds.left() + cell * x as f32,
-                                bounds.top() + px(18.) * y as f32,
-                            ),
-                            px(18.),
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
-                    }
-                    x += 1;
-                }
-            },
-        )
-        .w(px(14. * COLS as f32))
-        .h(px(18. * rows as f32)),
-    );
-    scroll_viewer_horizontal("wireguard-config-preview", scroll, area, cx)
-        .aria_label(t!("CB-wg-ui.config_preview"))
-        .into_any_element()
+    let mut preview = state.preview.borrow_mut();
+    let field = preview.get_or_insert_with(|| {
+        cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(6)
+                .default_value(text.to_owned())
+        })
+    });
+    code_box_readonly(
+        "wireguard-config-preview",
+        t!("CB-wg-ui.config_preview"),
+        field,
+        TextStyle::Code,
+        true,
+        cx,
+    )
 }
 
 #[inline(never)]
-pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(super) fn render(
+    view: &MainView,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     if !currently_visible(view, cx) {
         return div().into_any_element();
     }
@@ -574,7 +431,7 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         return div().into_any_element();
     };
     let state = &view.wireguard;
-    let has_config = state.config.borrow().config.is_some();
+    let has_config = state.config.is_some();
     let locked = state.busy || has_config || pending(model, id);
     let mut body = div()
         .id("page-wireguard")
@@ -684,7 +541,32 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .gap_2()
                 .child(div().font_semibold().child(t!("CB-wg-ui.config_preview")))
                 .child(div().text_sm().child(t!("CB-wg-ui.one_time")))
-                .child(preview(&state.config, &state.preview_scroll, cx))
+                .child(preview(state, window, cx))
+                .child(action_button(
+                    "wireguard-copy",
+                    t!("CB-wg-ui.copy"),
+                    BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                    cx.listener(|view, _, _, cx| {
+                        let model = view.controller.model.read(cx);
+                        if currently_visible(view, cx)
+                            && model.store.sync == SyncState::Synced
+                            && view
+                                .wireguard
+                                .scope
+                                .as_ref()
+                                .is_some_and(|s| s.current(model))
+                            && let Some(text) = view
+                                .wireguard
+                                .config
+                                .as_ref()
+                                .and_then(|c| std::str::from_utf8(c.as_bytes()).ok())
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                            view.wireguard.notice = Some(t!("CB-wg-ui.copied"));
+                            cx.notify();
+                        }
+                    }),
+                ))
                 .child(action_button(
                     "wireguard-export",
                     t!("CB-wg-ui.export"),
@@ -778,59 +660,5 @@ mod tests {
             reason(ErrorCode::InvalidSpec, &["portal_device=unknown"]),
             t!("CB-wg-ui.invalid_configuration")
         );
-    }
-
-    #[test]
-    fn failed_open_keeps_the_owner_and_an_explicit_retry_writes_exact_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("existing.conf");
-        std::fs::write(&path, b"existing").unwrap();
-        let sample = b"public synthetic fixture\r\n";
-        let mut slot = Some(sample.to_vec());
-        assert!(matches!(
-            take_for_export(&path, &mut slot),
-            Err(ErrorKind::AlreadyExists)
-        ));
-        assert_eq!(slot.as_deref(), Some(sample.as_slice()));
-        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
-
-        let new = dir.path().join("new.conf");
-        let (file, config) = take_for_export(&new, &mut slot).unwrap().unwrap();
-        assert!(slot.is_none());
-        assert!(write_config(file, config, Vec::as_slice).is_ok());
-        assert_eq!(std::fs::read(&new).unwrap(), sample);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            assert_eq!(
-                std::fs::metadata(&new).unwrap().permissions().mode() & 0o077,
-                0
-            );
-        }
-    }
-
-    #[test]
-    fn failed_write_returns_the_same_owner_for_retry() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("readonly.conf");
-        std::fs::write(&path, b"").unwrap();
-        let file = File::open(&path).unwrap(); // deliberately not opened for writing
-        let config = b"public synthetic fixture".to_vec();
-        let address = config.as_ptr();
-        let config = write_config(file, config, Vec::as_slice).unwrap_err();
-        assert_eq!(config.as_ptr(), address);
-        let mut slot = Some(config);
-        let new = dir.path().join("retry.conf");
-        let (file, config) = take_for_export(&new, &mut slot).unwrap().unwrap();
-        assert!(write_config(file, config, Vec::as_slice).is_ok());
-        assert_eq!(std::fs::read(&new).unwrap(), b"public synthetic fixture");
-    }
-
-    #[test]
-    fn preview_is_bounded_and_uses_only_printable_ascii() {
-        assert_eq!(preview_rows(b"synthetic preview\nsecond line"), Some(2));
-        assert_eq!(preview_rows(&[b'x'; COLS + 1]), Some(2));
-        assert_eq!(preview_rows(b"\x01"), None);
-        assert_eq!(preview_rows(&vec![b'x'; 65537]), None);
     }
 }

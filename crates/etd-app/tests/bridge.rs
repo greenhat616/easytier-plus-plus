@@ -1732,6 +1732,7 @@ fn profile_failures_are_visible_and_never_overwrite_the_library() {
     profiles.fail_load(ProfileError::Corrupt("bad file".into()));
     let mut app = App::with(HostMode::Service, profiles);
     app.send(UserCommand::SaveProfile {
+        request_id: etd_client::new_request_id(),
         instance_id: InstanceId(id(1)),
         spec: SecretFreeSpec::new(NetworkSpec::default()),
     });
@@ -1742,18 +1743,44 @@ fn profile_failures_are_visible_and_never_overwrite_the_library() {
     let mut app = App::start(HostMode::Service);
     app.profiles.fail_save(ProfileError::Io("disk full".into()));
     let save = |n| UserCommand::SaveProfile {
+        request_id: etd_contract::RequestId(id(n)),
         instance_id: InstanceId(id(n)),
         spec: SecretFreeSpec::new(NetworkSpec::default()),
     };
     app.send(save(1));
     app.wait("save error", |_, s| {
+        assert!(s.saved_profile_request.is_none());
         s.profile_error
             .as_ref()
             .is_some_and(|e| e.contains("disk full"))
     });
     app.send(save(2));
-    app.wait("recovered", |_, s| s.profile_error.is_none());
+    app.wait("recovered", |_, s| {
+        s.profile_error.is_none() && s.saved_profile_request == Some(etd_contract::RequestId(id(2)))
+    });
     assert_eq!(app.profiles.profiles().len(), 2);
+    app.profiles.fail_save(ProfileError::Io("disk full".into()));
+    app.send(UserCommand::SaveProfile {
+        request_id: etd_contract::RequestId(id(3)),
+        instance_id: InstanceId(id(2)),
+        spec: SecretFreeSpec::new(NetworkSpec {
+            display_name: "later edit".into(),
+            ..Default::default()
+        }),
+    });
+    app.wait("second write failed", |_, s| {
+        s.profile_error.is_some()
+            && s.saved_profile_request == Some(etd_contract::RequestId(id(2)))
+            && s.profiles
+                .iter()
+                .any(|p| p.spec.display_name == "later edit")
+    });
+    assert!(
+        app.profiles
+            .profiles()
+            .iter()
+            .all(|p| p.spec.display_name != "later edit")
+    );
     app.exit();
 }
 
@@ -2001,6 +2028,7 @@ fn what_was_clicked_before_exit_is_still_done() {
     let mut app = App::connected(HostMode::User, &[RUNNING]);
     app.send(stop(1));
     app.send(UserCommand::SaveProfile {
+        request_id: etd_client::new_request_id(),
         instance_id: InstanceId(id(1)),
         spec: SecretFreeSpec::new(NetworkSpec::default()),
     });
@@ -2681,14 +2709,11 @@ fn extended_secret_choices_are_wire_only_and_capability_gated() {
 }
 
 #[test]
-fn batch_b_apply_requires_exact_proof_and_declares_acl_secret_only_on_wire() {
-    use etd_app::{AclSecretInput, pro::telemetry::LoadState};
+fn professional_apply_before_inventory_declares_acl_secret_only_on_wire() {
+    use etd_app::AclSecretInput;
     use etd_contract::{
         HostPhase, Negotiated,
-        v1::{
-            AclDeclaration, AclPolicy, CoreEntry, CoreSupport, DnsSpec, ListCoresResponse,
-            PortalSpec,
-        },
+        v1::{AclDeclaration, AclPolicy, DnsSpec, PortalSpec, StringList},
     };
     let mut app = App::start(HostMode::Service);
     let caps = [
@@ -2712,15 +2737,6 @@ fn batch_b_apply_requires_exact_proof_and_declares_acl_secret_only_on_wire() {
         })));
     app.host
         .update_snapshot(|snapshot| snapshot.default_core_version = "fake-profile".into());
-    app.host.set_cores(ListCoresResponse {
-        default_version: "fake-profile".into(),
-        cores: vec![CoreEntry {
-            version: "fake-profile".into(),
-            support: CoreSupport::Profiled as i32,
-            config_capabilities: caps[2..].iter().map(|cap| (*cap).to_owned()).collect(),
-            ..Default::default()
-        }],
-    });
     app.connect(HostMode::Service);
     let synthetic = etd_app::new_instance_id().0;
     let mut draft = ApplyDraft::create(
@@ -2758,28 +2774,19 @@ fn batch_b_apply_requires_exact_proof_and_declares_acl_secret_only_on_wire() {
         draft.spec.get().vpn_portal.as_ref().unwrap().key_generation,
         0
     );
-    app.send(UserCommand::Apply(Box::new(draft.clone())));
-    app.wait_operation(0, "no exact inventory", |status| {
-        *status == OperationStatus::ConfigRejected(etd_app::ConfigRejection::CatalogUnavailable)
-    });
-    assert!(app.host.mutations().is_empty());
-    app.send(UserCommand::LoadCores);
-    app.wait("core inventory", |_, s| {
-        matches!(s.cores, LoadState::Loaded(_))
-    });
     assert!(etd_contract::configuration_secrets(draft.spec.get()).is_empty());
     assert!(!format!("{draft:?}").contains(&synthetic));
     let mut missing_secret = draft.clone();
     missing_secret.extended_secrets.acl.clear();
     app.send(UserCommand::Apply(Box::new(missing_secret)));
-    app.wait_operation(1, "ACL group 1 needs a secret", |status| {
+    app.wait_operation(0, "ACL group 1 needs a secret", |status| {
         *status
             == OperationStatus::ConfigRejected(etd_app::ConfigRejection::AclSecretRequired {
                 group: 1,
             })
     });
     app.send(UserCommand::Apply(Box::new(draft)));
-    app.wait_operation(2, "accepted", accepted);
+    app.wait_operation(1, "accepted", accepted);
     let calls = app.host.mutations();
     let [HostCall::Apply(request)] = calls.as_slice() else {
         panic!("one Apply");
@@ -2962,11 +2969,8 @@ fn batch_b_acl_can_be_cleared_without_kernel_proof_but_requires_marker() {
         .spec
         .declare_understood_capabilities(&[capability::CONFIG_ACL]);
     app.send(UserCommand::Apply(Box::new(retained)));
-    app.wait_operation(0, "unsupported retained ACL", |status| {
-        *status
-            == OperationStatus::ConfigRejected(ConfigRejection::UnsupportedRow(
-                capability::CONFIG_ACL.into(),
-            ))
+    app.wait_operation(0, "retained ACL still requires a secret choice", |status| {
+        *status == OperationStatus::ConfigRejected(ConfigRejection::AclSecretRequired { group: 1 })
     });
     spec.acl = None;
     let mut clear = ApplyDraft::create(spec, SecretInput::Keep);

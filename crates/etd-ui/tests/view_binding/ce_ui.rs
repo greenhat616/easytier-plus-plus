@@ -545,7 +545,7 @@ fn typed_import_failure_and_revocation_cancel_preview(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn export_is_explicit_new_file_and_preserves_preview_on_open_failure(cx: &mut TestAppContext) {
+fn export_copies_reviewed_text_and_replaces_only_after_confirmation(cx: &mut TestAppContext) {
     let f = fixtures();
     let h = harness(cx, f.baseline, true);
     cx.update_window(h.window, |_, w, cx| {
@@ -564,10 +564,15 @@ fn export_is_explicit_new_file_and_preserves_preview_on_open_failure(cx: &mut Te
     cx.update_window(h.window, |_, w, cx| {
         assert!(w.find("toml-export-preview").visible());
         assert!(w.find("toml-export-omitted").visible());
+        w.click("toml-transfer-secondary", cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(expected.as_str())
+        );
         w.click("toml-transfer-primary", cx);
     })
     .unwrap();
-    cx.simulate_new_path_selection(|_| Some(old.clone()));
+    cx.simulate_new_path_selection(|_| Some(dir.path().join("missing").join("network.toml")));
     cx.run_until_parked();
     cx.update_window(h.window, |_, w, cx| {
         w.render_frame(cx);
@@ -577,7 +582,7 @@ fn export_is_explicit_new_file_and_preserves_preview_on_open_failure(cx: &mut Te
     })
     .unwrap();
     assert_eq!(std::fs::read(&old).unwrap(), b"existing");
-    let new = dir.path().join("new.toml");
+    let new = old;
     cx.simulate_new_path_selection(|_| Some(new.clone()));
     cx.run_until_parked();
     cx.update_window(h.window, |_, w, cx| {

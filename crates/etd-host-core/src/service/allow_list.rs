@@ -22,7 +22,7 @@ impl Platform {
 
 const NO_ADMIN: &str = "The allow list must retain at least one administrator";
 const SEED_ADMIN: &str = "The built-in administrator entries must retain Administrator access";
-const BROAD_ROLE: &str = "All-users principals can only have Viewer access";
+const BROAD_ROLE: &str = "The selected group cannot have this role";
 
 fn principal(entry: &AllowEntry) -> Option<&Id> {
     entry.principal.as_ref()?.id.as_ref()
@@ -38,12 +38,13 @@ fn required_admin(entries: &[AllowEntry], matches: impl Fn(&Id) -> bool) -> bool
         && rows.all(|entry| entry.role() == Role::Admin)
 }
 
-fn broad_principal(platform: Platform, id: &Id) -> bool {
+fn forbidden(platform: Platform, id: &Id, role: Role) -> bool {
     match (platform, id) {
         (Platform::Windows, Id::WindowsUserSid(sid) | Id::WindowsGroupSid(sid)) => {
-            ["S-1-1-0", "S-1-5-11", "S-1-5-32-545"]
-                .iter()
-                .any(|broad| sid.eq_ignore_ascii_case(broad))
+            sid.eq_ignore_ascii_case("S-1-1-0")
+                || (role == Role::Admin
+                    && (sid.eq_ignore_ascii_case("S-1-5-11")
+                        || sid.eq_ignore_ascii_case("S-1-5-32-545")))
         }
         // macOS has a built-in everyone group. Linux group IDs are local
         // assignments, not a portable all-users identity.
@@ -77,7 +78,7 @@ pub(super) fn validate(platform: Platform, entries: &[AllowEntry]) -> Result<(),
     }
     if entries.iter().any(|entry| {
         matches!(entry.role(), Role::Control | Role::Admin)
-            && principal(entry).is_some_and(|id| broad_principal(platform, id))
+            && principal(entry).is_some_and(|id| forbidden(platform, id, entry.role()))
     }) {
         return Err(BROAD_ROLE);
     }
@@ -156,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_all_users_principals_can_only_view() {
+    fn windows_users_can_control_but_everyone_can_only_view() {
         for sid in ["s-1-1-0", "S-1-5-11", "s-1-5-32-545"] {
             for id in [
                 Id::WindowsUserSid(sid.into()),
@@ -165,11 +166,12 @@ mod tests {
                 for role in [Role::Viewer, Role::Control, Role::Admin] {
                     let mut entries = windows_seeds();
                     entries.push(entry(id.clone(), role));
-                    let expected = if role == Role::Viewer {
-                        Ok(())
-                    } else {
-                        Err(BROAD_ROLE)
-                    };
+                    let expected =
+                        if role == Role::Viewer || (role == Role::Control && sid != "s-1-1-0") {
+                            Ok(())
+                        } else {
+                            Err(BROAD_ROLE)
+                        };
                     assert_eq!(validate(Platform::Windows, &entries), expected);
                 }
             }

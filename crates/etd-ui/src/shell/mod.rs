@@ -88,7 +88,6 @@ impl MainView {
             if let Some(review) = &mut view.purge_review {
                 review.observe(model);
             }
-            view.editor.reconcile_secret_capabilities(&model.store);
             view.wireguard.reconcile(
                 model,
                 view.controller.pro_page_visible(Section::Instances, cx),
@@ -248,7 +247,6 @@ impl MainView {
         if !model.can_apply_editor(self.editor.editing_instance.as_ref()) {
             return;
         }
-        self.editor.reconcile_secret_capabilities(&model.store);
         self.cancel_live_review();
         let host_spec = self
             .editor
@@ -258,15 +256,10 @@ impl MainView {
             .and_then(|entry| entry.desired.as_ref())
             .and_then(|desired| desired.spec.clone());
         let tun_available = model.store.has_capability(capability::TUN);
-        let available_caps = etd_app::pro::fields::available_config_capabilities(&model.store);
-        match self.editor.build_draft(
-            desired,
-            host_spec.as_ref(),
-            tun_available,
-            &available_caps,
-            window,
-            cx,
-        ) {
+        match self
+            .editor
+            .collect_draft(desired, host_spec.as_ref(), tun_available, cx)
+        {
             Ok(draft) => {
                 let id = draft.instance_id.clone();
                 if !self
@@ -277,26 +270,24 @@ impl MainView {
                     cx.notify();
                     return;
                 }
-                if self.editor.editing_instance.is_some() {
-                    self.controller.select_instance(Some(id), cx);
-                } else {
-                    self.controller.model.update(cx, |m, cx| {
-                        m.new_editor_previous = m
-                            .store
-                            .operations
-                            .iter()
-                            .rev()
-                            .find(|op| {
-                                op.instance.as_ref() == Some(&id)
-                                    && op.kind == etd_app::OperationKind::Apply
-                            })
-                            .map(|op| op.request_id.clone());
-                        m.new_editor_pending = true;
-                        m.new_editor_observed = None;
-                        m.apply_field_rejections.remove(&id);
-                        cx.notify();
-                    });
-                }
+                self.editor.validation_error = None;
+                self.controller.model.update(cx, |m, cx| {
+                    m.new_editor_id = Some(id.clone());
+                    m.new_editor_previous = m
+                        .store
+                        .operations
+                        .iter()
+                        .rev()
+                        .find(|op| {
+                            op.instance.as_ref() == Some(&id)
+                                && op.kind == etd_app::OperationKind::Apply
+                        })
+                        .map(|op| op.request_id.clone());
+                    m.new_editor_pending = true;
+                    m.new_editor_observed = None;
+                    m.apply_field_rejections.remove(&id);
+                    cx.notify();
+                });
             }
             Err(error) => {
                 self.editor.validation_error = Some(error);
@@ -323,17 +314,19 @@ impl MainView {
             .map(|p| &p.spec);
         match self.editor.profile_spec(existing, cx) {
             Ok((instance_id, spec)) => {
+                let request_id = etd_client::new_request_id();
                 if !self.controller.try_send_command(UserCommand::SaveProfile {
-                    instance_id: instance_id.clone(),
+                    request_id: request_id.clone(),
+                    instance_id,
                     spec,
                 }) {
                     self.editor.validation_error = Some(t!("UI3-shell.save_local_failed").into());
                     cx.notify();
                     return;
                 }
-                self.editor.clear_secret(window, cx);
+                self.editor.track_local_save(request_id, cx);
                 self.editor.validation_error = None;
-                self.controller.select_instance(Some(instance_id), cx);
+                cx.notify();
             }
             Err(error) => {
                 self.editor.validation_error = Some(error);
@@ -522,7 +515,7 @@ impl Render for MainView {
                 .update(cx, |m, _| m.clear_new_editor());
         }
         let model = self.controller.model.read(cx);
-        self.editor.reconcile_secret_capabilities(&model.store);
+        self.editor.finish_local_save(&model.store);
         self.wireguard.reconcile(
             model,
             self.controller.pro_page_visible(Section::Instances, cx),

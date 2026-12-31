@@ -223,7 +223,7 @@ fn losing_live_capability_removes_confirm(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn unproved_saved_console_level_can_only_be_cleared_explicitly(cx: &mut TestAppContext) {
+fn saved_console_level_can_be_edited_and_cleared_without_inventory(cx: &mut TestAppContext) {
     let mut s = store();
     let negotiated = s.negotiated.as_mut().unwrap();
     negotiated
@@ -239,23 +239,8 @@ fn unproved_saved_console_level_can_only_be_cleared_explicitly(cx: &mut TestAppC
     h.push_store(s, cx);
     cx.update_window(h.window, |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.try_find("editor-console-log-level").is_none());
-        assert!(
-            w.find("editor-current-console_log_level")
-                .label()
-                .unwrap()
-                .contains("Debug")
-        );
-        w.click("editor-submit-save", cx);
-    })
-    .unwrap();
-    assert!(
-        !h.drain_commands()
-            .iter()
-            .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
-    );
-    cx.update_window(h.window, |_, w, cx| {
-        click_scrolled(w, SCROLL, "editor-console-log-level-clear", cx);
+        click_scrolled(w, SCROLL, "editor-console-log-level", cx);
+        w.click("editor-console-log-level-item-0", cx);
         w.click("editor-submit-save", cx);
     })
     .unwrap();

@@ -221,7 +221,7 @@ impl ListMotion {
     }
 }
 
-/// The verified connection and selected core that own the write-only inputs.
+/// The verified connection and selected core for a live change review.
 #[derive(PartialEq, Eq)]
 struct SecretScope {
     generation: Option<u64>,
@@ -249,6 +249,13 @@ impl SecretScope {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveTarget {
+    Local,
+    KeepIdentity,
+    ReplaceIdentity,
+}
+
 /// The unsaved form owns all input buffers. Only its scrubbed spec enters the store.
 pub struct NetworkEditorState {
     pub editing_instance: Option<InstanceId>,
@@ -259,12 +266,13 @@ pub struct NetworkEditorState {
     pub(super) host_backed: bool,
     original: NetworkSpec,
     draft_baseline: Vec<SharedString>,
+    local_save: Option<dirty::LocalSave>,
+    local_saved: bool,
     draft_observers: dirty::DraftObservers,
     extended: extended::ExtendedEditor,
     dns: dns::DnsEditor,
     wireguard: wireguard::WireGuardEditor,
     wg_host_issue: Option<wireguard::HostIssue>,
-    secret_scope: Option<SecretScope>,
     text: BTreeMap<&'static str, Entity<InputState>>,
     toggles: BTreeMap<&'static str, bool>,
     pub(super) peers: Vec<EndpointRow>,
@@ -367,12 +375,13 @@ impl NetworkEditorState {
             validation_error: None,
             original: NetworkSpec::default(),
             draft_baseline: Vec::new(),
+            local_save: None,
+            local_saved: false,
             draft_observers: Default::default(),
             extended: extended::ExtendedEditor::load(&NetworkSpec::default(), window, cx),
             dns: dns::DnsEditor::load(None, window, cx),
             wireguard: wireguard::WireGuardEditor::load(None, window, cx),
             wg_host_issue: None,
-            secret_scope: None,
             text: BTreeMap::new(),
             toggles: BTreeMap::new(),
             peers: Vec::new(),
@@ -438,6 +447,8 @@ impl NetworkEditorState {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.local_save = None;
+        self.local_saved = false;
         self.editing_instance = id;
         self.new_draft_id = new_instance_id();
         self.host_backed = host_backed;
@@ -553,39 +564,6 @@ impl NetworkEditorState {
         self.capture_draft_baseline(cx);
     }
 
-    pub(crate) fn reconcile_secret_capabilities(&mut self, store: &etd_app::StateStore) {
-        use etd_app::{SyncState, pro::telemetry::LoadState};
-        let scope = SecretScope::current(store);
-        if scope.is_none() || scope != self.secret_scope {
-            self.extended.clear_secrets();
-            self.acl.clear_secrets();
-            self.secret_scope = scope;
-        }
-        if self.secret_scope.is_none() {
-            return;
-        }
-        // A resync or inventory read temporarily locks the controls. Keep the
-        // buffers only within this same verified connection and core, and
-        // still clear any capability explicitly removed from Welcome.
-        let caps = if store.sync == SyncState::Stale || matches!(store.cores, LoadState::Loading) {
-            if store.has_capability(etd_contract::capability::INSTANCES) {
-                store
-                    .negotiated
-                    .as_ref()
-                    .map(|welcome| welcome.capabilities.iter().map(String::as_str).collect())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        } else {
-            etd_app::pro::fields::available_config_capabilities(store)
-        };
-        self.extended.clear_unavailable(&caps);
-        if !caps.contains(&etd_contract::capability::CONFIG_ACL) {
-            self.acl.clear_secrets();
-        }
-    }
-
     pub(crate) fn show_access_section(&self) {
         if let Some(index) = groups().iter().position(|(id, _, _)| *id == "editor-acl") {
             // The basic card is the scroll container's first section.
@@ -613,23 +591,12 @@ impl NetworkEditorState {
     }
 
     pub(crate) fn profile_spec(
-        &self,
+        &mut self,
         existing: Option<&NetworkSpec>,
         cx: &App,
     ) -> Result<(InstanceId, SecretFreeSpec), String> {
         let mut spec = self.collect_spec(existing, cx)?;
-        if self.acl.cleared {
-            spec.acl = None;
-        }
-        if self.dns.cleared {
-            spec.dns = None;
-        }
-        if let Some(level) = self.log_level {
-            spec.console_log_level = level;
-        }
-        if self.wireguard.cleared {
-            spec.vpn_portal = None;
-        }
+        self.collect_settings(&mut spec, SaveTarget::Local, true, cx)?;
         Ok((
             self.editing_instance
                 .clone()
@@ -732,22 +699,6 @@ impl NetworkEditorState {
         Ok(spec)
     }
 
-    /// First Apply never keeps a secret for an instance absent from the host.
-    pub fn build_draft(
-        &mut self,
-        desired: Desired,
-        host_spec: Option<&NetworkSpec>,
-        tun_available: bool,
-        available_caps: &[&str],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<ApplyDraft, String> {
-        let draft = self.collect_draft(desired, host_spec, tun_available, available_caps, cx)?;
-        self.clear_secret(window, cx);
-        self.validation_error = None;
-        Ok(draft)
-    }
-
     fn portal_has_secret(&self, stored: Option<&NetworkSpec>, cx: &App) -> bool {
         match self.secret.mode() {
             SecretMode::Keep => {
@@ -765,57 +716,49 @@ impl NetworkEditorState {
         }
     }
 
-    fn collect_draft(
+    fn collect_settings(
+        &mut self,
+        clean: &mut NetworkSpec,
+        target: SaveTarget,
+        has_secret: bool,
+        cx: &App,
+    ) -> Result<etd_app::ExtendedSecretInputs, String> {
+        if let Some(level) = self.log_level {
+            clean.console_log_level = level;
+        }
+        self.dns.collect(clean, cx)?;
+        let mut secrets = self.extended.collect(clean, target, cx)?;
+        if self.acl.cleared {
+            clean.acl = None;
+        } else if self.acl.present {
+            let (policy, choices) = self.acl.collect(target, cx)?;
+            clean.acl = policy;
+            secrets.acl = choices;
+        }
+        self.wireguard.collect(clean, has_secret, cx)?;
+        if clean.proxy_networks.is_none() {
+            clean.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
+        }
+        Ok(secrets)
+    }
+
+    pub(crate) fn collect_draft(
         &mut self,
         desired: Desired,
         host_spec: Option<&NetworkSpec>,
         tun_available: bool,
-        available_caps: &[&str],
         cx: &App,
     ) -> Result<ApplyDraft, String> {
-        if let Some(rows) = extended_apply_locked_rows(&self.original, host_spec) {
-            let rows = rows
-                .into_iter()
-                .filter(|row| {
-                    let Availability::Core(cap) = row.availability else {
-                        return false;
-                    };
-                    !available_caps.contains(&cap)
-                        && !(cap == etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL
-                            && self.log_level == Some(None))
-                        && !(cap == etd_contract::capability::CONFIG_ACL && self.acl.cleared)
-                        && !(cap == etd_contract::capability::CONFIG_DNS && self.dns.cleared)
-                        && !(cap == etd_contract::capability::CONFIG_VPN_PORTAL
-                            && self.wireguard.cleared)
-                })
-                .collect::<Vec<_>>();
-            if !rows.is_empty() {
-                let settings = rows
-                    .into_iter()
-                    .map(field_label)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(t!("UI3-editor.extended_apply_locked", settings = settings));
-            }
-        }
         let instance_id = self
             .editing_instance
             .clone()
             .unwrap_or_else(|| self.new_draft_id.clone());
         let mut clean = self.collect_spec(host_spec, cx)?;
-        if let Some(level) = self.log_level {
-            if self.host_backed
-                && self.original.console_log_level
-                    != host_spec.and_then(|spec| spec.console_log_level)
-            {
-                return Err(t!("error.revision_conflict").into());
-            }
-            if level.is_some()
-                && !available_caps.contains(&etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL)
-            {
-                return Err(t!("CA-ui.awaiting_verification").into());
-            }
-            clean.console_log_level = level;
+        if self.log_level.is_some()
+            && self.host_backed
+            && self.original.console_log_level != host_spec.and_then(|spec| spec.console_log_level)
+        {
+            return Err(t!("error.revision_conflict").into());
         }
         if !tun_available {
             clean.no_tun = true;
@@ -823,30 +766,21 @@ impl NetworkEditorState {
         let same_identity = self.host_backed
             && host_spec.is_some_and(|current| current.network_name == clean.network_name)
             && self.secret.mode() == SecretMode::Keep;
-        self.dns.collect(&mut clean, available_caps, cx)?;
-        let mut extended_secrets =
-            self.extended
-                .collect(&mut clean, available_caps, same_identity, cx)?;
         if self.host_backed && host_spec.and_then(|s| s.acl.as_ref()) != self.original.acl.as_ref()
         {
             return Err(t!("CB-acl.changed").into());
         }
-        if self.acl.cleared {
-            clean.acl = None;
-        } else if self.acl.present {
-            if !available_caps.contains(&etd_contract::capability::CONFIG_ACL) {
-                return Err(t!("CA-ui.awaiting_verification").into());
-            }
-            let (policy, secrets) = self.acl.collect(same_identity, cx)?;
-            clean.acl = policy;
-            extended_secrets.acl = secrets;
-        }
-        let has_secret = self.portal_has_secret(host_spec, cx);
-        self.wireguard
-            .collect(&mut clean, available_caps, has_secret, cx)?;
-        if clean.proxy_networks.is_none() {
-            clean.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
-        }
+        let target = if same_identity {
+            SaveTarget::KeepIdentity
+        } else {
+            SaveTarget::ReplaceIdentity
+        };
+        let extended_secrets = self.collect_settings(
+            &mut clean,
+            target,
+            self.portal_has_secret(host_spec, cx),
+            cx,
+        )?;
         let mut needed = etd_contract::configured_capabilities(&clean);
         if self.acl.cleared {
             needed.push(etd_contract::capability::CONFIG_ACL);
@@ -968,10 +902,7 @@ pub(super) fn field_label(row: &FieldRow) -> &'static str {
         "field.dhcp" => t!("UI3-editor.field.dhcp"),
         "field.dhcp_ipv4_cidr" => t!("UI3-editor.field.dhcp_ipv4_cidr"),
         "field.ipv6_cidr" => t!("UI3-editor.field.ipv6_cidr"),
-        "field.dhcpv6" => t!("UI3-editor.field.dhcpv6"),
         "field.public_ipv6_provider" => t!("UI3-editor.field.public_ipv6_provider"),
-        "field.ipv6_public_addr_auto" => t!("UI3-editor.field.ipv6_public_addr_auto"),
-        "field.ipv6_public_addr_prefix" => t!("UI3-editor.field.ipv6_public_addr_prefix"),
         "field.mtu" => t!("UI3-editor.field.mtu"),
         "field.peers" => t!("UI3-editor.field.peers"),
         "field.listeners" => t!("UI3-editor.field.listeners"),
@@ -981,11 +912,9 @@ pub(super) fn field_label(row: &FieldRow) -> &'static str {
         "field.stun_servers" => t!("UI3-editor.field.stun_servers"),
         "field.stun_servers_v6" => t!("UI3-editor.field.stun_servers_v6"),
         "field.tcp_stun_servers" => t!("UI3-editor.field.tcp_stun_servers"),
-        "field.socket_mark" => t!("UI3-editor.field.socket_mark"),
         "field.bind_device" => t!("UI3-editor.field.bind_device"),
         "field.proxy_cidrs" => t!("UI3-editor.field.proxy_cidrs"),
         "field.proxy_networks" => t!("UI3-editor.field.proxy_networks"),
-        "field.proxy_forward_by_system" => t!("UI3-editor.field.proxy_forward_by_system"),
         "field.manual_routes" => t!("UI3-editor.field.manual_routes"),
         "field.exit_nodes" => t!("UI3-editor.field.exit_nodes"),
         "field.enable_exit_node" => t!("UI3-editor.field.enable_exit_node"),
@@ -997,7 +926,6 @@ pub(super) fn field_label(row: &FieldRow) -> &'static str {
         "field.magic_dns_records" => t!("UI3-editor.field.magic_dns_records"),
         "field.vpn_portal" => t!("UI3-editor.field.vpn_portal"),
         "field.vpn_portal_listen" => t!("UI3-editor.field.vpn_portal_listen"),
-        "field.vpn_portal_private_key" => t!("UI3-editor.field.vpn_portal_private_key"),
         "field.vpn_portal_clients" => t!("UI3-editor.field.vpn_portal_clients"),
         "field.acl" => t!("UI3-editor.field.acl"),
         "field.tcp_whitelist" => t!("UI3-editor.field.tcp_whitelist"),
@@ -1091,24 +1019,6 @@ fn editor_label(row: &FieldRow, view: &MainView, cx: &App) -> &'static str {
     } else {
         field_label(row)
     }
-}
-
-fn extended_apply_locked_rows(
-    original: &NetworkSpec,
-    host_spec: Option<&NetworkSpec>,
-) -> Option<Vec<&'static FieldRow>> {
-    let original_caps = etd_contract::configured_capabilities(original);
-    let current_caps = host_spec
-        .map(etd_contract::configured_capabilities)
-        .unwrap_or_default();
-    if original_caps.is_empty() && current_caps.is_empty() {
-        return None;
-    }
-    Some(FIELDS.iter().filter(|row| {
-        matches!(row.availability, Availability::Core(cap) if original_caps.contains(&cap) || current_caps.contains(&cap))
-            && (locked_value(original, row.id).is_some_and(|(_, active)| active)
-                || host_spec.and_then(|spec| locked_value(spec, row.id)).is_some_and(|(_, active)| active))
-    }).collect())
 }
 
 // Only typed, non-secret values are displayed. Write-only fields expose presence
@@ -1318,17 +1228,7 @@ fn locked_value(spec: &NetworkSpec, id: &str) -> Option<(String, bool)> {
 
 pub(super) fn locked_reason(row: &FieldRow, view: &MainView, cx: &App) -> Option<&'static str> {
     match row.availability {
-        Availability::Locked => Some(t!("UI3-editor.lock_contract")),
-        Availability::Core(_) if is_local(view, cx) => Some(t!("CA-ui.awaiting_verification")),
-        Availability::Core(_) => {
-            let store = &view.controller.model.read(cx).store;
-            (row.state(
-                store,
-                etd_app::pro::fields::selected_config_core(store),
-                &[],
-            ) != FieldState::Available)
-                .then(|| t!("CA-ui.awaiting_verification"))
-        }
+        Availability::Core(_) => None,
         _ if is_local(view, cx) => None,
         _ => {
             let store = &view.controller.model.read(cx).store;
@@ -1809,6 +1709,17 @@ pub fn render_editor(
                 .as_ref()
                 .map(|error| render_validation_error(error, cx)),
         )
+        .children(
+            (local && view.editor.local_saved && !view.editor.has_unsaved_changes(cx)).then(|| {
+                FluentInfoBar::new(
+                    "editor-local-saved",
+                    InfoSeverity::Success,
+                    t!("UI3-editor.local_saved"),
+                )
+                .status()
+                .render(cx)
+            }),
+        )
         .children(composer)
         .children(top_toc)
         .child(form)
@@ -2018,7 +1929,7 @@ mod tests {
     }
 
     #[test]
-    fn every_configured_capability_names_a_setting_in_the_apply_refusal() {
+    fn every_configured_capability_names_an_editor_setting() {
         use etd_contract::{
             capability::*,
             v1::{SecureMode, secure_mode::KeySource},
@@ -2083,8 +1994,6 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(covered, registered);
 
-        let empty = NetworkSpec::default();
-        assert!(extended_apply_locked_rows(&empty, None).is_none());
         for (cap, spec) in cases {
             let configured = etd_contract::configured_capabilities(&spec);
             // Selecting a credential necessarily also selects secure mode.
@@ -2096,17 +2005,12 @@ mod tests {
                     vec![cap]
                 }
             );
-            for rows in [
-                extended_apply_locked_rows(&spec, None).unwrap(),
-                extended_apply_locked_rows(&empty, Some(&spec)).unwrap(),
-            ] {
-                assert!(
-                    rows.iter()
-                        .any(|row| row.availability == Availability::Core(cap)
-                            && !field_label(row).is_empty()),
-                    "{cap} names no setting"
-                );
-            }
+            assert!(
+                FIELDS
+                    .iter()
+                    .any(|row| row.availability == Availability::Core(cap)
+                        && !field_label(row).is_empty())
+            );
         }
     }
 

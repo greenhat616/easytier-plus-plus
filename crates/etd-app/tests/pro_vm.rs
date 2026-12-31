@@ -240,10 +240,7 @@ fn field_registry_is_unique_and_intersects_exact_profile_capabilities() {
         row.state(&store, Some(&core), &[capability::CONFIG_UDP_FEC.into()]),
         FieldState::RejectedByHost
     );
-    assert_eq!(
-        field("dhcpv6").unwrap().state(&store, Some(&core), &[]),
-        FieldState::LockedInThisVersion
-    );
+    assert!(field("dhcpv6").is_none());
     assert_eq!(
         field("magic_dns")
             .unwrap()

@@ -12,7 +12,6 @@ use crate::{
 use etd_app::{
     ApplyDraft, SecretInput, StateStore, UserCommand,
     pro::{
-        fields::available_config_capabilities,
         runtime::{
             RuntimeChangeState, RuntimeField, RuntimePreviewState, RuntimePreviewUnavailable,
             runtime_preview_available,
@@ -98,7 +97,6 @@ fn draft(view: &mut MainView, cx: &App) -> Result<ApplyDraft, String> {
         Desired::Unspecified,
         spec,
         store.has_capability(capability::TUN),
-        &available_config_capabilities(store),
         cx,
     )
 }
@@ -128,7 +126,6 @@ fn check(view: &mut MainView, w: &mut Window, cx: &mut Context<MainView>) {
     {
         return;
     }
-    view.editor.reconcile_secret_capabilities(&model.store);
     let Ok(proposed) =
         draft(view, cx).inspect_err(|e| view.editor.validation_error = Some(e.clone()))
     else {
@@ -174,7 +171,6 @@ fn confirm(view: &mut MainView, key: u64, cx: &mut Context<MainView>) {
     if !view.editor_is_current(cx) || !view.editor.host_backed || !model.can_apply_editor(id) {
         return;
     }
-    view.editor.reconcile_secret_capabilities(&model.store);
     let proposed = draft(view, cx).ok();
     let store = &view.controller.model.read(cx).store;
     let current = proposed.filter(|d| {

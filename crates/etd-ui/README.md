@@ -173,8 +173,8 @@ otherwise first run. Removal is explicitly confirmed and executed through the pr
 installed host with platform authorization. Failures retain service state in the UI
 and show a diagnostic with Details.
 
-The Magic DNS editor exposes custom domains, zones and A/AAAA/CNAME records only
-when both the background service and exact selected kernel prove `config.dns`.
+The Magic DNS editor supports custom domains, zones and A/AAAA/CNAME records
+even while offline or waiting for the kernel list.
 Empty zone cache time means no caching; an empty record cache time inherits the zone.
 The form offers 300 seconds, warns about suffix-wide routing and restart, and reports
 located validation failures without echoing opaque host diagnostics. Removing an
@@ -186,8 +186,9 @@ one opens its overview. The pane also shows saved profiles, the Simple-mode room
 network status and peer counts when available. At narrow widths, Back returns
 to the list. Host logs and cleanup reports are separate destinations; available
 pages follow the host capabilities and role. With the host offline, Save locally
-writes a secret-free profile on this computer. Reconnecting does not apply it
-to the host. A saved-only profile can also be edited or deleted offline. The title-bar status opens details
+writes a secret-free profile on this computer. The editor stays open and keeps
+password input in memory for a later Apply. A rejected Apply retains the draft.
+Reconnecting does not apply it to the host. A saved-only profile can also be edited or deleted offline. The title-bar status opens details
 for the current connection. Viewer and diagnostic sessions expose read-only
 controls. Switching modes preserves the running networks and their host.
 Both Settings pages include an About section with the application version, short Git
@@ -202,10 +203,10 @@ service details, host logs, service removal, start at login and the existing Sim
 mode member notification preference. It also shows how closing the window behaves
 with the current tray. Viewers can change the local theme and language. Changes to the service access list and clearing all data require confirmation on
 the same host session. The access review protects seeded administrators, requires
-at least one administrator and limits all-users groups to view-only access.
+at least one administrator and allows explicit Control for Windows Users and Authenticated Users.
+Windows Everyone and macOS everyone remain view-only.
 
-The professional editor opens access rules when the service and selected kernel
-both advertise support. Each direction has one chain. Rules run from highest to
+The professional editor also allows offline editing of access rules. Each direction has one chain. Rules run from highest to
 lowest priority, and moving a rule swaps the priorities of adjacent rules.
 New rules start disabled.
 Group declarations have write-only secrets. Imported groups and a changed
@@ -223,6 +224,11 @@ service connection or configuration revision requires a new check. The editor
 shows acceptance immediately and reports that the change took effect only after
 the running network confirms it. The network Logs tab shows the saved console
 log level and the level reported by the current kernel separately.
+
+The WireGuard tab keeps its selectable device configuration across tab changes
+within the same authorized network and device. Copy puts private credentials
+on the clipboard. WireGuard and portable TOML exports replace the file chosen
+in the save dialog only after a private temporary file has been written.
 
 The professional Overview shows the selected network’s state, virtual addresses and
 cumulative traffic. Its five-minute chart uses intervals measured while that network

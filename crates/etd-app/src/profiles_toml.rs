@@ -6,7 +6,7 @@
 //! the next save. Error messages never quote file content for the same
 //! reason.
 //!
-//! Layouts: version 3 adds Batch B rows; version 2 adds the 1.1 rows. Legacy-only libraries
+//! Layouts: version 4 adds the console log level. Version 3 adds Batch B rows; version 2 adds the 1.1 rows. Legacy-only libraries
 //! still use version 1. A file without a `version` key is the
 //! pre-versioning layout (version 0); it is migrated in memory on load and
 //! rewritten by the next save. A file from a newer version, or one that does
@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const PROFILE_SCHEMA_VERSION: u32 = 3;
+pub const PROFILE_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone)]
 pub struct TomlProfileStore {
@@ -143,11 +143,13 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn library_version(profiles: &[Profile]) -> u32 {
-    if profiles
+    if profiles.iter().any(|p| p.spec.console_log_level.is_some()) {
+        PROFILE_SCHEMA_VERSION
+    } else if profiles
         .iter()
         .any(|p| p.spec.acl.is_some() || p.spec.vpn_portal.is_some() || p.spec.dns.is_some())
     {
-        PROFILE_SCHEMA_VERSION
+        3
     } else if profiles
         .iter()
         .any(|p| !configured_capabilities(&p.spec).is_empty())
@@ -209,7 +211,7 @@ fn parse(text: &str) -> Result<Vec<Profile>, ProfileError> {
                 .map(Profile::from)
                 .collect::<Vec<_>>()
         }
-        1 | 2 | PROFILE_SCHEMA_VERSION => {
+        1..=PROFILE_SCHEMA_VERSION => {
             let document: Document = toml::from_str(text).map_err(|error| corrupt(text, &error))?;
             document
                 .profile
@@ -346,6 +348,8 @@ struct StoredNetwork {
     tcp_whitelist: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     udp_whitelist: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    console_log_level: Option<i32>,
     // Tables go last: TOML needs plain values first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     port_forwards: Vec<StoredPortForward>,
@@ -484,11 +488,6 @@ impl TryFrom<&Profile> for StoredProfile {
             dns,
             console_log_level,
         } = spec;
-        if console_log_level.is_some() {
-            return Err(ProfileError::Corrupt(
-                "profile format cannot store this configuration row".into(),
-            ));
-        }
         let (ipv4_cidr, dhcp) = match ipv4 {
             Some(Ipv4::Ipv4Cidr(cidr)) => (Some(cidr), None),
             Some(Ipv4::Dhcp(dhcp)) => (None, Some(dhcp)),
@@ -514,6 +513,7 @@ impl TryFrom<&Profile> for StoredProfile {
                 socks5_port,
                 magic_dns,
                 public_ipv6_provider,
+                console_log_level,
                 port_forwards: port_forwards.into_iter().map(Into::into).collect(),
                 flags: flags.map(Into::into),
                 secure_mode: secure_mode.map(StoredSecureMode::try_from).transpose()?,
@@ -607,7 +607,7 @@ impl TryFrom<StoredProfile> for Profile {
                 acl: n.acl.map(Into::into),
                 vpn_portal: n.vpn_portal.map(Into::into),
                 dns: n.dns.map(Into::into),
-                console_log_level: None,
+                console_log_level: n.console_log_level,
                 managed_credentials: n.managed_credentials.map(|values| v1::ManagedCredentials {
                     values: values.into_iter().map(Into::into).collect(),
                 }),

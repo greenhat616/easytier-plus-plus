@@ -172,14 +172,14 @@ fn reordering_changes_effective_priority_and_keeps_host_group(cx: &mut TestAppCo
     assert!(p.declares[0].secret.is_none());
 }
 #[gpui_kit::test]
-fn locked_policy_can_be_explicitly_removed(cx: &mut TestAppContext) {
+fn policy_can_be_edited_and_removed_without_inventory(cx: &mut TestAppContext) {
     let h = setup(cx, fixture(false, Some(rules())));
     cx.update_window(h.window, |_, w, cx| {
         reveal(w, SCROLL, "editor-row-acl", cx);
-        assert!(w.try_find("acl-add-rule").is_none());
+        assert!(w.try_find("acl-add-rule").is_some());
         click_scrolled(w, SCROLL, "acl-clear", cx);
         click_scrolled(w, SCROLL, "acl-undo-clear", cx);
-        assert!(w.try_find("acl-add-rule").is_none());
+        assert!(w.try_find("acl-add-rule").is_some());
         click_scrolled(w, SCROLL, "acl-clear", cx);
         w.click("editor-submit-save", cx);
     })
@@ -209,7 +209,7 @@ fn legacy_host_has_no_clear_action(cx: &mut TestAppContext) {
     cx.update_window(h.window, |_, w, cx| {
         reveal(w, SCROLL, "editor-row-acl", cx);
         assert!(w.try_find("acl-clear").is_none());
-        assert!(w.try_find("acl-add-rule").is_none());
+        assert!(w.try_find("acl-add-rule").is_some());
     })
     .unwrap();
 }

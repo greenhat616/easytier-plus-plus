@@ -457,19 +457,19 @@ fn correcting_the_dhcp_range_validates_devices_against_the_new_value(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn editor_requires_proof_and_clear_is_understood_after_withdrawal(cx: &mut TestAppContext) {
+fn editor_allows_edits_and_clear_after_withdrawal(cx: &mut TestAppContext) {
     let h = harness(cx, store(false, true, false));
     cx.update_window(h.window, |_, w, cx| {
         assert!(w.try_find("tab-wireguard").is_none());
         w.click("btn-edit-wg-demo", cx);
         w.render_frame(cx);
-        assert!(w.try_find("editor-wg-listen").is_none());
+        assert!(w.try_find("editor-wg-listen").is_some());
     })
     .unwrap();
     h.push_store(store(true, false, false), cx);
     cx.update_window(h.window, |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.try_find("editor-wg-listen").is_none());
+        assert!(w.try_find("editor-wg-listen").is_some());
     })
     .unwrap();
     h.push_store(store(true, true, false), cx);
@@ -547,6 +547,9 @@ fn claim_confirmation_is_session_bound_and_only_admin_can_send(cx: &mut TestAppC
         w.click("tab-overview", cx);
         w.render_frame(cx);
         assert!(w.try_find("wireguard-config-preview").is_none());
+        w.click("tab-wireguard", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("wireguard-claim-0").disabled(), Some(true));
     })
     .unwrap();
     let commands = h.drain_commands();
