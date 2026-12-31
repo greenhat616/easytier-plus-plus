@@ -368,97 +368,36 @@ pub(super) unsafe fn draw_hline(hdc: HDC, x1: i32, x2: i32, y: i32, color: u32) 
     }
 }
 
-/// Draw a crisp 4-quadrant Windows UAC shield icon inside `(x, y, size, size)`.
+/// Load the official Windows UAC shield icon scaled to `size` physical pixels.
 ///
 /// # Safety
-/// `hdc` must be a valid GDI device context.
-pub(super) unsafe fn draw_uac_shield(hdc: HDC, x: i32, y: i32, size: i32, dark_on_light: bool) {
-    let w = size.max(10);
-    let h = (w * 11 / 10).max(11);
-    let cx = x + w / 2;
-    let cy = y + h / 2;
-    let blue = if dark_on_light {
-        rgb(0x02, 0x84, 0xc7)
-    } else {
-        rgb(0x38, 0xbd, 0xf8)
+/// Caller owns the returned `HICON` (when non-null) and must release it with `DestroyIcon`.
+pub(super) unsafe fn load_native_shield_icon(
+    size: i32,
+) -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+    use windows_sys::Win32::UI::{
+        Controls::LoadIconWithScaleDown,
+        Shell::{SHGSI_ICON, SHGSI_SMALLICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_SHIELD},
+        WindowsAndMessaging::IDI_SHIELD,
     };
-    let yellow = if dark_on_light {
-        rgb(0xea, 0xb3, 0x08)
-    } else {
-        rgb(0xfa, 0xcc, 0x15)
-    };
-    let outline = if dark_on_light {
-        rgb(0x1e, 0x29, 0x3b)
-    } else {
-        rgb(0xff, 0xff, 0xff)
-    };
-    let top_side = y + h * 2 / 9;
-    let bot_side = y + h * 6 / 10;
-    let q_tl = [
-        windows_sys::Win32::Foundation::POINT { x: cx, y },
-        windows_sys::Win32::Foundation::POINT { x, y: top_side },
-        windows_sys::Win32::Foundation::POINT { x, y: cy },
-        windows_sys::Win32::Foundation::POINT { x: cx, y: cy },
-    ];
-    let q_tr = [
-        windows_sys::Win32::Foundation::POINT { x: cx, y },
-        windows_sys::Win32::Foundation::POINT {
-            x: x + w,
-            y: top_side,
-        },
-        windows_sys::Win32::Foundation::POINT { x: x + w, y: cy },
-        windows_sys::Win32::Foundation::POINT { x: cx, y: cy },
-    ];
-    let q_bl = [
-        windows_sys::Win32::Foundation::POINT { x, y: cy },
-        windows_sys::Win32::Foundation::POINT { x, y: bot_side },
-        windows_sys::Win32::Foundation::POINT { x: cx, y: y + h },
-        windows_sys::Win32::Foundation::POINT { x: cx, y: cy },
-    ];
-    let q_br = [
-        windows_sys::Win32::Foundation::POINT { x: cx, y: cy },
-        windows_sys::Win32::Foundation::POINT { x: x + w, y: cy },
-        windows_sys::Win32::Foundation::POINT {
-            x: x + w,
-            y: bot_side,
-        },
-        windows_sys::Win32::Foundation::POINT { x: cx, y: y + h },
-    ];
-    let border = [
-        windows_sys::Win32::Foundation::POINT { x: cx, y },
-        windows_sys::Win32::Foundation::POINT {
-            x: x + w,
-            y: top_side,
-        },
-        windows_sys::Win32::Foundation::POINT {
-            x: x + w,
-            y: bot_side,
-        },
-        windows_sys::Win32::Foundation::POINT { x: cx, y: y + h },
-        windows_sys::Win32::Foundation::POINT { x, y: bot_side },
-        windows_sys::Win32::Foundation::POINT { x, y: top_side },
-        windows_sys::Win32::Foundation::POINT { x: cx, y },
-    ];
+    let s = size.max(12);
     unsafe {
-        let null_pen = CreatePen(PS_NULL, 0, 0);
-        let old_pen = SelectObject(hdc, null_pen);
-        let blue_b = CreateSolidBrush(blue);
-        let yellow_b = CreateSolidBrush(yellow);
-        let old_b = SelectObject(hdc, blue_b);
-        Polygon(hdc, q_tl.as_ptr(), q_tl.len() as i32);
-        Polygon(hdc, q_br.as_ptr(), q_br.len() as i32);
-        SelectObject(hdc, yellow_b);
-        Polygon(hdc, q_tr.as_ptr(), q_tr.len() as i32);
-        Polygon(hdc, q_bl.as_ptr(), q_bl.len() as i32);
-        let out_pen = CreatePen(PS_SOLID, 1, outline);
-        SelectObject(hdc, out_pen);
-        Polyline(hdc, border.as_ptr(), border.len() as i32);
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_pen);
-        DeleteObject(blue_b);
-        DeleteObject(yellow_b);
-        DeleteObject(null_pen);
-        DeleteObject(out_pen);
+        let mut hicon = std::ptr::null_mut();
+        if LoadIconWithScaleDown(std::ptr::null_mut(), IDI_SHIELD, s, s, &mut hicon) == 0
+            && !hicon.is_null()
+        {
+            return hicon;
+        }
+        let mut info = SHSTOCKICONINFO {
+            cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+            ..Default::default()
+        };
+        if SHGetStockIconInfo(SIID_SHIELD, SHGSI_ICON | SHGSI_SMALLICON, &mut info) == 0
+            && !info.hIcon.is_null()
+        {
+            return info.hIcon;
+        }
+        std::ptr::null_mut()
     }
 }
 

@@ -4,7 +4,9 @@ use super::{
     Action, Identity, Manifest, Result, current, elevated, require, select,
     session::{self, Command, Update},
     signer, string,
-    theme::{CharFormat2W, Palette, ThemeMode, draw_hline, draw_uac_shield, fill_round_rect, rgb},
+    theme::{
+        CharFormat2W, Palette, ThemeMode, draw_hline, fill_round_rect, load_native_shield_icon, rgb,
+    },
     wide,
 };
 use crate::diagnostic::Summary;
@@ -127,8 +129,10 @@ struct FontSet {
 }
 
 impl FontSet {
-    fn new(dpi: u32) -> Self {
-        let px = |n: i32| n * dpi as i32 / 96;
+    fn new(dpi: u32, zh: bool) -> Self {
+        let px = |n: i32| (n * dpi as i32 + 48) / 96;
+        let ui_face = if zh { "Microsoft YaHei UI" } else { "Segoe UI" };
+        let bold_weight = if zh { 700 } else { 600 };
         let make = |face: &str, size: i32, weight: i32| -> HFONT {
             // SAFETY: CreateFontW returns a GDI font handle owned by FontSet.
             unsafe {
@@ -144,20 +148,20 @@ impl FontSet {
                     1,
                     0,
                     0,
-                    5, // CLEARTYPE_QUALITY
+                    6, // CLEARTYPE_NATURAL_QUALITY
                     0,
                     wide(face).as_ptr(),
                 )
             }
         };
         Self {
-            body: make("Segoe UI", 13, 400),
-            body_bold: make("Segoe UI", 13, 600),
-            title: make("Segoe UI", 18, 600),
-            small: make("Segoe UI", 12, 400),
-            small_bold: make("Segoe UI", 12, 600),
+            body: make(ui_face, 13, 400),
+            body_bold: make(ui_face, 13, bold_weight),
+            title: make(ui_face, 18, bold_weight),
+            small: make(ui_face, 12, 400),
+            small_bold: make(ui_face, 12, bold_weight),
             mono: make("Consolas", 12, 400),
-            badge: make("Segoe UI", 20, 700),
+            badge: make(ui_face, 20, 700),
         }
     }
 
@@ -187,6 +191,9 @@ struct Window {
     instance: HMODULE,
     hero_icon: HICON,
     hero_icon_dpi: u32,
+    shield_icon: HICON,
+    shield_icon_dpi: u32,
+    failed_card_h: i32,
     m: Arc<Manifest>,
     zh: bool,
     old: Option<Identity>,
@@ -264,7 +271,10 @@ fn system_dark_and_contrast() -> (bool, bool) {
 
 fn classify_tone(line: &str) -> LogTone {
     let lower = line.to_ascii_lowercase();
-    if lower.contains("blocking:")
+    if line.starts_with("  related") || line.starts_with("────") || lower.contains("rollback")
+    {
+        LogTone::Dim
+    } else if lower.contains("blocking:")
         || lower.contains("candidate")
         || lower.contains("conflict")
         || lower.starts_with("msi ")
@@ -278,11 +288,6 @@ fn classify_tone(line: &str) -> LogTone {
         || lower.contains("已就绪")
     {
         LogTone::Success
-    } else if line.starts_with("  related")
-        || line.starts_with("────")
-        || lower.contains("rollback")
-    {
-        LogTone::Dim
     } else {
         LogTone::Normal
     }
@@ -867,27 +872,78 @@ impl Window {
         self.palette = Palette::resolve(dark, eff_contrast, self.m.brand.light, self.m.brand.dark);
     }
 
-    fn refresh_hero_icon(&mut self) {
-        if self.hero_icon_dpi == self.dpi {
-            return;
-        }
-        let size = self.px(44);
-        // SAFETY: loads the best-matching icon frame for the current monitor DPI.
-        unsafe {
-            if !self.hero_icon.is_null() {
-                DestroyIcon(self.hero_icon);
-                self.hero_icon = null_mut();
+    fn refresh_icons(&mut self) {
+        if self.hero_icon_dpi != self.dpi {
+            let size = self.px(44);
+            // SAFETY: loads the best-matching icon frame for the current monitor DPI.
+            unsafe {
+                if !self.hero_icon.is_null() {
+                    DestroyIcon(self.hero_icon);
+                    self.hero_icon = null_mut();
+                }
+                let loaded = LoadImageW(
+                    self.instance,
+                    1usize as _,
+                    IMAGE_ICON,
+                    size,
+                    size,
+                    LR_DEFAULTCOLOR,
+                );
+                self.hero_icon = loaded as HICON;
+                self.hero_icon_dpi = self.dpi;
             }
-            let loaded = LoadImageW(
-                self.instance,
-                1usize as _,
-                IMAGE_ICON,
-                size,
-                size,
-                LR_DEFAULTCOLOR,
+        }
+        if self.shield_icon_dpi != self.dpi {
+            let s_size = self.px(16);
+            // SAFETY: loads the native Windows UAC shield icon scaled to current DPI.
+            unsafe {
+                if !self.shield_icon.is_null() {
+                    DestroyIcon(self.shield_icon);
+                    self.shield_icon = null_mut();
+                }
+                self.shield_icon = load_native_shield_icon(s_size);
+                self.shield_icon_dpi = self.dpi;
+            }
+        }
+    }
+
+    fn measure_failed_card_dip(&self) -> i32 {
+        let Some(fonts) = &self.fonts else {
+            return 114;
+        };
+        let body = self.failure_summary_text();
+        // SAFETY: measures wrapped text height using the window's DC without mutating state.
+        let body_px = unsafe {
+            let hdc = GetDC(self.h);
+            let old = SelectObject(hdc, fonts.small);
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: self.px(440 - 24),
+                bottom: 0,
+            };
+            let w = wide(&body);
+            DrawTextW(
+                hdc,
+                w.as_ptr(),
+                -1,
+                &mut r,
+                DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
             );
-            self.hero_icon = loaded as HICON;
-            self.hero_icon_dpi = self.dpi;
+            SelectObject(hdc, old);
+            ReleaseDC(self.h, hdc);
+            r.bottom - r.top
+        };
+        let body_dip = (body_px * 96 + self.dpi as i32 - 1) / self.dpi as i32;
+        // 34 DIP header + body + 16 DIP bottom breathing room, clamped to [114, 220] DIP.
+        (34 + body_dip + 16).clamp(114, 220)
+    }
+
+    fn failed_extra_dip(&self) -> i32 {
+        if self.page == Page::Failed {
+            (self.failed_card_h - 114).max(0)
+        } else {
+            0
         }
     }
 
@@ -897,7 +953,7 @@ impl Window {
         unsafe {
             self.dpi = GetDpiForWindow(h).max(96);
             self.resolve_palette();
-            self.refresh_hero_icon();
+            self.refresh_icons();
             let p = self.palette;
 
             let dark_attr = i32::from(p.dark);
@@ -907,9 +963,14 @@ impl Window {
                 DwmSetWindowAttribute(h, 35, (&p.bg as *const u32).cast(), 4);
             }
 
-            if let Some(old) = self.fonts.replace(FontSet::new(self.dpi)) {
+            if let Some(old) = self.fonts.replace(FontSet::new(self.dpi, self.zh)) {
                 old.destroy();
             }
+            self.failed_card_h = if self.page == Page::Failed {
+                self.measure_failed_card_dip()
+            } else {
+                114
+            };
 
             // Update RichEdit font, scrollbar theme, background, and re-apply all line colors.
             let log = self.c(LOG);
@@ -935,9 +996,10 @@ impl Window {
 
             // Window size & smooth height animation on drawer toggle.
             let extra = if self.details { 160 } else { 0 };
+            let failed_extra = self.failed_extra_dip();
             let mut rect = RECT {
                 right: self.px(480),
-                bottom: self.px(360 + extra),
+                bottom: self.px(360 + failed_extra + extra),
                 ..Default::default()
             };
             AdjustWindowRectExForDpi(&mut rect, GetWindowLongW(h, GWL_STYLE) as _, 0, 0, self.dpi);
@@ -995,7 +1057,7 @@ impl Window {
                 ShowWindow(c, SW_SHOW);
             };
 
-            let foot_btn_y = 315 + extra;
+            let foot_btn_y = 315 + failed_extra + extra;
             let running = self.page == Page::Running;
             let failed = self.page == Page::Failed;
             let done = self.page == Page::Done;
@@ -1028,19 +1090,20 @@ impl Window {
             }
 
             if failed {
-                place(DETAILS, 20, 206, 440, 32);
+                let drawer_y = 82 + self.failed_card_h + 10;
+                place(DETAILS, 20, drawer_y, 440, 32);
                 if self.details {
                     MoveWindow(
                         log,
                         self.px(22),
-                        self.px(248),
+                        self.px(drawer_y + 42),
                         self.px(436),
                         self.px(200),
                         1,
                     );
                     ShowWindow(log, SW_SHOW);
                     if !self.follow {
-                        place(BOTTOM, 352, 208, 104, 28);
+                        place(BOTTOM, 352, drawer_y + 2, 104, 28);
                     }
                 }
             }
@@ -1334,7 +1397,7 @@ impl Window {
             }
 
             // 4. Footer bar surface + subtle left note
-            let foot_y = self.px(304 + extra);
+            let foot_y = self.px(304 + self.failed_extra_dip() + extra);
             let foot_rect = RECT {
                 left: 0,
                 top: foot_y,
@@ -1416,19 +1479,26 @@ impl Window {
                 ];
                 for (x1, x2, border, heading, desc) in tiles {
                     fill_round_rect(hdc, x1, y1, x2, y2, self.px(7), p.card, Some(border));
-                    draw_uac_shield(
-                        hdc,
-                        x1 + self.px(12),
-                        y1 + self.px(14),
-                        self.px(13),
-                        !p.dark,
-                    );
+                    let s_size = self.px(16);
+                    if !self.shield_icon.is_null() {
+                        DrawIconEx(
+                            hdc,
+                            x1 + self.px(12),
+                            y1 + self.px(14),
+                            self.shield_icon,
+                            s_size,
+                            s_size,
+                            0,
+                            null_mut(),
+                            DI_NORMAL,
+                        );
+                    }
                     self.draw_text(
                         hdc,
                         heading,
                         fonts.body_bold,
                         p.fg,
-                        x1 + self.px(32),
+                        x1 + self.px(34),
                         y1 + self.px(12),
                         x2 - self.px(12),
                         y1 + self.px(34),
@@ -1648,7 +1718,7 @@ impl Window {
             let cx1 = self.px(20);
             let cx2 = self.px(460);
             let cy1 = self.px(82);
-            let cy2 = self.px(196);
+            let cy2 = self.px(82 + self.failed_card_h);
             fill_round_rect(
                 hdc,
                 cx1,
@@ -1687,19 +1757,20 @@ impl Window {
                 fonts.small,
                 p.fg,
                 cx1 + self.px(12),
-                cy1 + self.px(32),
+                cy1 + self.px(34),
                 cx2 - self.px(12),
                 cy2 - self.px(10),
-                DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX,
+                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
             );
 
             if self.details {
+                let log_top = 82 + self.failed_card_h + 50;
                 fill_round_rect(
                     hdc,
                     self.px(20),
-                    self.px(246),
+                    self.px(log_top),
                     self.px(460),
-                    self.px(450),
+                    self.px(log_top + 204),
                     self.px(6),
                     p.log_bg,
                     Some(p.log_border),
@@ -2028,7 +2099,7 @@ impl Window {
                         }
                     };
                     fill_round_rect(hdc, r.left, r.top, r.right, r.bottom, radius, fill, border);
-                    let shield = self.button_has_shield(id);
+                    let shield = self.button_has_shield(id) && !self.shield_icon.is_null();
                     if shield {
                         let mut measure = RECT {
                             left: 0,
@@ -2047,17 +2118,21 @@ impl Window {
                         );
                         SelectObject(hdc, old_f);
                         let text_w = measure.right - measure.left;
-                        let s_size = self.px(12);
+                        let s_size = self.px(16);
                         let gap = self.px(6);
                         let total = s_size + gap + text_w;
                         let start_x = r.left + ((r.right - r.left) - total) / 2;
-                        let sy = r.top + ((r.bottom - r.top) - (s_size * 11 / 10)) / 2;
-                        draw_uac_shield(
+                        let sy = r.top + ((r.bottom - r.top) - s_size) / 2;
+                        DrawIconEx(
                             hdc,
                             start_x,
                             sy,
+                            self.shield_icon,
                             s_size,
-                            kind != ButtonKind::Primary || p.dark,
+                            s_size,
+                            0,
+                            null_mut(),
+                            DI_NORMAL,
                         );
                         self.draw_text(
                             hdc,
@@ -2875,6 +2950,9 @@ fn run_window(
             instance,
             hero_icon: null_mut(),
             hero_icon_dpi: 0,
+            shield_icon: null_mut(),
+            shield_icon_dpi: 0,
+            failed_card_h: 114,
             m: Arc::new(m),
             zh,
             old,
@@ -3009,6 +3087,9 @@ fn run_window(
         if !w.hero_icon.is_null() {
             DestroyIcon(w.hero_icon);
         }
+        if !w.shield_icon.is_null() {
+            DestroyIcon(w.shield_icon);
+        }
         if let Some(fonts) = w.fonts.take() {
             fonts.destroy();
         }
@@ -3054,6 +3135,14 @@ mod tests {
         assert_eq!(classify_tone("Session 1620"), LogTone::Error);
         assert_eq!(classify_tone("Result 0"), LogTone::Success);
         assert_eq!(classify_tone("  related open: record 0005"), LogTone::Dim);
+        assert_eq!(
+            classify_tone("  related conflict: driver Service WinDivert / wintun"),
+            LogTone::Dim
+        );
+        assert_eq!(
+            classify_tone("MSI Rollback 完成 (exit 1603) · 旧版服务启动状态未保证恢复"),
+            LogTone::Dim
+        );
         assert_eq!(classify_tone("CostFinalize"), LogTone::Normal);
     }
 }
