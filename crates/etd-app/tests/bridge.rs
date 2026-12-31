@@ -3964,6 +3964,7 @@ async fn batch_d_invalid_port_forward_list_cannot_be_confirmed_with_live_fixture
         protocol: TransportProtocol::Tcp as i32,
         bind: format!("127.0.0.1:{port}"),
         destination: format!("192.0.2.1:{port}"),
+        comment: None,
     };
     let a = rule(1000);
     let b = rule(1001);

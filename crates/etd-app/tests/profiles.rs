@@ -28,6 +28,7 @@ fn full_spec() -> NetworkSpec {
             protocol: TransportProtocol::Udp as i32,
             bind: "127.0.0.1:5353".into(),
             destination: "10.1.2.1:53".into(),
+            comment: None,
         }],
         magic_dns: true,
         public_ipv6_provider: true,

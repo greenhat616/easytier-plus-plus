@@ -336,6 +336,7 @@ impl PortableToml for PortableCodec {
                     bind: r.bind_addr.take(),
                     destination: r.dst_addr.take(),
                     protocol: proto as i32,
+                    comment: None,
                 });
             }
         }

@@ -207,6 +207,7 @@ async fn a_pending_tcp_removal_blocks_a_foreign_start_until_verified() {
         protocol: TransportProtocol::Tcp as i32,
         bind: bind.to_string(),
         destination: "10.1.0.2:80".into(),
+        comment: None,
     };
     let mut add = change(
         RuntimeTarget::PortForward {

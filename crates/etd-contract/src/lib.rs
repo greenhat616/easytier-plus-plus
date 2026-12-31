@@ -22,7 +22,7 @@ pub use v1::{
 /// Contract major version; must match exactly between client and host.
 pub const VERSION_MAJOR: u32 = 1;
 /// Contract minor version; minor versions only add.
-pub const VERSION_MINOR: u32 = 2;
+pub const VERSION_MINOR: u32 = 3;
 /// gRPC metadata key every call carries, value `"<major>.<minor>"`.
 pub const VERSION_METADATA_KEY: &str = "etd-contract-version";
 /// Fully qualified gRPC service name.
@@ -122,6 +122,10 @@ pub mod capability {
     pub const RUNTIME_PORTAL_DEVICES: &str = "runtime.portal_devices";
     pub const RUNTIME_HOSTNAME: &str = "runtime.hostname";
     pub const CONFIG_CONSOLE_LOG_LEVEL: &str = "config.console_log_level";
+    /// Accept DERP URIs in the initial peer list.
+    pub const CONFIG_DERP: &str = "config.derp";
+    /// Retain optional display labels on port forwarding rules.
+    pub const CONFIG_PORT_FORWARD_COMMENT: &str = "config.port_forward_comment";
     // Typed TOML import/export and the kernel timeline.
     pub const TOML_IMPORT: &str = "toml.import";
     pub const TOML_COMMIT: &str = "toml.commit";

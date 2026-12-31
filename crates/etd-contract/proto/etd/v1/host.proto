@@ -252,6 +252,8 @@ message PortForward {
   string bind = 2;
   // Destination inside the virtual network, "ip:port".
   string destination = 3;
+  // Display label only. Rule identity remains protocol, bind and destination.
+  optional string comment = 4;
 }
 
 message NetworkFlags {
@@ -695,6 +697,8 @@ message Node {
   uint64 rx_bytes = 11;
   uint64 tx_bytes = 12;
   string ipv6_cidr = 13;
+  // Present on a logical relay when its owning peer is known.
+  optional uint32 overlay_owner_peer_id = 14;
 }
 
 message NodeList {

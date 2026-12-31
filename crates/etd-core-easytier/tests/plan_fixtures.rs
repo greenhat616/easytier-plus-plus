@@ -148,11 +148,13 @@ pub fn full() -> NetworkSpec {
                 protocol: TransportProtocol::Tcp as i32,
                 bind: "0.0.0.0:8080".into(),
                 destination: "10.126.126.5:80".into(),
+                comment: None,
             },
             PortForward {
                 protocol: TransportProtocol::Udp as i32,
                 bind: "127.0.0.1:5353".into(),
                 destination: "10.126.126.5:53".into(),
+                comment: None,
             },
         ],
         magic_dns: false,

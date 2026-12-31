@@ -35,6 +35,7 @@ async fn pragmas_and_reopen() {
             protocol: 1,
             bind: "127.0.0.1:90".into(),
             destination: "10.0.0.1:90".into(),
+            comment: None,
         }],
         magic_dns: true,
         public_ipv6_provider: true,

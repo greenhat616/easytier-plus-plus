@@ -88,6 +88,18 @@ pub fn configured_capabilities(spec: &crate::NetworkSpec) -> Vec<&'static str> {
     let empty_flags = NetworkFlags::default();
     let flags = spec.flags.as_ref().unwrap_or(&empty_flags);
     let rows = [
+        (
+            capability::CONFIG_DERP,
+            spec.peers.iter().any(|uri| {
+                uri.trim_start()
+                    .split_once("://")
+                    .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("derp"))
+            }),
+        ),
+        (
+            capability::CONFIG_PORT_FORWARD_COMMENT,
+            spec.port_forwards.iter().any(|rule| rule.comment.is_some()),
+        ),
         (capability::CONFIG_ACL, spec.acl.is_some()),
         (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
         (capability::CONFIG_DNS, spec.dns.is_some()),
@@ -490,6 +502,31 @@ mod tests {
         assert!(spec.acl.as_ref().unwrap().declares[0].secret_set);
         clear_secret_hints(&mut spec);
         assert!(!spec.acl.as_ref().unwrap().declares[0].secret_set);
+    }
+
+    #[test]
+    fn derp_peers_and_forward_comments_require_independent_capabilities() {
+        use crate::capability::{CONFIG_DERP, CONFIG_PORT_FORWARD_COMMENT};
+        let mut spec = NetworkSpec {
+            peers: vec!["tcp://derp.example:443".into()],
+            port_forwards: vec![crate::v1::PortForward::default()],
+            ..Default::default()
+        };
+        assert!(configured_capabilities(&spec).is_empty());
+        spec.peers.push("DeRp://relay.example".into());
+        assert_eq!(configured_capabilities(&spec), [CONFIG_DERP]);
+        spec.peers.push("derp://relay.example:443".into());
+        assert_eq!(configured_capabilities(&spec), [CONFIG_DERP]);
+        spec.port_forwards[0].comment = Some(String::new());
+        assert_eq!(
+            configured_capabilities(&spec),
+            [CONFIG_DERP, CONFIG_PORT_FORWARD_COMMENT]
+        );
+        spec.peers.clear();
+        assert_eq!(
+            configured_capabilities(&spec),
+            [CONFIG_PORT_FORWARD_COMMENT]
+        );
     }
 
     #[test]

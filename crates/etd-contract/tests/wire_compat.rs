@@ -27,6 +27,25 @@ fn check<T: Message + Default + PartialEq + std::fmt::Debug>(sample: T) {
     assert_eq!(T::decode(newer.as_slice()).unwrap(), sample);
 }
 
+#[test]
+fn relay_owner_and_forward_comment_preserve_explicit_defaults() {
+    // Both 1.2 fixtures contain just field 1 (TCP or peer ID 1).
+    let legacy = &[0x08, 1][..];
+    let mut rule = PortForward::decode(legacy).unwrap();
+    let mut node = Node::decode(legacy).unwrap();
+    assert_eq!(rule.comment, None);
+    assert_eq!(node.overlay_owner_peer_id, None);
+    assert_eq!(rule.encode_to_vec(), legacy);
+    assert_eq!(node.encode_to_vec(), legacy);
+
+    rule.comment = Some(String::new());
+    node.overlay_owner_peer_id = Some(0);
+    assert_eq!(rule.encode_to_vec(), [0x08, 1, 0x22, 0]);
+    assert_eq!(node.encode_to_vec(), [0x08, 1, 0x70, 0]);
+    check(rule);
+    check(node);
+}
+
 macro_rules! all_messages {
     ($($name:ident => $sample:expr),* $(,)?) => {
         const MESSAGES: &[&str] = &[$(stringify!($name)),*];
@@ -72,6 +91,7 @@ fn spec() -> NetworkSpec {
             protocol: TransportProtocol::Tcp as i32,
             bind: "127.0.0.1:8080".into(),
             destination: "10.0.0.3:80".into(),
+            comment: Some("Web".into()),
         }],
         magic_dns: true,
         public_ipv6_provider: false,
@@ -323,6 +343,7 @@ all_messages! {
         peer_id: 1, hostname: "pc".into(), ipv4_cidr: "10.0.0.2/24".into(), version: "2.7.1".into(),
         latency_us: 900, loss_rate: 0.01, nat_type: "full-cone".into(), tunnels: vec!["udp".into()],
         cost: 1, is_self: true, rx_bytes: 2, tx_bytes: 3, ipv6_cidr: String::new(),
+        overlay_owner_peer_id: None,
     },
     NodeList => NodeList { nodes: vec![Node { peer_id: 2, ..Default::default() }] },
     Route => Route {

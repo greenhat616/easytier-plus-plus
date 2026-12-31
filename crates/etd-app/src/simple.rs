@@ -828,6 +828,7 @@ mod tests {
                             protocol,
                             bind,
                             destination,
+                            comment: None,
                         })
                         .collect(),
                     magic_dns: b[4],

@@ -327,6 +327,7 @@ fn port_forward(value: Value) -> Parsed<PortForward> {
         protocol: protocol as i32,
         bind: object.text("bind")?.unwrap_or_default(),
         destination: object.text("destination")?.unwrap_or_default(),
+        comment: None,
     };
     object.finish()?;
     Ok(forward)
@@ -497,6 +498,7 @@ mod tests {
                 protocol: TransportProtocol::Udp as i32,
                 bind: "a:1".into(),
                 destination: "b:2".into(),
+                comment: None,
             }],
             magic_dns: true,
             public_ipv6_provider: true,
