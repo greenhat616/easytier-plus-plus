@@ -130,7 +130,7 @@ def stage(name):
         print(line, file=output)
 
 
-def run_stage(name, *args, timeout, cwd=None):
+def run_stage(name, args, *, timeout, cwd=None):
     stage(name)
     # A descendant can keep a captured pipe open after its parent exits.
     # Wait on the process alone and leave partial output for artifact upload.
@@ -156,8 +156,14 @@ def run_stage(name, *args, timeout, cwd=None):
 def msiexec(action, target, name, *properties):
     log = LOGS / f"{name}.log"
     started = time.monotonic()
-    result = run_stage(name, "msiexec.exe", action, target, "/qn", "/norestart", "/l*v!",
-                       log, *properties, timeout=180)
+    # msiexec expects PROPERTY="a path", while Popen's argv conversion
+    # quotes the entire "PROPERTY=a path" token before MSI logging starts.
+    line = subprocess.list2cmdline(["msiexec.exe", action, target, "/qn", "/norestart", "/l*v!", log])
+    for prop in properties:
+        key, value = prop.split("=", 1)
+        value = value.replace('"', '""')
+        line += f' {key}="{value}"'
+    result = run_stage(name, line, timeout=180)
     print(f"msiexec {action} {Path(target).name} ({name}): exit {result.returncode} "
           f"after {time.monotonic() - started:.1f}s", flush=True)
     # Keep encoded custom action bodies out of the diagnostic summary.
@@ -313,7 +319,7 @@ def replace_previous(service, older, current, beta):
     rc = Path(os.environ["ETD_MSI_RC"])
     for kind in ("cli", "beta2"):
         if kind == "cli":
-            run_stage("install-cli", service.installer, "install", "--allow-user", ALLOWED,
+            run_stage("install-cli", [service.installer, "install", "--allow-user", ALLOWED],
                       timeout=180).check_returncode()
         else:
             assert msiexec("/i", beta, "install-beta2", f"ETD_ALLOW_USER={ALLOWED}").returncode == 0
@@ -460,7 +466,7 @@ def probe_shortcut():
 
 def wait_for_shortcut():
     def resolve():
-        result = run_stage("probe-shortcut", sys.executable, "-B", __file__, "probe_shortcut",
+        result = run_stage("probe-shortcut", [sys.executable, "-B", __file__, "probe_shortcut"],
                            timeout=10)
         result.check_returncode()
         return int((LOGS / "probe-shortcut.txt").read_bytes())
@@ -540,10 +546,13 @@ def msi_install_and_toast():
         assert (MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         stage("wait for shortcut")
         wait_for_shortcut()
-        run_stage("installed-shortcut-toast", "cargo", "nextest", "run", "--locked",
-                  "--profile", "privileged", "--run-ignored", "only", "-p", "etd-sysfx-os",
-                  "--lib", "-E", "test(=windows::desktop::tests::installed_shortcut_toast)",
-                  cwd=os.environ["GITHUB_WORKSPACE"], timeout=120).check_returncode()
+        run_stage(
+            "installed-shortcut-toast",
+            ["cargo", "nextest", "run", "--locked", "--profile", "privileged",
+             "--run-ignored", "only", "-p", "etd-sysfx-os", "--lib", "-E",
+             "test(=windows::desktop::tests::installed_shortcut_toast)"],
+            cwd=os.environ["GITHUB_WORKSPACE"], timeout=120,
+        ).check_returncode()
         stage("check installed metadata and service")
         assert app_path() == (str(PAYLOAD / "edpp-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
         assert url_handler() == f'"{PAYLOAD / "edpp-ui.exe"}" "%1"', url_handler()

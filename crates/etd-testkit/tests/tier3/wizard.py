@@ -34,6 +34,7 @@ from package import (
     LOGS,
     PAYLOAD,
     app_path,
+    failed_action,
     machine_path_has_payload,
     msiexec,
     nothing_left,
@@ -107,7 +108,8 @@ def custom_folder(a, b):
     foreign = folder / "allow-user"
     foreign.write_bytes(b"keep")
     try:
-        assert msiexec("/i", a, "shared-folder", f"INSTALLFOLDER={folder}", "DISABLEROLLBACK=1").returncode != 0
+        assert msiexec("/i", a, "shared-folder", f"INSTALLFOLDER={folder}", "DISABLEROLLBACK=1").returncode == 1603
+        failed_action("shared-folder", "InspectTarget")
         assert list(folder.iterdir()) == [foreign] and foreign.read_bytes() == b"keep"
     finally:
         foreign.unlink()
@@ -128,7 +130,8 @@ def custom_folder(a, b):
                 other = folder.with_name("Easytier Shared")
                 other.mkdir()
                 try:
-                    assert msiexec(action, msi, f"unsafe-{name}", *args, f"INSTALLFOLDER={other}").returncode != 0
+                    assert msiexec(action, msi, f"unsafe-{name}", *args, f"INSTALLFOLDER={other}").returncode == 1603
+                    failed_action(f"unsafe-{name}", "InspectTarget")
                     serving(service, "old service after rejected target")
                     assert digest(service.host) == digest(payload_image(a))
                 finally:
