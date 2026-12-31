@@ -411,27 +411,35 @@ impl Settings {
     }
 }
 
+/// The kernel writes only its primary DNS domain to the adapter SearchList.
+pub fn windows_search_domain(dns: Option<&etd_contract::v1::DnsSpec>) -> Result<String, CoreError> {
+    use easytier_core::config::toml::DEFAULT_ET_DNS_ZONE;
+    windows_domain(
+        dns.and_then(|d| d.domain.as_deref())
+            .unwrap_or(DEFAULT_ET_DNS_ZONE),
+    )
+}
+
+fn windows_domain(name: &str) -> Result<String, CoreError> {
+    easytier_core::config::dns::parse_origin(name)
+        .map(|n| n.to_string().trim_end_matches('.').to_owned())
+        .map_err(|_| CoreError::InvalidSpec("dns: invalid NRPT domain".into()))
+}
+
 /// Domains known before the kernel starts, using its DNS origin parser.
 /// Names learned from other publishers while running are unavailable here.
 pub fn windows_nrpt_names(
     dns: Option<&etd_contract::v1::DnsSpec>,
 ) -> Result<Vec<String>, CoreError> {
-    use easytier_core::config::{dns::parse_origin, toml::DEFAULT_ET_DNS_ZONE};
-    let primary = dns
-        .and_then(|d| d.domain.as_deref())
-        .unwrap_or(DEFAULT_ET_DNS_ZONE);
+    let primary = windows_search_domain(dns)?;
     let zones = dns
         .into_iter()
         .flat_map(|d| &d.zones)
         .map(|z| z.origin.as_str());
-    let names = std::iter::once(primary)
-        .chain(zones)
-        .map(|name| {
-            parse_origin(name)
-                .map(|n| n.to_string().trim_end_matches('.').to_owned())
-                .map_err(|_| CoreError::InvalidSpec("dns: invalid NRPT domain".into()))
-        })
+    let mut names = zones
+        .map(windows_domain)
         .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    names.insert(primary);
     Ok(names.into_iter().collect())
 }
 

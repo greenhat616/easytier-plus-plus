@@ -442,7 +442,34 @@ fn matching_credential(e: &Effect, found: &Observation) -> Result<(), ReclaimErr
         Err(ReclaimError::CredentialMismatch)
     }
 }
-struct WindowsReclaimer(EffectKind, PathBuf);
+/// Expected SearchList write from one committed kernel generation.
+pub struct MagicDnsTarget {
+    /// Braced GUID derived from the generation's interface name.
+    pub interface_guid: String,
+    /// Normalized primary domain without a trailing dot.
+    pub primary: String,
+}
+
+type TargetLookup =
+    dyn Fn(InstanceId, Epoch) -> BoxFuture<'static, Option<MagicDnsTarget>> + Send + Sync;
+
+/// Bind recovery to the generation that owns the effect. Without this
+/// lookup a saved SearchList stays a candidate, never an inferred write.
+pub fn magic_dns_reclaimer(
+    root: PathBuf,
+    lookup: impl Fn(InstanceId, Epoch) -> BoxFuture<'static, Option<MagicDnsTarget>>
+    + Send
+    + Sync
+    + 'static,
+) -> Arc<dyn Reclaimer> {
+    Arc::new(WindowsReclaimer(
+        EffectKind::WinMagicDnsRecovery,
+        root,
+        Some(Box::new(lookup)),
+    ))
+}
+
+struct WindowsReclaimer(EffectKind, PathBuf, Option<Box<TargetLookup>>);
 #[async_trait]
 impl Reclaimer for WindowsReclaimer {
     fn kind(&self) -> EffectKind {
@@ -481,7 +508,13 @@ impl Reclaimer for WindowsReclaimer {
             }
             EffectKind::WinMagicDnsRecovery => {
                 if e.undo != Undo::ReplayUpstreamRecovery { return Err(ReclaimError::CredentialMismatch); }
-                let root=self.1.clone();return blocking(move||Ok(magic::replay(&root))).await.map_err(WinError::reclaim)?.map_err(magic::ReplayError::reclaim);
+                let target = match (&self.2, e.scope.generation()) {
+                    (Some(lookup), Some((instance, epoch))) => lookup(instance.clone(), epoch).await,
+                    _ => None,
+                };
+                let root = self.1.clone();
+                return blocking(move || Ok(magic::replay(&root, target.as_ref())))
+                    .await.map_err(WinError::reclaim)?.map_err(magic::ReplayError::reclaim);
             }
             EffectKind::WinFirewallRule | EffectKind::WinProgramFirewallRule | EffectKind::WinNrptRule | EffectKind::WinNetworkProfile => {
                 if e.undo != Undo::EnsureAbsent { return Err(ReclaimError::CredentialMismatch); }
@@ -1192,7 +1225,7 @@ pub(crate) fn adapters(config: &OsConfig) -> Result<OsAdapters, OsError> {
     ]
     .into_iter()
     .map(|kind| {
-        Arc::new(WindowsReclaimer(kind, config.core_store_dir.clone())) as Arc<dyn Reclaimer>
+        Arc::new(WindowsReclaimer(kind, config.core_store_dir.clone(), None)) as Arc<dyn Reclaimer>
     })
     .collect();
     Ok(OsAdapters {

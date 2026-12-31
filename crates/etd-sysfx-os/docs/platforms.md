@@ -52,7 +52,7 @@ No firewall object leaves that apartment.
 | `win.registry_value` | Current value (no credential) | Restore-if-ours: put `original` back only while the value equals `ours` |
 | `win.nrpt_rule` | Rule key under `DnsPolicyConfig` | Delete by GUID if name and group match |
 | `win.network_profile` | Profile by `ProfileName`; credential = profile GUID | Delete by GUID, plus the unmanaged signatures that point to that GUID |
-| `win.magic_dns_recovery` | Presence of `HKLM\SOFTWARE\EasyTier\MagicDNS` | Restore saved `SearchList` values only for a current exact namespace on a recorded rule, then remove the listed rules and the record |
+| `win.magic_dns_recovery` | Presence of `HKLM\SOFTWARE\EasyTier\MagicDNS` | Restore saved `SearchList` values only on the committed interface when the value equals the primary domain and a recorded exact rule corroborates it, then remove the listed rules and the record |
 | `win.fence_filter` | Filters of the fence in the product sublayer (exclusive container) | Delete the four filters; the sublayer and provider go with the last fence |
 | `driver` | wintun / WinDivert service by name (no credential) | Not removed by this crate (see below) |
 

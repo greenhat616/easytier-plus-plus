@@ -366,6 +366,30 @@ async fn ledger_parts(
         sqlite.clone()
     };
     let mut reclaimers = os.reclaimers;
+    #[cfg(windows)]
+    if missing.is_none()
+        && let Some(reclaimer) = reclaimers
+            .iter_mut()
+            .find(|r| r.kind() == EffectKind::WinMagicDnsRecovery)
+    {
+        use etd_core_easytier::plan::{effects::adapter_guid, spec::windows_search_domain};
+        use etd_sysfx_os::windows::{MagicDnsTarget, magic_dns_reclaimer};
+
+        let ledger = ledger.clone();
+        *reclaimer = magic_dns_reclaimer(layout.cores.clone(), move |instance, epoch| {
+            let ledger = ledger.clone();
+            Box::pin(async move {
+                let inputs = ledger.generation(&instance, epoch).await.ok()??.inputs;
+                if !inputs.spec.magic_dns || inputs.spec.no_tun {
+                    return None;
+                }
+                Some(MagicDnsTarget {
+                    interface_guid: adapter_guid(&inputs.interface_name),
+                    primary: windows_search_domain(inputs.spec.dns.as_ref()).ok()?,
+                })
+            })
+        });
+    }
     reclaimers.extend(host_reclaimers_with_identity(
         process.clone(),
         clock.clone(),

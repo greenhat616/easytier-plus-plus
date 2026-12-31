@@ -41,6 +41,7 @@ impl RepairIndexStore for Index {
 struct ContainerPeer {
     key: String,
     root: PathBuf,
+    target: MagicDnsTarget,
 }
 impl ContainerPeer {
     fn hive(&self) -> Key {
@@ -49,7 +50,7 @@ impl ContainerPeer {
             .unwrap()
     }
     fn run(&self, owners: &[u32]) -> Result<Reclaimed, ReclaimError> {
-        replay_in(self.hive().0, || {
+        replay_in(self.hive().0, Some(&self.target), || {
             gate_candidates(
                 &self.root,
                 vec![(
@@ -162,7 +163,8 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
         target
     };
     let own = interface("IPv4", "Tcpip", "et.net");
-    let foreign = interface("IPv6", "Tcpip6", "corp.test");
+    // The third-party value is also a recorded zone, but never the search suffix.
+    let foreign = interface("IPv6", "Tcpip6", "team.test");
     let rule_present = |id: &str| {
         Key::open(hive.0, &format!(r"{NRPT}\{id}"), KEY_READ)
             .unwrap()
@@ -171,6 +173,10 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
     let adapter = ContainerPeer {
         key: fixture.0.clone(),
         root: temp.path().into(),
+        target: MagicDnsTarget {
+            interface_guid: guid,
+            primary: "et.net".into(),
+        },
     };
     // A live listener with unresolved identity preserves the record and rules.
     assert!(matches!(adapter.run(&[73]), Err(ReclaimError::Busy(_))));
@@ -178,8 +184,18 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
     assert!(ids.iter().all(|id| rule_present(id)));
     // Crash after publishing two pairs but before writing the last suffix.
     delete_key(hive.0, &format!(r"{NRPT}\{}", ids[3]), false).unwrap();
+    let wrong = MagicDnsTarget {
+        interface_guid: format!("{{{}}}", Uuid::new_v4()),
+        primary: "et.net".into(),
+    };
+    for target in [None, Some(&wrong)] {
+        let error = replay_in(hive.0, target, || Ok(Gate::Clear)).unwrap_err();
+        assert!(matches!(error.reclaim(), ReclaimError::NotDeletable(_)));
+        assert!(rule_present(&ids[0]) && load(hive.0).unwrap().is_some());
+        assert_eq!(own.read("SearchList").unwrap(), Some(text("et.net")));
+    }
     let gates = std::cell::Cell::new(0);
-    let interrupted = replay_in(hive.0, || {
+    let interrupted = replay_in(hive.0, Some(&adapter.target), || {
         gates.set(gates.get() + 1);
         if gates.get() == 3 {
             return Err(busy("interrupted before rule removal"));
@@ -188,7 +204,7 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
     });
     assert!(matches!(interrupted, Err(ReplayError::Win(_))));
     assert_eq!(own.read("SearchList").unwrap(), Some(text("old.test")));
-    assert_eq!(foreign.read("SearchList").unwrap(), Some(text("corp.test")));
+    assert_eq!(foreign.read("SearchList").unwrap(), Some(text("team.test")));
     assert!(load(hive.0).unwrap().is_some());
     // A peer image that cannot be resolved here owns no local listener.
     let system = FakeSystem::new();
@@ -246,9 +262,9 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
     );
     assert!(load(hive.0).unwrap().is_none());
     assert!(ids.iter().all(|id| !rule_present(id)));
-    assert_eq!(foreign.read("SearchList").unwrap(), Some(text("corp.test")));
+    assert_eq!(foreign.read("SearchList").unwrap(), Some(text("team.test")));
     assert!(matches!(
-        replay_in(hive.0, || Ok(Gate::Clear)),
+        replay_in(hive.0, None, || Ok(Gate::Clear)),
         Ok(Reclaimed::AlreadyAbsent)
     ));
     // Legacy releases used one ID for both exact and suffix namespaces.
@@ -257,7 +273,7 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
         .set("Name", &strings(&["et.net", ".et.net"]))
         .unwrap();
     assert!(matches!(
-        replay_in(hive.0, || Ok(Gate::Clear)),
+        replay_in(hive.0, None, || Ok(Gate::Clear)),
         Ok(Reclaimed::Removed)
     ));
     assert!(!rule_present(&ids[0]));

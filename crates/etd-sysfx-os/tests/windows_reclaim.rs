@@ -380,6 +380,16 @@ async fn registry_and_magic_dns() {
         Undo::ReplayUpstreamRecovery,
         obs,
     );
+    let magic_reclaimer =
+        etd_sysfx_os::windows::magic_dns_reclaimer(core_store.clone(), move |_, _| {
+            let interface_guid = guid.clone();
+            Box::pin(async move {
+                Some(etd_sysfx_os::windows::MagicDnsTarget {
+                    interface_guid,
+                    primary: "current.invalid".into(),
+                })
+            })
+        });
     // A candidate outside the protected store blocks the shared record.
     // A candidate opened under the actual store directory is ignored. Use
     // an inert renamed command interpreter, not an actual external VPN.
@@ -410,7 +420,7 @@ async fn registry_and_magic_dns() {
     };
     let foreign = fixture(dir.path());
     // Proven external and nothing replayed yet: held by it, left in place.
-    let held = reclaimer(effect.kind).reclaim(&effect).await;
+    let held = magic_reclaimer.reclaim(&effect).await;
     assert!(
         matches!(&held, Err(ReclaimError::HeldBy(h)) if h.contains("easytier-gate-fixture")),
         "{held:?}"
@@ -435,7 +445,7 @@ async fn registry_and_magic_dns() {
         "Set-ItemProperty -LiteralPath '{tcpip}' -Name SearchList -Value 'original.invalid'"
     ));
     assert!(matches!(
-        reclaimer(effect.kind).reclaim(&effect).await,
+        magic_reclaimer.reclaim(&effect).await,
         Err(ReclaimError::Busy(_))
     ));
     ps(&format!(
@@ -444,7 +454,7 @@ async fn registry_and_magic_dns() {
     drop(foreign);
     let own = fixture(&core_store);
     assert_eq!(
-        reclaimer(effect.kind).reclaim(&effect).await.unwrap(),
+        magic_reclaimer.reclaim(&effect).await.unwrap(),
         Reclaimed::Removed
     );
     drop(own);
