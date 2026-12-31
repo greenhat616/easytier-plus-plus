@@ -38,7 +38,7 @@ normal stop, a kernel crash, a host crash or a power cut.
 >
 > For prebuilt packages, see [Releases](https://github.com/greenhat616/easytier-plus-plus/releases).
 > For source builds, use `cargo xtask fetch-cores` to stage the pinned EasyTier
-> v2.7.1 bundle beside the host as described below.
+> v2.7.2 bundle beside the host as described below.
 
 ## Features
 
@@ -267,7 +267,7 @@ the [development standards](docs/development/README.md) first. Coding agents fol
 
 - [EasyTier](https://github.com/EasyTier/EasyTier), the mesh VPN this client manages.
   The adapter links its `easytier-proto` and `easytier-core` crates at a pinned
-  revision; the bundled kernel is the official v2.7.1 release.
+  revision; the bundled kernel is the official v2.7.2 release.
 - [ProcessKit](https://crates.io/crates/processkit), for process groups and job
   objects.
 - [GPUI Kit](https://crates.io/crates/gpui-kit), [tray-icon and

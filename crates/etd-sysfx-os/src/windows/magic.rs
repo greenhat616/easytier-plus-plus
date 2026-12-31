@@ -3,7 +3,7 @@
 //! present during any mutation stage. Opened-file and directory identities distinguish
 //! own core-store processes. A host election listener always protects the record.
 use super::{
-    WinError,
+    MagicDnsTarget, WinError,
     registry::{Handle, Key, RawValue, delete_key, utf16},
 };
 use ::windows::{
@@ -48,6 +48,7 @@ fn busy(message: impl std::fmt::Display) -> WinError {
 pub(super) enum ReplayError {
     /// Proven held by another EasyTier (named), with nothing replayed yet.
     HeldBy(String),
+    MissingTarget,
     Win(WinError),
 }
 impl From<WinError> for ReplayError {
@@ -58,6 +59,9 @@ impl From<WinError> for ReplayError {
 impl ReplayError {
     pub(super) fn reclaim(self) -> ReclaimError {
         match self {
+            Self::MissingTarget => ReclaimError::NotDeletable(
+                "cannot verify the Magic DNS interface and primary domain".into(),
+            ),
             Self::HeldBy(holder) => ReclaimError::HeldBy(holder),
             Self::Win(e) => e.reclaim(),
         }
@@ -417,12 +421,36 @@ fn untouched(hive: HKEY, recovery: &Recovery) -> Result<bool, WinError> {
         },
     )
 }
-pub(super) fn replay(root: &Path) -> Result<Reclaimed, ReplayError> {
-    replay_in(HKEY_LOCAL_MACHINE, || gate(root))
+pub(super) fn replay(
+    root: &Path,
+    expected: Option<&MagicDnsTarget>,
+) -> Result<Reclaimed, ReplayError> {
+    replay_in(HKEY_LOCAL_MACHINE, expected, || gate(root))
+}
+
+// NRPT contains every zone. Only the committed primary is a search suffix.
+fn has_primary_rule(hive: HKEY, ids: &[String], domain: &str) -> Result<bool, WinError> {
+    for id in ids {
+        let Some(rule) = Key::open(hive, &format!(r"{NRPT}\{id}"), KEY_READ)? else {
+            continue;
+        };
+        let Some(name) = rule.read("Name")? else {
+            continue;
+        };
+        if name.ty == REG_MULTI_SZ
+            && String::from_utf16_lossy(&utf16(&name)?)
+                .split('\0')
+                .any(|n| n.eq_ignore_ascii_case(domain))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn replay_in(
     hive: HKEY,
+    expected: Option<&MagicDnsTarget>,
     check_gate: impl Fn() -> Result<Gate, WinError>,
 ) -> Result<Reclaimed, ReplayError> {
     let Some(recovery) = load(hive)? else {
@@ -433,18 +461,48 @@ fn replay_in(
     first_gate(confirm(hive, &check_gate, &recovery)?, || {
         untouched(hive, &recovery)
     })?;
-    if let Some(nrpt) = Key::open(hive, NRPT, KEY_READ | KEY_WRITE)? {
-        for id in &recovery.ids {
-            nrpt.delete_child(id)?;
+    // Validate all interfaces before mutating even the first one. A stale
+    // recovery key may have been created by a different EasyTier instance.
+    if !recovery.saved.is_empty() {
+        let owner = expected.ok_or(ReplayError::MissingTarget)?;
+        if recovery.saved.iter().any(|saved| {
+            !saved
+                .path
+                .rsplit('\\')
+                .next()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&owner.interface_guid))
+        }) {
+            return Err(ReplayError::MissingTarget);
         }
     }
-    confirm_clear(hive, &check_gate, &recovery)?;
     for saved in &recovery.saved {
         if let Some(target) = Key::open(hive, &saved.path, KEY_READ | KEY_SET_VALUE)? {
+            let current = target.read("SearchList")?;
+            let owner = expected.ok_or(ReplayError::MissingTarget)?;
+            if current == saved.original
+                || current.as_ref().is_none_or(|raw| {
+                    super::registry::text(raw).as_deref().ok() != Some(owner.primary.as_str())
+                })
+            {
+                continue;
+            }
+            if !has_primary_rule(hive, &recovery.ids, &owner.primary)? {
+                return Err(ReplayError::MissingTarget);
+            }
+            confirm_clear(hive, &check_gate, &recovery)?;
+            if target.read("SearchList")? != current {
+                return Err(busy("SearchList changed during replay").into());
+            }
             match &saved.original {
                 Some(raw) => target.set("SearchList", raw)?,
                 None => target.delete_value("SearchList")?,
             }
+        }
+    }
+    confirm_clear(hive, &check_gate, &recovery)?;
+    if let Some(nrpt) = Key::open(hive, NRPT, KEY_READ | KEY_WRITE)? {
+        for id in &recovery.ids {
+            nrpt.delete_child(id)?;
         }
     }
     confirm_clear(hive, &check_gate, &recovery)?;
@@ -561,24 +619,24 @@ mod tests {
             || untouched,
         ) {
             Err(ReplayError::HeldBy(h)) => Ok(h),
-            Err(ReplayError::Win(e)) => Err(e.reclaim()),
+            Err(e) => Err(e.reclaim()),
             Ok(()) => panic!("an external holder never clears the gate"),
         };
         // Nothing replayed yet: HeldBy.
         let fresh = state(all, Some(applied.clone()), Some(applied.clone()));
         assert_eq!(verdict(fresh).unwrap(), "external EasyTier process x");
         for (what, partial) in [
-            // Stage 1 interrupted: one rule already deleted.
+            // One rule already deleted.
             (
                 "one rule gone",
                 state(&["{b}"], Some(applied.clone()), Some(applied.clone())),
             ),
-            // Stage 1 done, stage 2 not started.
+            // An earlier replay deleted the rules first.
             (
                 "rules gone",
                 state(&[], Some(applied.clone()), Some(applied.clone())),
             ),
-            // Stage 2 interrupted: one SearchList restored or deleted.
+            // One SearchList restored or deleted.
             (
                 "list restored",
                 state(all, Some(Some(raw("corp.example"))), Some(applied.clone())),

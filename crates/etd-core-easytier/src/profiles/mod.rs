@@ -1,4 +1,4 @@
-//! Adapter profiles (2.7.1-c97f36b, 2.7.1-0d9c52b). Owned by E1.
+//! Adapter profiles. Owned by E1.
 //!
 //! A profile pairs one exact kernel build with what the adapter knows about
 //! it: how its configuration is written, which side effects it causes and
@@ -27,12 +27,12 @@ pub struct Profile {
 pub const EASYTIER_2_7_1_C97F36B: Profile = Profile {
     id: "2.7.1-c97f36b",
     version: "2.7.1",
-    revision: crate::PROTOTYPE_REVISION,
+    revision: "c97f36b8d40f3bde7a95cc9ec99fe95fe35a6ff0",
     deny_all_verified: false,
 };
 
-/// Upstream release `v2.7.1` (`0d9c52b`, 2026-11-15), the bundled kernel
-/// (`packaging/cores.toml`). Its management proto, CLI and TOML schema are
+/// Upstream release `v2.7.1` (`0d9c52b`, 2026-11-15).
+/// Its management proto, CLI and TOML schema are
 /// byte-identical to `c97f36b`, so it shares that profile's planning.
 pub const EASYTIER_2_7_1_0D9C52B: Profile = Profile {
     id: "2.7.1-0d9c52b",
@@ -41,14 +41,26 @@ pub const EASYTIER_2_7_1_0D9C52B: Profile = Profile {
     deny_all_verified: false,
 };
 
-/// Exact profiles with a non-persisting runtime patch transport. Both 2.7.1
+/// Bundled release v2.7.2, also the linked management bindings.
+pub const EASYTIER_2_7_2_2D5D1C9: Profile = Profile {
+    id: "2.7.2-2d5d1c9",
+    version: "2.7.2",
+    revision: crate::PROTOTYPE_REVISION,
+    deny_all_verified: false,
+};
+
+/// Exact profiles with a non-persisting runtime patch transport. All current
 /// profiles persist the complete TOML before applying a PatchConfig change.
 pub const MEMORY_ONLY_PATCH_PROFILES: &[&str] = &[];
 
 /// Every profile this adapter ships, newest last. `c97f36b` stays for the
 /// source-built development kernels the existing fixtures and privileged
 /// suites pin; release packaging trusts only `cores.lock` digests.
-pub const ALL: &[Profile] = &[EASYTIER_2_7_1_C97F36B, EASYTIER_2_7_1_0D9C52B];
+pub const ALL: &[Profile] = &[
+    EASYTIER_2_7_1_C97F36B,
+    EASYTIER_2_7_1_0D9C52B,
+    EASYTIER_2_7_2_2D5D1C9,
+];
 
 /// Shortest revision prefix accepted as a match (git's default abbreviation).
 const MIN_REVISION_PREFIX: usize = 7;
@@ -87,7 +99,7 @@ pub fn by_id(id: &str) -> Option<&'static Profile> {
     ALL.iter().find(|profile| profile.id == id)
 }
 
-// Rows verified independently of host privilege for both exact profiles.
+// Rows verified independently of host privilege for all exact profiles.
 const VERIFIED_ROWS: &[&str] = &[
     capability::CONFIG_DHCP_IPV4_CIDR,
     capability::CONFIG_DEFAULT_PROTOCOL,
@@ -126,9 +138,7 @@ static SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock
 
 /// Known profile capabilities independent of privilege.
 pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str] {
-    if profile.is_some_and(|profile| {
-        *profile == EASYTIER_2_7_1_C97F36B || *profile == EASYTIER_2_7_1_0D9C52B
-    }) {
+    if profile.is_some_and(|profile| ALL.contains(profile)) {
         VERIFIED_ROWS
     } else {
         &[]
@@ -189,8 +199,11 @@ mod tests {
 
     #[test]
     fn bundled_release_cannot_patch_the_readonly_epoch_config() {
-        let release = find(&core("2.7.1", "0d9c52b1")).unwrap();
-        assert!(!MEMORY_ONLY_PATCH_PROFILES.contains(&release.id));
+        let release = find(&core("2.7.2", "2d5d1c9e")).unwrap();
+        assert_eq!(release.id, "2.7.2-2d5d1c9");
+        assert!(!release.deny_all_verified);
+        assert!(find(&core("2.7.1", "2d5d1c9e")).is_none());
+        assert!(MEMORY_ONLY_PATCH_PROFILES.is_empty());
     }
 
     #[test]

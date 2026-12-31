@@ -237,7 +237,7 @@ def serving(service, what):
     status = eventually(what, lambda: service.ctl("status"),
                         lambda body: body["host"]["phase"] == "serving")
     assert status["host"]["mode"] == "service", status
-    assert status["default_core_version"] == "2.7.1", status
+    assert status["default_core_version"] == "2.7.2", status
     assert_native_service(service)
     assert status["host"]["build"] == service.call(service.host, "--version").strip().split()[1]
     return status
@@ -257,7 +257,7 @@ def probe_driver_references(service, msi):
     root = PAYLOAD / "driver-probe"
     # Use the verified upstream fixture beside the test binary. The MSI
     # deliberately leaves the driver out of the installed kernel store.
-    source = service.installer.parent / "cores" / "2.7.1"
+    source = service.installer.parent / "cores" / "2.7.2"
     directory = root / "cores" / os.environ["ETD_G2_SHA"]
     directory.mkdir(parents=True)
     driver = directory / "WinDivert64.sys"

@@ -2,7 +2,7 @@
 # New licenses and sources must be inspected rather than silently ignored.
 [advisories]
 yanked = "deny"
-# Temporary exceptions for EasyTier c97f36b (2026-11-25); no compatible
+# Temporary exceptions for EasyTier 2d5d1c9 (2026-12-31); no compatible
 # patched versions resolved by cargo update -p. Revisit on every upstream
 # revision change and before enabling the real kernel adapter or publishing.
 # New advisory IDs still fail CI. These are not fixes to the upstream crates.
@@ -47,15 +47,15 @@ confidence-threshold = 0.8
 
 
 # The pinned upstream packages declare license-file = "../LICENSE" rather than
-# an SPDX identifier. The file is the LGPL version 3 text (checked at c97f36b).
+# an SPDX identifier. The file is the LGPL version 3 text (checked at 2d5d1c9).
 # cargo-deny could not identify it automatically; retain hash validation.
 [[licenses.clarify]]
-crate = "easytier-core@2.7.1"
+crate = "easytier-core@2.7.2"
 expression = "LGPL-3.0-only"
 license-files = [{ path = "../LICENSE", hash = 0xdb3c2abe }]
 
 [[licenses.clarify]]
-crate = "easytier-proto@2.7.1"
+crate = "easytier-proto@2.7.2"
 expression = "LGPL-3.0-only"
 license-files = [{ path = "../LICENSE", hash = 0xdb3c2abe }]
 

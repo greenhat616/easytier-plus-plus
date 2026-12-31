@@ -198,8 +198,7 @@ fn file_logging_stays_off_for_ordinary_and_key_bearing_launches() {
             spec.console_log_level = Some(etd_contract::v1::KernelLogLevel::Trace as i32);
         }
         let mut launch = ctx(spec);
-        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        fixtures::use_release(&mut launch);
         let plan = plan_private(&launch, Platform::Linux);
         let args = &plan.command.args;
         let values = |flag: &str| {
@@ -276,8 +275,7 @@ fn check_key_rendering(platform: Platform) {
     };
     let release = |spec: NetworkSpec| {
         let mut launch = ctx(spec);
-        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        fixtures::use_release(&mut launch);
         launch
     };
 
@@ -474,8 +472,7 @@ fn windows_manual_routes_render_explicit_empty_automatic_and_clear() {
     use etd_contract::v1::StringList;
     let mut launch = ctx(basic());
     launch.inputs.spec.network_secret = None;
-    launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-    launch.inputs.core.proto_revision = "0d9c52b1".into();
+    fixtures::use_release(&mut launch);
     // Automatic initially; explicit nonempty; cleared; present empty; cleared.
     for expected in [
         None,
@@ -854,9 +851,9 @@ fn every_written_key_reads_back() {
             .iter()
             .map(|f| {
                 (
-                    f.bind_addr.to_string(),
-                    f.dst_addr.to_string(),
-                    f.proto.clone(),
+                    f.rule.bind_addr.to_string(),
+                    f.rule.dst_addr.to_string(),
+                    f.rule.proto.clone(),
                 )
             })
             .collect();
@@ -944,8 +941,7 @@ fn check_nat_rendering(platform: Platform) {
     use etd_sysfx::EffectKind;
     let release = |spec: NetworkSpec| {
         let mut launch = ctx(spec);
-        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        fixtures::use_release(&mut launch);
         launch
     };
     let nat = |disable_upnp: bool| {

@@ -274,7 +274,10 @@ mod tests {
             parse("easytier-core 2.7.1-c97f36b8~-20261124"),
             ("2.7.1".into(), "c97f36b8~".into())
         );
-        // The official v2.7.1 release archives (packaging/cores.toml).
+        assert_eq!(
+            parse("easytier-core 2.7.2-2d5d1c9e-20261223\n"),
+            ("2.7.2".into(), "2d5d1c9e".into())
+        );
         assert_eq!(
             parse("easytier-core 2.7.1-0d9c52b1-20261115\n"),
             ("2.7.1".into(), "0d9c52b1".into())
@@ -292,6 +295,7 @@ mod tests {
         for text in [
             "easytier-core 2.7.1-c97f36b8-20261124",
             "easytier-core 2.7.1-0d9c52b1-20261115",
+            "easytier-core 2.7.2-2d5d1c9e-20261223",
         ] {
             assert!(crate::profiles::profile_for(&parse_version_output(text).unwrap()).is_some());
         }

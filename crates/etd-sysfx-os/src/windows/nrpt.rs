@@ -26,6 +26,15 @@ fn overlaps(namespace: &str, domains: &[String]) -> bool {
     })
 }
 
+// Get-DnsClientNrptPolicy may include empty slots and duplicate addresses.
+// DirectAccess and DNSSEC enforcement remain upstream effective-policy checks.
+fn other_servers(servers: &str) -> bool {
+    servers
+        .split([';', '\0'])
+        .map(str::trim)
+        .any(|s| !s.is_empty() && s != "100.100.100.101")
+}
+
 fn conflict(names: &[String]) -> Result<bool, WinError> {
     for path in [
         r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig",
@@ -48,9 +57,7 @@ fn conflict(names: &[String]) -> Result<bool, WinError> {
                 let Some(servers) = rule.read("GenericDNSServers")? else {
                     continue;
                 };
-                if String::from_utf16_lossy(&utf16(&servers)?).trim_end_matches('\0')
-                    != "100.100.100.101"
-                {
+                if other_servers(&String::from_utf16_lossy(&utf16(&servers)?)) {
                     return Ok(true);
                 }
             }
@@ -92,9 +99,24 @@ pub async fn preflight(names: &[String]) -> io::Result<DnsPreflight> {
 mod tests {
     use super::*;
     #[test]
+    fn empty_and_duplicate_targets_do_not_conflict() {
+        for value in [
+            "",
+            "\0",
+            "\x00100.100.100.101\0",
+            "100.100.100.101;100.100.100.101",
+        ] {
+            assert!(!other_servers(value));
+        }
+        assert!(other_servers("100.100.100.101;192.0.2.53"));
+    }
+
+    #[test]
     fn only_domains_and_descendants_overlap() {
         let names = ["example.test".into()];
         assert!(overlaps(".EXAMPLE.test.", &names));
+        assert!(overlaps("example.test", &names));
+        assert!(overlaps(".sub.example.test", &names));
         assert!(overlaps("a.example.test", &names));
         assert!(!overlaps("badexample.test", &names));
     }

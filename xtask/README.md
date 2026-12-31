@@ -53,7 +53,7 @@ their real package name, so renaming a dependency in `Cargo.toml` does not hide 
 ```sh
 cargo xtask fetch-cores                                   # every pinned target, check cores.lock
 cargo xtask fetch-cores --target host --bundle target/debug/cores
-cargo xtask fetch-cores --release v2.7.1 --update-lock    # regenerate cores.lock
+cargo xtask fetch-cores --release v2.7.2 --update-lock    # regenerate cores.lock
 ```
 
 `packaging/cores.toml` pins the bundled upstream release: repository, tag, commit, the
@@ -94,7 +94,7 @@ host image) and in the O1/O2/O3 workflows. Binaries are never committed.
 ```sh
 cargo xtask dist                       # this machine's target, release binaries
 cargo xtask dist --dry-run             # stage, verify and render; no packaging tool
-cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out out --package-version 0.1.1
+cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.2 --out out --package-version 0.1.1
 ```
 
 For the x64 Windows dual release, build the standalone tools before signing.

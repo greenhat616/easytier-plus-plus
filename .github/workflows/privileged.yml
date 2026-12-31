@@ -214,7 +214,7 @@ jobs:
             version=${pair#*:}
             out="$RUNNER_TEMP/pkg-${pair%:*}"
             ETD_BUILD_VERSION="$version" cargo build --locked -p etd-host -p etd-ui -p etd-ctl
-            cargo run --locked -p xtask -- dist --bin-dir target/debug --cores target/debug/cores/2.7.1 \
+            cargo run --locked -p xtask -- dist --bin-dir target/debug --cores target/debug/cores/2.7.2 \
               --out "$out" --package-version "$version"
             packages=("$out"/*/*.pkg)
             echo "ETD_PKG_${pair%:*}=${packages[0]}" >> "$GITHUB_ENV"
@@ -247,7 +247,7 @@ jobs:
           wix extension add -g WixToolset.UI.wixext/7.0.1
           # The fixture build carries the marker: dist must refuse it unless allowed.
           $PSNativeCommandUseErrorActionPreference = $false
-          $refused = cargo xtask dist --dry-run --bin-dir target/debug --cores target/debug/cores/2.7.1 --out (Join-Path $env:RUNNER_TEMP 'msi-refused') 2>&1 | Out-String
+          $refused = cargo xtask dist --dry-run --bin-dir target/debug --cores target/debug/cores/2.7.2 --out (Join-Path $env:RUNNER_TEMP 'msi-refused') 2>&1 | Out-String
           $code = $LASTEXITCODE
           $PSNativeCommandUseErrorActionPreference = $true
           if ($code -eq 0 -or $refused -notmatch 'built with ci-test-fixtures') { throw "dist did not refuse the ci-test-fixtures etd-host (exit $code): $refused" }
@@ -270,7 +270,7 @@ jobs:
             [IO.File]::AppendAllText((Join-Path $bin 'edpp-host.exe'), "`0etd-msi-$name")
             $out = Join-Path $env:RUNNER_TEMP "msi-$name"
             # Test packages: a ci-test-fixtures edpp-host and a debug edpp-ui.
-            cargo xtask dist --bin-dir $bin --cores target/debug/cores/2.7.1 --out $out --package-version $version --allow-test-fixtures
+            cargo xtask dist --bin-dir $bin --cores target/debug/cores/2.7.2 --out $out --package-version $version --allow-test-fixtures
             "ETD_MSI_$name=$out/x86_64-pc-windows-msvc/easytierpp-$version-x86_64.msi" >> $env:GITHUB_ENV
           }
       - name: Sign isolated Setup test copies
@@ -344,7 +344,7 @@ jobs:
             echo
           done
           # The fixture build carries the marker: dist must refuse it unless allowed.
-          if refused=$(cargo xtask dist --dry-run --bin-dir target/debug --cores target/debug/cores/2.7.1 \
+          if refused=$(cargo xtask dist --dry-run --bin-dir target/debug --cores target/debug/cores/2.7.2 \
                 --out "$RUNNER_TEMP/deb-refused" 2>&1); then
             echo "dist packaged a ci-test-fixtures etd-host: $refused"; exit 1
           fi
@@ -353,7 +353,7 @@ jobs:
             name=${package%%:*} version=${package#*:}
             ETD_BUILD_VERSION="$version" cargo build --locked -p etd-host -p etd-ctl --features etd-sysfx-os/ci-test-fixtures
             out="$RUNNER_TEMP/deb-$name"
-            cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.1 --out "$out" \
+            cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.2 --out "$out" \
               --package-version "$version" --allow-test-fixtures
             echo "ETD_DEB_$name=$out/x86_64-unknown-linux-gnu/easytierpp_${version}-1_amd64.deb" >> "$GITHUB_ENV"
           done

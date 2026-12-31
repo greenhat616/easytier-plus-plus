@@ -159,12 +159,26 @@ fn rejects_unknown_types_and_ttls_above_the_wire_maximum() {
 }
 
 #[test]
+fn windows_search_uses_primary_even_when_another_zone_sorts_first() {
+    use etd_core_easytier::plan::spec::{windows_nrpt_names, windows_search_domain};
+    let mut dns = zone(vec![]);
+    dns.domain = Some("Zeta.Test.".into());
+    assert_eq!(
+        windows_nrpt_names(Some(&dns)).unwrap(),
+        ["team.test", "zeta.test"]
+    );
+    assert_eq!(windows_search_domain(Some(&dns)).unwrap(), "zeta.test");
+    assert_eq!(windows_search_domain(None).unwrap(), "et.net");
+}
+
+#[test]
 fn dns_requires_system_on_each_profile() {
     for profile in etd_core_easytier::profiles::ALL {
         for (system, mut ctx) in [
             (true, fixtures::ctx(spec(Some(DnsSpec::default())))),
             (false, fixtures::user_ctx(spec(Some(DnsSpec::default())))),
         ] {
+            ctx.inputs.core.version = profile.version.into();
             ctx.inputs.core.profile = Some(profile.id.into());
             ctx.inputs.core.proto_revision = profile.revision.into();
             for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {

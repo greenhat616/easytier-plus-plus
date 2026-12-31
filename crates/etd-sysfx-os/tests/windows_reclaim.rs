@@ -351,7 +351,7 @@ async fn registry_and_magic_dns() {
     // The same schema used by upstream c97f36b. Only the exact random NRPT
     // id and saved SearchList are authorised by this recovery key.
     ps(&format!(
-        "$ErrorActionPreference='Stop'; New-Item -Path '{nrpt}' -Force | Out-Null; New-ItemProperty -Path '{nrpt}' -Name Comment -Value 'EasyTier Magic DNS' -PropertyType String | Out-Null; New-Item -Path '{magic}' -Force | Out-Null; New-ItemProperty -Path '{magic}' -Name NRPTRuleIDs -Value @('{id}') -PropertyType MultiString | Out-Null; $saved='{magic}\\SearchLists\\{guid}\\IPv4'; New-Item -Path $saved -Force | Out-Null; New-ItemProperty -Path $saved -Name Ready -Value 1 -PropertyType DWord | Out-Null; New-ItemProperty -Path $saved -Name OriginalSearchList -Value 'original.invalid' -PropertyType String | Out-Null"
+        "$ErrorActionPreference='Stop'; New-Item -Path '{nrpt}' -Force | Out-Null; New-ItemProperty -Path '{nrpt}' -Name Name -Value @('current.invalid', '.current.invalid') -PropertyType MultiString | Out-Null; New-ItemProperty -Path '{nrpt}' -Name Comment -Value 'EasyTier Magic DNS' -PropertyType String | Out-Null; New-Item -Path '{magic}' -Force | Out-Null; New-ItemProperty -Path '{magic}' -Name NRPTRuleIDs -Value @('{id}') -PropertyType MultiString | Out-Null; $saved='{magic}\\SearchLists\\{guid}\\IPv4'; New-Item -Path $saved -Force | Out-Null; New-ItemProperty -Path $saved -Name Ready -Value 1 -PropertyType DWord | Out-Null; New-ItemProperty -Path $saved -Name OriginalSearchList -Value 'original.invalid' -PropertyType String | Out-Null"
     ));
     let nrpt_key = ObjectKey::Rule {
         name: id,
@@ -380,6 +380,16 @@ async fn registry_and_magic_dns() {
         Undo::ReplayUpstreamRecovery,
         obs,
     );
+    let magic_reclaimer =
+        etd_sysfx_os::windows::magic_dns_reclaimer(core_store.clone(), move |_, _| {
+            let interface_guid = guid.clone();
+            Box::pin(async move {
+                Some(etd_sysfx_os::windows::MagicDnsTarget {
+                    interface_guid,
+                    primary: "current.invalid".into(),
+                })
+            })
+        });
     // A candidate outside the protected store blocks the shared record.
     // A candidate opened under the actual store directory is ignored. Use
     // an inert renamed command interpreter, not an actual external VPN.
@@ -410,7 +420,7 @@ async fn registry_and_magic_dns() {
     };
     let foreign = fixture(dir.path());
     // Proven external and nothing replayed yet: held by it, left in place.
-    let held = reclaimer(effect.kind).reclaim(&effect).await;
+    let held = magic_reclaimer.reclaim(&effect).await;
     assert!(
         matches!(&held, Err(ReclaimError::HeldBy(h)) if h.contains("easytier-gate-fixture")),
         "{held:?}"
@@ -435,7 +445,7 @@ async fn registry_and_magic_dns() {
         "Set-ItemProperty -LiteralPath '{tcpip}' -Name SearchList -Value 'original.invalid'"
     ));
     assert!(matches!(
-        reclaimer(effect.kind).reclaim(&effect).await,
+        magic_reclaimer.reclaim(&effect).await,
         Err(ReclaimError::Busy(_))
     ));
     ps(&format!(
@@ -444,7 +454,7 @@ async fn registry_and_magic_dns() {
     drop(foreign);
     let own = fixture(&core_store);
     assert_eq!(
-        reclaimer(effect.kind).reclaim(&effect).await.unwrap(),
+        magic_reclaimer.reclaim(&effect).await.unwrap(),
         Reclaimed::Removed
     );
     drop(own);
@@ -477,7 +487,7 @@ async fn registry_and_magic_dns() {
             .all(|r| r.key != magic_key && r.key != nrpt_key)
     );
     println!(
-        "REAL registry: RestoreIfOurs restored own value, preserved modified value; Magic DNS NRPT id removed then SearchList restored then recovery key removed"
+        "REAL registry: RestoreIfOurs restored own value, preserved modified value; Magic DNS SearchList restored then NRPT id removed then recovery key removed"
     );
 }
 

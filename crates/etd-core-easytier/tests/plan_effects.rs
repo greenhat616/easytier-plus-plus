@@ -154,8 +154,7 @@ fn windows_registry_values() {
 fn windows_manual_routes_keep_same_owned_route_record_through_clear() {
     use etd_contract::v1::StringList;
     let mut launch = ctx(basic());
-    launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-    launch.inputs.core.proto_revision = "0d9c52b1".into();
+    fixtures::use_release(&mut launch);
     let baseline = plan_for(&launch, Platform::Windows).unwrap();
     for routes in [
         Some(vec!["203.0.113.0/24".into()]),
@@ -420,8 +419,7 @@ fn macos_refuses_names_the_kernel_cannot_write_before_planning() {
     };
     let release = |spec| {
         let mut launch = ctx(spec);
-        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        fixtures::use_release(&mut launch);
         launch
     };
     for (spec, field) in [

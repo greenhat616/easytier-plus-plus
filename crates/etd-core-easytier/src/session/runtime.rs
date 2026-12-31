@@ -22,11 +22,12 @@ fn forward(rule: &PortForward) -> Result<PortForwardConfigPb, CoreError> {
     {
         return Err(unavailable());
     }
-    Ok(PortForwardConfigPb {
-        bind_addr: Some(bind.into()),
-        dst_addr: Some(destination.into()),
-        socket_type: SocketType::Tcp as i32,
-    })
+    Ok(PortForwardConfigPb::new(
+        SocketType::Tcp,
+        bind,
+        Some(destination),
+        None,
+    ))
 }
 fn action(present: bool) -> i32 {
     if present {
@@ -211,6 +212,18 @@ pub(super) async fn observe<D: TunnelDialer>(
 mod tests {
     use super::*;
     use prost::Message;
+    #[test]
+    fn forward_preserves_ipv6_destination_scope() {
+        let rule = PortForward {
+            protocol: TransportProtocol::Tcp as i32,
+            bind: "127.0.0.1:9123".into(),
+            destination: "[fe80::1%12]:80".into(),
+        };
+        let cfg = forward(&rule).unwrap();
+        assert_eq!(cfg.socket_addrs().1, rule.destination.parse().unwrap());
+        assert_eq!(cfg.comment, None);
+    }
+
     #[test]
     fn device_evidence_ignores_templates_and_requires_the_unique_healthy_device() {
         let wanted = PortalDevice {

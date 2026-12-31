@@ -768,15 +768,15 @@ mod tests {
     fn pin_rejects_unsafe_values() {
         let good = fs::read_to_string(repository(PIN)).unwrap();
         for (from, to) in [
-            ("tag = \"v2.7.1\"", "tag = \"../v2.7.1\""),
-            ("easytier-linux-x86_64-v2.7.1.zip", "../x.zip"),
+            ("tag = \"v2.7.2\"", "tag = \"../v2.7.2\""),
+            ("easytier-linux-x86_64-v2.7.2.zip", "../x.zip"),
             ("\"wintun.dll\"]", "\"wintun.dll\", \"WINTUN.DLL\"]"),
             ("\"wintun.dll\"]", "\"sub/wintun.dll\"]"),
             (
                 "triple = \"x86_64-apple-darwin\"",
                 "triple = \"x86_64-unknown-freebsd\"",
             ),
-            ("commit = \"0d9c52b1", "commit = \""),
+            ("commit = \"2d5d1c9e", "commit = \""),
         ] {
             assert!(good.contains(from), "{from}");
             assert!(parse_pin(&good.replacen(from, to, 1)).is_err(), "{to}");

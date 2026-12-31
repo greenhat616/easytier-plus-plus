@@ -29,8 +29,7 @@ fn static_ipv6_supported_on_both_profiles_but_tun_requires_system() {
     spec.ipv6_cidr = Some("2001:db8:6:f::41/64".into());
     for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
         let mut launch = ctx(spec.clone());
-        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        fixtures::use_release(&mut launch);
         let plan = plan_for(&launch, platform).expect("verified System release");
         assert_eq!(
             class_of(&plan, capability::CONFIG_IPV6_CIDR),
@@ -52,8 +51,7 @@ fn manual_routes_require_system_for_both_profiles() {
             spec.manual_routes = Some(StringList { values });
             assert!(plan_for(&ctx(spec.clone()), platform).is_ok());
             let mut launch = ctx(spec);
-            launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-            launch.inputs.core.proto_revision = "0d9c52b1".into();
+            fixtures::use_release(&mut launch);
             let plan = plan_for(&launch, platform).expect("verified System release");
             assert_eq!(
                 class_of(&plan, capability::CONFIG_MANUAL_ROUTES),
@@ -146,8 +144,7 @@ fn key_rows_supported_on_all_profiled_hosts() {
         for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
             let mut launch = ctx((*spec).clone());
             assert!(plan_for(&launch, platform).is_ok());
-            launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-            launch.inputs.core.proto_revision = "0d9c52b1".into();
+            fixtures::use_release(&mut launch);
             for privilege in [Privilege::System, Privilege::User] {
                 launch.inputs.privilege = privilege;
                 if privilege == Privilege::User {
@@ -451,8 +448,7 @@ fn all_platforms_accept_inbound_icmp_controls() {
     use etd_contract::v1::{AclChain, AclDirection, AclPolicy, AclProtocol, AclRule, AclVerdict};
     let release = |spec| {
         let mut launch = ctx(spec);
-        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
-        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        fixtures::use_release(&mut launch);
         launch
     };
     let rule = |protocol: AclProtocol, action: AclVerdict, pps: u32, burst: u32| AclRule {

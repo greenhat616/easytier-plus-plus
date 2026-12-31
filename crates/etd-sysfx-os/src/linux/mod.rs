@@ -1,7 +1,9 @@
 //! Linux host adapters. iproute2 supplies netlink snapshots, rtnetlink
 //! addresses mutations by interface index, and nft commits one transaction per fence.
 mod fence;
+mod kernel;
 mod network;
+pub use kernel::prepare_kernel;
 mod observe;
 mod resolved;
 

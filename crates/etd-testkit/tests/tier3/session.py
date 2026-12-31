@@ -258,7 +258,7 @@ def recovery(*, configuration=None, verify_configuration=None, replacement=None,
             def verify_live(view, host_restarted=False, verify=verify_configuration):
                 assert digest(session.core) == os.environ["ETD_G2_SHA"], "session kernel digest differs"
                 version = command(session.core, "--version").stdout.strip()
-                assert version.startswith("easytier-core 2.7.1-0d9c52b1"), "unexpected session kernel profile"
+                assert version.startswith("easytier-core 2.7.2-2d5d1c9e"), "unexpected session kernel profile"
                 wait_for_firewall_readback(session, instance, view["epoch"])
                 live = session.inventory()
                 if host_restarted:

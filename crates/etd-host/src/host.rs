@@ -316,6 +316,10 @@ async fn ledger_parts(
     if let Some(profile) = &layout.profile {
         engine = engine.with_env(profile_env(profile));
     }
+    #[cfg(target_os = "linux")]
+    if !layout.is_user_host() {
+        engine = engine.with_worker_setup(etd_sysfx_os::linux::prepare_kernel);
+    }
     let process: Arc<dyn ProcessEngine> = Arc::new(engine);
     let index = Arc::new(FileIndex::new(&layout.state));
     let ledger_exists = storage::ledger_exists(&layout.state)?;
@@ -362,6 +366,30 @@ async fn ledger_parts(
         sqlite.clone()
     };
     let mut reclaimers = os.reclaimers;
+    #[cfg(windows)]
+    if missing.is_none()
+        && let Some(reclaimer) = reclaimers
+            .iter_mut()
+            .find(|r| r.kind() == EffectKind::WinMagicDnsRecovery)
+    {
+        use etd_core_easytier::plan::{effects::adapter_guid, spec::windows_search_domain};
+        use etd_sysfx_os::windows::{MagicDnsTarget, magic_dns_reclaimer};
+
+        let ledger = ledger.clone();
+        *reclaimer = magic_dns_reclaimer(layout.cores.clone(), move |instance, epoch| {
+            let ledger = ledger.clone();
+            Box::pin(async move {
+                let inputs = ledger.generation(&instance, epoch).await.ok()??.inputs;
+                if !inputs.spec.magic_dns || inputs.spec.no_tun {
+                    return None;
+                }
+                Some(MagicDnsTarget {
+                    interface_guid: adapter_guid(&inputs.interface_name),
+                    primary: windows_search_domain(inputs.spec.dns.as_ref()).ok()?,
+                })
+            })
+        });
+    }
     reclaimers.extend(host_reclaimers_with_identity(
         process.clone(),
         clock.clone(),

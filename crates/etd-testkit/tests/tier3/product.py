@@ -157,6 +157,12 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
                          if k[0] == "process" and installed_image(value) == service.core]
                 assert len(cores) == 1, "expected exactly one installed kernel"
                 pid, born = cores[0]
+                if sys.platform == "linux":
+                    # Also check restarts with Magic DNS off. The kernel can
+                    # try to recover an unrelated resolver at every startup.
+                    mounts = Path(f"/proc/{pid}/mountinfo").read_text().splitlines()
+                    etc = [m.split()[5].split(",") for m in mounts if m.split()[4] == "/etc"]
+                    assert etc and "ro" in etc[-1], "kernel can write /etc"
                 generation_processes.add((pid, born))
                 generation_processes.update(snapshot.descendants[pid])
                 workers = management_processes(baseline, snapshot, service.host)

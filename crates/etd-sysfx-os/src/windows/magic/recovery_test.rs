@@ -8,6 +8,26 @@ use etd_testkit::{
 };
 use std::sync::Arc;
 
+fn strings(values: &[&str]) -> RawValue {
+    RawValue {
+        ty: REG_MULTI_SZ,
+        bytes: format!("{}\0\0", values.join("\0"))
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    }
+}
+
+#[test]
+fn recorded_rule_ids_cover_old_single_and_split_namespaces() {
+    let ids = std::array::from_fn::<_, 4, _>(|_| format!("{{{}}}", Uuid::new_v4()));
+    for count in [1, 2, 4] {
+        let values: Vec<_> = ids[..count].iter().map(String::as_str).collect();
+        assert_eq!(multisz(strings(&values)).unwrap(), ids[..count]);
+    }
+    assert!(multisz(strings(&[&ids[0], "", &ids[1]])).is_err());
+}
+
 struct Index;
 impl RepairIndexStore for Index {
     fn load(&self) -> Result<Option<RepairIndex>, LedgerError> {
@@ -21,6 +41,7 @@ impl RepairIndexStore for Index {
 struct ContainerPeer {
     key: String,
     root: PathBuf,
+    target: MagicDnsTarget,
 }
 impl ContainerPeer {
     fn hive(&self) -> Key {
@@ -29,7 +50,7 @@ impl ContainerPeer {
             .unwrap()
     }
     fn run(&self, owners: &[u32]) -> Result<Reclaimed, ReclaimError> {
-        replay_in(self.hive().0, || {
+        replay_in(self.hive().0, Some(&self.target), || {
             gate_candidates(
                 &self.root,
                 vec![(
@@ -99,23 +120,51 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
         }
         key.unwrap()
     };
-    let ids = [Uuid::new_v4(), Uuid::new_v4()].map(|id| format!("{{{id}}}"));
+    let ids = std::array::from_fn::<_, 4, _>(|_| format!("{{{}}}", Uuid::new_v4()));
     let other = format!("{{{}}}", Uuid::new_v4());
-    for id in ids.iter().chain([&other]) {
-        create(&format!(r"{NRPT}\{id}"));
+    create(&format!(r"{NRPT}\{other}"));
+    let record = |ids: &[String]| {
+        let values: Vec<_> = ids.iter().map(String::as_str).collect();
+        create(MAGIC).set("NRPTRuleIDs", &strings(&values)).unwrap();
+    };
+    record(&ids);
+    for (id, name) in ids
+        .iter()
+        .zip(["et.net", ".et.net", "team.test", ".team.test"])
+    {
+        create(&format!(r"{NRPT}\{id}"))
+            .set("Name", &strings(&[name]))
+            .unwrap();
     }
-    create(MAGIC)
-        .set(
-            "NRPTRuleIDs",
-            &RawValue {
-                ty: REG_MULTI_SZ,
-                bytes: format!("{}\0{}\0\0", ids[0], ids[1])
-                    .encode_utf16()
-                    .flat_map(u16::to_le_bytes)
-                    .collect(),
-            },
-        )
-        .unwrap();
+    let guid = format!("{{{}}}", Uuid::new_v4());
+    let text = |value: &str| RawValue {
+        ty: ::windows::Win32::System::Registry::REG_SZ,
+        bytes: format!("{value}\0")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    };
+    let interface = |protocol: &str, service: &str, current: &str| {
+        let saved = create(&format!(r"{MAGIC}\SearchLists\{guid}\{protocol}"));
+        saved
+            .set(
+                "Ready",
+                &RawValue {
+                    ty: REG_DWORD,
+                    bytes: 1u32.to_le_bytes().to_vec(),
+                },
+            )
+            .unwrap();
+        saved.set("OriginalSearchList", &text("old.test")).unwrap();
+        let target = create(&format!(
+            r"SYSTEM\CurrentControlSet\Services\{service}\Parameters\Interfaces\{guid}"
+        ));
+        target.set("SearchList", &text(current)).unwrap();
+        target
+    };
+    let own = interface("IPv4", "Tcpip", "et.net");
+    // The third-party value is also a recorded zone, but never the search suffix.
+    let foreign = interface("IPv6", "Tcpip6", "team.test");
     let rule_present = |id: &str| {
         Key::open(hive.0, &format!(r"{NRPT}\{id}"), KEY_READ)
             .unwrap()
@@ -124,11 +173,39 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
     let adapter = ContainerPeer {
         key: fixture.0.clone(),
         root: temp.path().into(),
+        target: MagicDnsTarget {
+            interface_guid: guid,
+            primary: "et.net".into(),
+        },
     };
     // A live listener with unresolved identity preserves the record and rules.
     assert!(matches!(adapter.run(&[73]), Err(ReclaimError::Busy(_))));
     assert!(load(hive.0).unwrap().is_some());
     assert!(ids.iter().all(|id| rule_present(id)));
+    // Crash after publishing two pairs but before writing the last suffix.
+    delete_key(hive.0, &format!(r"{NRPT}\{}", ids[3]), false).unwrap();
+    let wrong = MagicDnsTarget {
+        interface_guid: format!("{{{}}}", Uuid::new_v4()),
+        primary: "et.net".into(),
+    };
+    for target in [None, Some(&wrong)] {
+        let error = replay_in(hive.0, target, || Ok(Gate::Clear)).unwrap_err();
+        assert!(matches!(error.reclaim(), ReclaimError::NotDeletable(_)));
+        assert!(rule_present(&ids[0]) && load(hive.0).unwrap().is_some());
+        assert_eq!(own.read("SearchList").unwrap(), Some(text("et.net")));
+    }
+    let gates = std::cell::Cell::new(0);
+    let interrupted = replay_in(hive.0, Some(&adapter.target), || {
+        gates.set(gates.get() + 1);
+        if gates.get() == 3 {
+            return Err(busy("interrupted before rule removal"));
+        }
+        Ok(Gate::Clear)
+    });
+    assert!(matches!(interrupted, Err(ReplayError::Win(_))));
+    assert_eq!(own.read("SearchList").unwrap(), Some(text("old.test")));
+    assert_eq!(foreign.read("SearchList").unwrap(), Some(text("team.test")));
+    assert!(load(hive.0).unwrap().is_some());
     // A peer image that cannot be resolved here owns no local listener.
     let system = FakeSystem::new();
     let ledger = Arc::new(MemoryLedger::new(system.boot()));
@@ -185,5 +262,20 @@ async fn container_peer_allows_recovery_record_to_close_and_recorded_rules_to_be
     );
     assert!(load(hive.0).unwrap().is_none());
     assert!(ids.iter().all(|id| !rule_present(id)));
+    assert_eq!(foreign.read("SearchList").unwrap(), Some(text("team.test")));
+    assert!(matches!(
+        replay_in(hive.0, None, || Ok(Gate::Clear)),
+        Ok(Reclaimed::AlreadyAbsent)
+    ));
+    // Legacy releases used one ID for both exact and suffix namespaces.
+    record(&ids[..1]);
+    create(&format!(r"{NRPT}\{}", ids[0]))
+        .set("Name", &strings(&["et.net", ".et.net"]))
+        .unwrap();
+    assert!(matches!(
+        replay_in(hive.0, None, || Ok(Gate::Clear)),
+        Ok(Reclaimed::Removed)
+    ));
+    assert!(!rule_present(&ids[0]));
     assert!(rule_present(&other));
 }

@@ -258,13 +258,17 @@ pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<Str
         .collect()
 }
 
-/// Upstream 2.7.1 configures Magic DNS zones on Linux only through
+/// Accept only the per-link Magic DNS backend. Upstream 2.7.2 prefers
 /// systemd-resolved, and only when it is in the system query path: the
 /// resolved stub in resolv.conf, or `resolve` on the nsswitch hosts line
 /// (`dns_server/system_config/linux.rs`, `uses_resolved`). The Linux native
 /// proof ran with systemd-resolved (topic#118 msg#3986); other resolvers stay
 /// refused.
 pub(crate) fn resolved_in_query_path(resolv_conf: &str, nsswitch: &str) -> bool {
+    // The upstream recovery marker takes precedence over nss-resolve.
+    if resolv_conf.starts_with("# Configured by EasyTier Magic DNS") {
+        return false;
+    }
     fn words(line: &str) -> std::str::SplitWhitespace<'_> {
         line.split('#')
             .next()
@@ -315,9 +319,18 @@ pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<
             reason: "/dev/net/tun does not exist on this host".into(),
         });
     }
-    if spec.dns.is_some() && !system_resolver_supports_dns() {
+    check_dns(spec, system_resolver_supports_dns)
+}
+
+fn check_dns(spec: &NetworkSpec, resolved: impl FnOnce() -> bool) -> Result<(), PlanFailure> {
+    if (spec.magic_dns || spec.dns.is_some()) && !resolved() {
         return Err(PlanFailure::Prerequisite {
-            feature: etd_contract::capability::CONFIG_DNS.into(),
+            feature: if spec.dns.is_some() {
+                etd_contract::capability::CONFIG_DNS
+            } else {
+                "magic_dns"
+            }
+            .into(),
             reason: "requires systemd-resolved in the system DNS query path".into(),
         });
     }
@@ -558,6 +571,18 @@ pub(super) async fn preview_runtime(
     Ok(())
 }
 
+fn matches_committed_core(want: &CoreRef, core: &VerifiedCore) -> bool {
+    let profile = match &core.usage {
+        CoreUsage::Profiled(p) => Some(p.id.as_str()),
+        CoreUsage::LifecycleOnly => None,
+    };
+    core.descriptor.version == want.version
+        && core.descriptor.proto_revision == want.proto_revision
+        && profile == want.profile.as_deref()
+        && core.sha256 == want.sha256
+        && core.binary == want.binary
+}
+
 /// Replay a committed generation: re-verify the kernel hash, re-run the
 /// pure plan on the stored inputs and require the stored effects.
 pub(crate) async fn replay(
@@ -569,9 +594,9 @@ pub(crate) async fn replay(
     check_prerequisites(ctx.deps.mode, &stored.inputs.spec)?;
     let want = &stored.inputs.core;
     let core = resolve_core(ctx, Some(want.version.clone())).await?;
-    if core.sha256 != want.sha256 || core.binary != want.binary {
+    if !matches_committed_core(want, &core) {
         return Err(PlanFailure::Replay(format!(
-            "kernel {} no longer matches the committed hash",
+            "kernel {} no longer matches the committed identity",
             want.version
         )));
     }
@@ -938,6 +963,41 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn replay_cannot_substitute_the_new_default_for_an_old_generation() {
+        let old = CoreRef {
+            version: "2.7.1".into(),
+            proto_revision: "0d9c52b1".into(),
+            profile: Some("2.7.1-0d9c52b".into()),
+            binary: "kernel".into(),
+            sha256: [1; 32],
+        };
+        let mut verified = VerifiedCore {
+            binary: old.binary.clone(),
+            sha256: old.sha256,
+            descriptor: etd_core_api::CoreDescriptor {
+                version: old.version.clone(),
+                proto_revision: old.proto_revision.clone(),
+            },
+            usage: CoreUsage::Profiled(etd_core_api::AdapterProfile {
+                id: old.profile.clone().unwrap(),
+                deny_all_verified: false,
+            }),
+        };
+        assert!(matches_committed_core(&old, &verified));
+        verified.descriptor.version = "2.7.2".into();
+        assert!(!matches_committed_core(&old, &verified));
+        verified.descriptor.version.clone_from(&old.version);
+        verified.descriptor.proto_revision = "2d5d1c9e".into();
+        assert!(!matches_committed_core(&old, &verified));
+        verified
+            .descriptor
+            .proto_revision
+            .clone_from(&old.proto_revision);
+        verified.usage = CoreUsage::LifecycleOnly;
+        assert!(!matches_committed_core(&old, &verified));
+    }
+
+    #[test]
     fn resolver_files_must_be_absent_or_marked() {
         use etd_sysfx::{EffectIntent, EffectKind, EffectScope, ObjectKey, Persistence, Undo};
         // No tempfile dev-dependency here (frozen Cargo.toml): a unique
@@ -1012,8 +1072,24 @@ nameserver 100.100.100.101
     }
 
     #[test]
+    fn magic_dns_without_zones_requires_resolved_on_every_check() {
+        let mut spec = NetworkSpec::default();
+        assert!(check_dns(&spec, || false).is_ok());
+        spec.magic_dns = true;
+        assert!(check_dns(&spec, || true).is_ok());
+        assert!(matches!(
+            check_dns(&spec, || false),
+            Err(PlanFailure::Prerequisite { feature, .. }) if feature == "magic_dns"
+        ));
+    }
+
+    #[test]
     fn dns_zones_need_systemd_resolved_in_the_query_path() {
         use super::resolved_in_query_path as resolved;
+        assert!(!resolved(
+            "# Configured by EasyTier Magic DNS\nnameserver 127.0.0.53",
+            "hosts: resolve"
+        ));
         assert!(resolved(
             "nameserver 127.0.0.53
 options edns0

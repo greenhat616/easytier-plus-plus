@@ -16,7 +16,7 @@ from inventory import assert_exited, capture, command, digest, output
 from consistency import adapter_defaults, managed_service_changes, management_processes, runner_noise, system_policy_changes, tun_created
 
 
-CORE_VERSION = "2.7.1"
+CORE_VERSION = "2.7.2"
 
 
 def packaged_core_dir(payload):
@@ -271,7 +271,7 @@ class Service:
         try:
             self.verify_bundle(packaged=install is not None)
             version = self.call(self.core, "--version").strip()
-            assert re.fullmatch(r"easytier-core 2\.7\.1-0d9c52b1(?:-\S+)?", version), version
+            assert re.fullmatch(r"easytier-core 2\.7\.2-2d5d1c9e(?:-\S+)?", version), version
             status = eventually("installed service self-check", lambda: self.ctl("status"),
                                 lambda body: body["host"]["phase"] == "serving")
             assert status["host"]["mode"] == "service" and status["host"]["role"] == "admin"
