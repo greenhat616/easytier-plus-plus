@@ -302,6 +302,24 @@ fn transfer_error(error: CallError, operation: &'static str) -> CallError {
     }
 }
 
+fn check_peer_and_forward_capabilities(
+    negotiated: &Negotiated,
+    spec: Option<&etd_contract::NetworkSpec>,
+) -> Result<(), CallError> {
+    for cap in spec
+        .into_iter()
+        .flat_map(etd_contract::configured_capabilities)
+    {
+        if matches!(
+            cap,
+            capability::CONFIG_DERP | capability::CONFIG_PORT_FORWARD_COMMENT
+        ) {
+            negotiate::require(negotiated, cap)?;
+        }
+    }
+    Ok(())
+}
+
 fn check_v12_capability(
     negotiated: &Negotiated,
     capability: &str,
@@ -627,6 +645,12 @@ impl GrpcHostClient {
                 .iter()
                 .map(String::as_str),
         ) {
+            if matches!(
+                name,
+                capability::CONFIG_DERP | capability::CONFIG_PORT_FORWARD_COMMENT
+            ) {
+                negotiate::require(&session.negotiated, name)?;
+            }
             if session.negotiated.minor < 2
                 && (batch_b.contains(&name) || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
             {
@@ -870,6 +894,7 @@ impl HostClient for GrpcHostClient {
         let revision = request.expected_revision;
         let session = self.confirmed_session(&expected)?;
         check_v12_capability(&session.negotiated, capability::RUNTIME_VALIDATE, true)?;
+        check_peer_and_forward_capabilities(&session.negotiated, request.spec.as_ref())?;
         let mut client = session.client.clone();
         let reply = bounded(
             &self.shared,
@@ -917,6 +942,7 @@ impl HostClient for GrpcHostClient {
         let revision = header.expected_revision;
         let session = self.confirmed_session(&expected)?;
         check_v12_capability(&session.negotiated, capability::RUNTIME_APPLY, true)?;
+        check_peer_and_forward_capabilities(&session.negotiated, proposed.spec.as_ref())?;
         let mut client = session.client.clone();
         let reply = bounded(
             &self.shared,
@@ -1023,6 +1049,22 @@ impl HostClient for GrpcHostClient {
         let revision = header.expected_revision;
         let session = self.confirmed_session(&expected)?;
         check_v12_capability(&session.negotiated, capability::TOML_COMMIT, true)?;
+        if let Some(patch) = &request.patch {
+            let spec = etd_contract::NetworkSpec {
+                peers: patch
+                    .peers
+                    .as_ref()
+                    .map(|list| list.values.clone())
+                    .unwrap_or_default(),
+                port_forwards: patch
+                    .port_forwards
+                    .as_ref()
+                    .map(|list| list.rules.clone())
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            check_peer_and_forward_capabilities(&session.negotiated, Some(&spec))?;
+        }
         let mut client = session.client.clone();
         let reply = bounded(
             &self.shared,

@@ -35,6 +35,8 @@ pub const BATCH_B_CONFIG_CAPABILITIES: &[&str] = &[
     capability::CONFIG_ACL,
     capability::CONFIG_VPN_PORTAL,
     capability::CONFIG_DNS,
+    capability::CONFIG_PORT_FORWARD_COMMENT,
+    capability::CONFIG_DERP,
 ];
 
 pub fn understands_config_capability(name: &str) -> bool {

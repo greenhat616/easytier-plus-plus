@@ -130,6 +130,7 @@ impl NetworkEditorState {
             scan.scalar(row.protocol);
             scan.input(&row.bind, cx);
             scan.input(&row.destination, cx);
+            scan.input(&row.comment, cx);
         }
         scan.tokens(&self.proxy_cidrs, cx);
         scan.tokens(&self.exit_nodes, cx);

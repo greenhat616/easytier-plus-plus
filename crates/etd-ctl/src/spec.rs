@@ -245,6 +245,14 @@ pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
             .map(|values| ManagedCredentials { values }),
     };
     object.finish()?;
+    for row in etd_contract::configured_capabilities(&spec) {
+        if matches!(
+            row,
+            capability::CONFIG_PORT_FORWARD_COMMENT | capability::CONFIG_DERP
+        ) {
+            understood.push(row.into());
+        }
+    }
     Ok(ParsedSpec { spec, understood })
 }
 
@@ -327,7 +335,7 @@ fn port_forward(value: Value) -> Parsed<PortForward> {
         protocol: protocol as i32,
         bind: object.text("bind")?.unwrap_or_default(),
         destination: object.text("destination")?.unwrap_or_default(),
-        comment: None,
+        comment: object.text("comment")?,
     };
     object.finish()?;
     Ok(forward)
@@ -453,7 +461,7 @@ mod tests {
                 "ipv4_cidr":"10.0.0.1/24","peers":["tcp://p:1"],"listeners":["udp://0.0.0.0:2"],
                 "no_listener":true,"proxy_cidrs":["10.1.0.0/16"],"exit_nodes":["10.0.0.2"],
                 "enable_exit_node":true,"mtu":1380,"no_tun":true,"socks5_port":1080,
-                "port_forwards":[{"protocol":"udp","bind":"a:1","destination":"b:2"}],
+                "port_forwards":[{"protocol":"udp","bind":"a:1","destination":"b:2","comment":"备注"}],
                 "magic_dns":true,"public_ipv6_provider":true,
                 "flags":{"latency_first":true,"disable_encryption":true,"enable_kcp_proxy":true,
                   "enable_quic_proxy":true,"disable_p2p":true,"disable_udp_hole_punching":true,
@@ -498,7 +506,7 @@ mod tests {
                 protocol: TransportProtocol::Udp as i32,
                 bind: "a:1".into(),
                 destination: "b:2".into(),
-                comment: None,
+                comment: Some("备注".into()),
             }],
             magic_dns: true,
             public_ipv6_provider: true,

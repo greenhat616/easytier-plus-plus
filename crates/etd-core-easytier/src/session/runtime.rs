@@ -26,7 +26,7 @@ fn forward(rule: &PortForward) -> Result<PortForwardConfigPb, CoreError> {
         SocketType::Tcp,
         bind,
         Some(destination),
-        None,
+        rule.comment.clone(),
     ))
 }
 fn action(present: bool) -> i32 {
@@ -181,10 +181,16 @@ pub(super) async fn observe<D: TunnelDialer>(
                 )
                 .await?;
             let mut matching = response.cfgs.iter().filter(|cfg| {
-                cfg.bind_addr == expected.bind_addr && cfg.socket_type == expected.socket_type
+                cfg.socket_addrs().0 == expected.socket_addrs().0
+                    && cfg.socket_type == expected.socket_type
             });
             let row = matching.next();
-            if matching.next().is_some() || row.is_some_and(|row| row != &expected) {
+            if matching.next().is_some()
+                || row.is_some_and(|row| {
+                    row.socket_addrs().1 != expected.socket_addrs().1
+                        || (*present && row.comment != expected.comment)
+                })
+            {
                 return Err(unavailable());
             }
             Ok(row.is_some() == *present)
@@ -218,11 +224,11 @@ mod tests {
             protocol: TransportProtocol::Tcp as i32,
             bind: "127.0.0.1:9123".into(),
             destination: "[fe80::1%12]:80".into(),
-            comment: None,
+            comment: Some("服务".into()),
         };
         let cfg = forward(&rule).unwrap();
         assert_eq!(cfg.socket_addrs().1, rule.destination.parse().unwrap());
-        assert_eq!(cfg.comment, None);
+        assert_eq!(cfg.comment, rule.comment);
     }
 
     #[test]

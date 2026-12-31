@@ -68,6 +68,8 @@ pub(super) struct ForwardRow {
     pub protocol: Option<usize>,
     pub bind: Entity<InputState>,
     pub destination: Entity<InputState>,
+    pub comment: Entity<InputState>,
+    had_empty_comment: bool,
     pub added_at: Option<std::time::Instant>,
 }
 
@@ -360,6 +362,14 @@ fn forward_row(forward: Option<&PortForward>, window: &mut Window, cx: &mut App)
         },
         bind: input(forward.map_or("", |f| &f.bind), window, cx),
         destination: input(forward.map_or("", |f| &f.destination), window, cx),
+        comment: input(
+            forward
+                .and_then(|f| f.comment.as_deref())
+                .unwrap_or_default(),
+            window,
+            cx,
+        ),
+        had_empty_comment: forward.is_some_and(|f| f.comment.as_deref() == Some("")),
         added_at: forward.is_none().then(|| cx.background_executor().now()),
     }
 }
@@ -667,7 +677,10 @@ impl NetworkEditorState {
                     protocol: protocol as i32,
                     bind,
                     destination,
-                    comment: None,
+                    comment: {
+                        let text = row.comment.read(cx).value();
+                        (row.had_empty_comment || !text.is_empty()).then(|| text.to_string())
+                    },
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

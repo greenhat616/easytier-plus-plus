@@ -78,6 +78,24 @@ fn a_missing_file_is_an_empty_library() {
 }
 
 #[test]
+fn comments_round_trip_without_losing_presence_or_allowing_a_lossy_old_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path());
+    for comment in [None, Some(""), Some("中文 \"web\"\nline"), None] {
+        let mut spec = full_spec();
+        spec.port_forwards[0].comment = comment.map(str::to_owned);
+        store.save(&[profile("new", spec.clone())]).unwrap();
+        assert_eq!(store.load().unwrap()[0].spec, spec);
+        assert_eq!(
+            fs::read_to_string(store.path())
+                .unwrap()
+                .starts_with("version = 5"),
+            comment.is_some()
+        );
+    }
+}
+
+#[test]
 fn console_level_round_trips_without_downgrading_the_library() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(dir.path());
@@ -450,7 +468,7 @@ fn an_empty_file_is_an_empty_library() {
 /// What this build cannot read completely, it does not overwrite.
 #[test]
 fn unreadable_files_are_kept_as_they_are() {
-    let newer = "version = 5\n[[profile]]\nfuture = true\n";
+    let newer = "version = 6\n[[profile]]\nfuture = true\n";
     let broken = "version = 1\n[[profile\n";
     let unrelated = "[settings]\ntheme = \"dark\"\n";
     let twice = "version = 1\n\
@@ -482,7 +500,7 @@ fn unreadable_files_are_kept_as_they_are() {
                     matches!(
                         error,
                         ProfileError::UnsupportedVersion {
-                            found: 5,
+                            found: 6,
                             supported: PROFILE_SCHEMA_VERSION
                         }
                     ),

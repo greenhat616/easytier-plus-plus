@@ -55,6 +55,13 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
                         &forward.destination,
                         writable,
                     ))
+                    .child(t!("UI3-editor.forward_comment"))
+                    .child(forward_input(
+                        (key.clone(), "comment"),
+                        t!("UI3-editor.forward_comment"),
+                        &forward.comment,
+                        writable,
+                    ))
                     .into_any_element();
                 let id = format!("editor-forward-{:?}", forward.bind.entity_id());
                 EditorRow {

@@ -185,6 +185,7 @@ struct Forward<S = String> {
     bind_addr: S,
     dst_addr: S,
     proto: S,
+    comment: Option<S>,
 }
 #[derive(Serialize, Deserialize)]
 struct Flags {
@@ -336,7 +337,7 @@ impl PortableToml for PortableCodec {
                     bind: r.bind_addr.take(),
                     destination: r.dst_addr.take(),
                     protocol: proto as i32,
-                    comment: None,
+                    comment: r.comment.map(|value| value.take()),
                 });
             }
         }
@@ -381,6 +382,7 @@ impl PortableToml for PortableCodec {
                     .map(|r| Forward {
                         bind_addr: r.bind.clone(),
                         dst_addr: r.destination.clone(),
+                        comment: r.comment.clone(),
                         proto: if r.protocol() == TransportProtocol::Tcp {
                             "tcp".into()
                         } else {
@@ -443,7 +445,7 @@ ipv6="2001:db8::1"
 listeners=[]
 peer=[{uri="wss://example.test/team/sub-room_~.1"}]
 proxy_network=[{cidr="198.51.100.0/24"}]
-port_forward=[{bind_addr="127.0.0.1:9432",dst_addr="192.0.2.2:80",proto="tcp"}]
+port_forward=[{bind_addr="127.0.0.1:9432",dst_addr="192.0.2.2:80",proto="tcp",comment="中文 \"web\"\nline"}]
 [flags]
 mtu=0
 disable_relay_data=false
@@ -455,6 +457,12 @@ prefer_peer_relay=true
         assert!(matches!(&p.ipv4_mode,Some(Ipv4Mode::Ipv4Cidr(ip)) if ip=="192.0.2.1/32"));
         assert_eq!(p.ipv6_cidr.as_deref(), Some("2001:db8::1/128"));
         assert_eq!(p.listeners, Some(StringList::default()));
+        assert_eq!(
+            p.port_forwards.as_ref().unwrap().rules[0]
+                .comment
+                .as_deref(),
+            Some("中文 \"web\"\nline")
+        );
         assert_eq!(p.disable_relay_data, Some(false));
         assert_eq!(
             p,

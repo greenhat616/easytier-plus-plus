@@ -130,6 +130,7 @@ pub struct Forward {
     pub proto: &'static str,
     pub bind: SocketAddr,
     pub destination: SocketAddr,
+    pub comment: Option<String>,
 }
 
 /// IPv4 network `a.b.c.d/len` with no host bits (what `cidr::Ipv4Cidr`
@@ -461,7 +462,7 @@ impl std::fmt::Debug for Settings {
             .field("mtu", &self.mtu)
             .field("no_tun", &self.no_tun)
             .field("socks5_port", &self.socks5_port)
-            .field("port_forwards", &self.port_forwards)
+            .field("port_forward_count", &self.port_forwards.len())
             .field("magic_dns", &self.magic_dns)
             .field("public_ipv6_provider", &self.public_ipv6_provider)
             .field("flags", &self.flags)
@@ -494,6 +495,7 @@ fn forward(pf: &PortForward) -> Result<Forward, CoreError> {
         proto,
         bind,
         destination,
+        comment: pf.comment.clone(),
     })
 }
 
@@ -560,6 +562,7 @@ struct Peer<'a> {
 struct PortForwardToml {
     bind_addr: String,
     dst_addr: String,
+    comment: Option<String>,
     proto: &'static str,
 }
 
@@ -650,6 +653,7 @@ pub fn render_toml(
             .map(|pf| PortForwardToml {
                 bind_addr: pf.bind.to_string(),
                 dst_addr: pf.destination.to_string(),
+                comment: pf.comment.clone(),
                 proto: pf.proto,
             })
             .collect(),

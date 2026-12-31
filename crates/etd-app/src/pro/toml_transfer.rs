@@ -676,6 +676,7 @@ struct Forward {
     bind_addr: String,
     dst_addr: String,
     proto: String,
+    comment: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

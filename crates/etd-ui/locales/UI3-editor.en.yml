@@ -123,6 +123,7 @@ UI3-editor.clear_peer_hint: "Clears credentials on the unchanged peer address wh
 UI3-editor.add_forward: "Add port forward"
 UI3-editor.forward_protocol: "Protocol (TCP or UDP)"
 UI3-editor.forward_bind: "Bind address (IP:port)"
+UI3-editor.forward_comment: "Comment (optional)"
 UI3-editor.forward_destination: "Destination (IP:port)"
 UI3-editor.compose_peer_invalid: "Choose a protocol, a valid server address and a port."
 UI3-editor.open_peer_composer: "Compose peer address"

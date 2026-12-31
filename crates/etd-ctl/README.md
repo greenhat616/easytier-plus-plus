@@ -155,7 +155,7 @@ Unknown keys are refused, and error messages name keys, never values.
 - Booleans: `no_listener`, `enable_exit_node`, `no_tun`, `magic_dns`,
   `public_ipv6_provider`.
 - Integers: `mtu` (0 = kernel default), `socks5_port` (0 to 65535, 0 = off).
-- `port_forwards`: an array of `{"protocol": "tcp" | "udp", "bind", "destination"}`;
+- `port_forwards`: an array of `{"protocol": "tcp" | "udp", "bind", "destination", "comment" (optional string)}`;
   `protocol` is required.
 - `flags`: booleans `latency_first`, `disable_encryption`, `enable_kcp_proxy`,
   `enable_quic_proxy`, `disable_p2p`, `disable_udp_hole_punching`,

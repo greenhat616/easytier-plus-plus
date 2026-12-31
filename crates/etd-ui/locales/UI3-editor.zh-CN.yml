@@ -123,6 +123,7 @@ UI3-editor.clear_peer_hint: "应用到后台服务时清除未更改节点地址
 UI3-editor.add_forward: "添加端口转发"
 UI3-editor.forward_protocol: "协议（TCP 或 UDP）"
 UI3-editor.forward_bind: "绑定地址（IP:端口）"
+UI3-editor.forward_comment: "备注（可选）"
 UI3-editor.forward_destination: "目标地址（IP:端口）"
 UI3-editor.compose_peer_invalid: "请选择协议，并填写有效的服务器地址和端口。"
 UI3-editor.open_peer_composer: "组合节点地址"
