@@ -401,6 +401,33 @@ def preserve_disabled(service, a, b):
     nothing_left(service, "disabled service uninstall")
 
 
+def wait_for_shortcut():
+    # A successful CreateShortcuts action precedes publication in AppsFolder,
+    # especially after several rapid uninstall/install cycles. Wait for the
+    # same shell name as notifier(), then submit the real toast exactly once.
+    ole = ctypes.WinDLL("ole32")
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole.CoTaskMemFree.restype = ole.CoUninitialize.restype = None
+    shell = ctypes.WinDLL("shell32")
+    parse = shell.SHParseDisplayName
+    parse.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                      ctypes.c_ulong, ctypes.c_void_p]
+
+    def resolve():
+        item = ctypes.c_void_p()
+        hr = parse(r"shell:AppsFolder\EasytierPP.App", None, ctypes.byref(item), 0, None)
+        if item.value:
+            ole.CoTaskMemFree(item)
+        return hr
+
+    initialized = ole.CoInitialize(None)
+    assert initialized >= 0, f"CoInitialize failed: 0x{initialized & 0xffffffff:08x}"
+    try:
+        eventually("EasytierPP.App in AppsFolder", resolve, lambda hr: hr == 0)
+    finally:
+        ole.CoUninitialize()
+
+
 def msi_lifecycle():
     service = package_service()
     a, a2, b, c = (Path(os.environ[name])
@@ -442,6 +469,7 @@ def msi_lifecycle():
         assert (packaged_core_dir(PAYLOAD) / "easytier-core.exe").is_file()
         assert machine_path_has_payload(), "install did not add Easytier++ to machine PATH"
         assert (MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
+        wait_for_shortcut()
         command("cargo", "nextest", "run", "--locked", "--profile", "privileged",
                 "--run-ignored", "only", "-p", "etd-sysfx-os", "--lib", "-E",
                 "test(=windows::desktop::tests::installed_shortcut_toast)",
