@@ -43,7 +43,6 @@ const OPEN: usize = 15;
 const LAUNCH: usize = 16;
 const LICENSE: usize = 17;
 const LOG: usize = 18;
-const BOTTOM: usize = 19;
 const RESTART: usize = 20;
 
 thread_local! {
@@ -784,11 +783,9 @@ impl Window {
                         _ => self.t("重试安装", "Retry").to_owned(),
                     }
                 } else if self.action == Action::Upgrade {
-                    if self.zh {
-                        format!("升级到 {}", self.m.display)
-                    } else {
-                        format!("Upgrade to {}", self.m.display)
-                    }
+                    self.t("立即升级", "Upgrade now").to_owned()
+                } else if self.action == Action::Install {
+                    self.t("立即安装", "Install now").to_owned()
                 } else {
                     self.action_verb().to_owned()
                 }
@@ -818,7 +815,6 @@ impl Window {
                     self.t("▸ 显示详细信息", "▸ Show details").to_owned()
                 }
             }
-            BOTTOM => self.t("↓ 回到底部", "↓ Jump to latest").to_owned(),
             COPY => {
                 if self.copied {
                     self.t("✓ 已脱敏复制", "✓ Copied").to_owned()
@@ -950,6 +946,47 @@ impl Window {
         }
     }
 
+    fn measure_button_dip(&self, id: usize, min_w: i32) -> i32 {
+        let Some(fonts) = &self.fonts else {
+            return min_w;
+        };
+        let kind = self.button_kind(id);
+        let font = match kind {
+            ButtonKind::Ghost | ButtonKind::Link => fonts.small_bold,
+            _ => fonts.body_bold,
+        };
+        let text = self.button_label(id);
+        // SAFETY: measures single-line button text width using the window DC.
+        let text_px = unsafe {
+            let hdc = GetDC(self.h);
+            let old = SelectObject(hdc, font);
+            let mut r = RECT::default();
+            let w = wide(&text);
+            DrawTextW(
+                hdc,
+                w.as_ptr(),
+                -1,
+                &mut r,
+                DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(hdc, old);
+            ReleaseDC(self.h, hdc);
+            r.right - r.left
+        };
+        let text_dip = (text_px * 96 + self.dpi as i32 - 1) / self.dpi as i32;
+        let shield_dip = if self.button_has_shield(id) && !self.shield_icon.is_null() {
+            16 + 7
+        } else {
+            0
+        };
+        let pad_x = match kind {
+            ButtonKind::Ghost => 24,
+            ButtonKind::Link => 16,
+            _ => 40, // >= 20 DIP padding on each side
+        };
+        (text_dip + shield_dip + pad_x).max(min_w)
+    }
+
     fn render(&mut self, initial_center: bool) {
         let h = self.h;
         // SAFETY: all HWNDs and GDI handles are confined to the GUI thread.
@@ -1045,7 +1082,7 @@ impl Window {
 
             // Hide all interactive controls before laying out current page.
             for id in [
-                MAIN, CLOSE, REMOVE, DETAILS, COPY, OPEN, LAUNCH, LICENSE, LOG, BOTTOM, RESTART,
+                MAIN, CLOSE, REMOVE, DETAILS, COPY, OPEN, LAUNCH, LICENSE, LOG, RESTART,
             ] {
                 ShowWindow(self.c(id), SW_HIDE);
             }
@@ -1060,7 +1097,8 @@ impl Window {
                 ShowWindow(c, SW_SHOW);
             };
 
-            let foot_btn_y = 315 + failed_extra + extra;
+            let foot_btn_h = 36;
+            let foot_btn_y = 314 + failed_extra + extra;
             let running = self.page == Page::Running;
             let failed = self.page == Page::Failed;
             let done = self.page == Page::Done;
@@ -1071,7 +1109,8 @@ impl Window {
                 && (!elevated() || self.is_dummy())
                 && self.action != Action::Repair
             {
-                place(LICENSE, 20, 258, 136, 28);
+                let lic_w = self.measure_button_dip(LICENSE, 110);
+                place(LICENSE, 20, 258, lic_w, 28);
             }
 
             if running {
@@ -1079,16 +1118,13 @@ impl Window {
                 if self.details {
                     MoveWindow(
                         log,
-                        self.px(22),
-                        self.px(212),
-                        self.px(436),
-                        self.px(236),
+                        self.px(30),
+                        self.px(218),
+                        self.px(424),
+                        self.px(224),
                         1,
                     );
                     ShowWindow(log, SW_SHOW);
-                    if !self.follow && self.animation.is_none() {
-                        place(BOTTOM, 352, 169, 104, 28);
-                    }
                 }
             }
 
@@ -1098,16 +1134,13 @@ impl Window {
                 if self.details {
                     MoveWindow(
                         log,
-                        self.px(22),
-                        self.px(drawer_y + 42),
-                        self.px(436),
-                        self.px(200),
+                        self.px(30),
+                        self.px(drawer_y + 48),
+                        self.px(424),
+                        self.px(188),
                         1,
                     );
                     ShowWindow(log, SW_SHOW);
-                    if !self.follow && self.animation.is_none() {
-                        place(BOTTOM, 352, drawer_y + 2, 104, 28);
-                    }
                 }
             }
 
@@ -1120,46 +1153,48 @@ impl Window {
                 place(LAUNCH, 20, 186, 360, 32);
             }
 
-            // Footer buttons
+            // Footer buttons laid out with measured widths + comfortable padding
+            let gap = 8;
+            let mut left_x = 18;
             if failed {
-                place(COPY, 16, foot_btn_y, 118, 34);
+                let copy_w = self.measure_button_dip(COPY, 108);
+                place(COPY, left_x, foot_btn_y, copy_w, foot_btn_h);
+                left_x += copy_w + gap;
             }
             if (failed || done) && (!elevated() || self.is_dummy()) {
-                place(OPEN, if failed { 140 } else { 16 }, foot_btn_y, 104, 34);
-            }
-            if self.page == Page::Welcome && self.action == Action::Repair {
-                place(CLOSE, 204, foot_btn_y, 70, 34);
-                place(REMOVE, 282, foot_btn_y, 72, 34);
-            } else if !done {
-                let close_w = if running { 86 } else { 76 };
-                let close_x = if running {
-                    464 - close_w
-                } else {
-                    let has_primary = !failed
-                        || self.is_dummy()
-                        || (self.commands.is_some() && retryable(self.code));
-                    if has_primary {
-                        let main_w = self.primary_width();
-                        464 - main_w - 8 - close_w
-                    } else {
-                        464 - close_w
-                    }
-                };
-                place(CLOSE, close_x, foot_btn_y, close_w, 34);
-                EnableWindow(self.c(CLOSE), (!running || self.allowed).into());
-            }
-
-            if done && self.code == 3010 {
-                place(RESTART, 260, foot_btn_y, 96, 34);
+                let open_w = self.measure_button_dip(OPEN, 88);
+                place(OPEN, left_x, foot_btn_y, open_w, foot_btn_h);
             }
 
             let show_primary = !running
                 && (!failed
                     || self.is_dummy()
                     || (self.commands.is_some() && retryable(self.code)));
+            let mut right_x = 462;
             if show_primary {
-                let w = self.primary_width();
-                place(MAIN, 464 - w, foot_btn_y, w, 34);
+                let main_w = self.measure_button_dip(MAIN, 96);
+                right_x -= main_w;
+                place(MAIN, right_x, foot_btn_y, main_w, foot_btn_h);
+                right_x -= gap;
+            }
+            if done && self.code == 3010 {
+                let restart_w = self.measure_button_dip(RESTART, 92);
+                right_x -= restart_w;
+                place(RESTART, right_x, foot_btn_y, restart_w, foot_btn_h);
+            }
+            if self.page == Page::Welcome && self.action == Action::Repair {
+                let rem_w = self.measure_button_dip(REMOVE, 80);
+                right_x -= rem_w;
+                place(REMOVE, right_x, foot_btn_y, rem_w, foot_btn_h);
+                right_x -= gap;
+                let close_w = self.measure_button_dip(CLOSE, 76);
+                right_x -= close_w;
+                place(CLOSE, right_x, foot_btn_y, close_w, foot_btn_h);
+            } else if !done {
+                let close_w = self.measure_button_dip(CLOSE, 78);
+                right_x -= close_w;
+                place(CLOSE, right_x, foot_btn_y, close_w, foot_btn_h);
+                EnableWindow(self.c(CLOSE), (!running || self.allowed).into());
             }
 
             // Update window title bar text
@@ -1184,18 +1219,6 @@ impl Window {
             } else {
                 CLOSE
             }));
-        }
-    }
-
-    fn primary_width(&self) -> i32 {
-        match self.page {
-            Page::Welcome if self.action == Action::Upgrade => 148,
-            Page::Welcome if self.action == Action::Repair => 102,
-            Page::Welcome => 104,
-            Page::Failed => 108,
-            Page::Done if self.code == 3010 => 98,
-            Page::Done => 96,
-            Page::Running => 96,
         }
     }
 
@@ -1892,11 +1915,7 @@ impl Window {
                 ButtonKind::Primary
                 | ButtonKind::Secondary
                 | ButtonKind::Danger
-                | ButtonKind::Ghost
-                    if id != BOTTOM =>
-                {
-                    p.foot
-                }
+                | ButtonKind::Ghost => p.foot,
                 _ => p.bg,
             };
             let bg_brush = CreateSolidBrush(parent_bg);
@@ -1986,20 +2005,18 @@ impl Window {
                         r.bottom,
                         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                     );
-                    if self.follow || !self.details || self.animation.is_some() {
-                        let hint = self.drawer_hint();
-                        self.draw_text(
-                            hdc,
-                            &hint,
-                            fonts.small,
-                            p.muted,
-                            r.right - self.px(190),
-                            r.top,
-                            r.right - self.px(10),
-                            r.bottom,
-                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                        );
-                    }
+                    let hint = self.drawer_hint();
+                    self.draw_text(
+                        hdc,
+                        &hint,
+                        fonts.small,
+                        p.muted,
+                        r.right - self.px(190),
+                        r.top,
+                        r.right - self.px(10),
+                        r.bottom,
+                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                    );
                 }
                 ButtonKind::Link => {
                     if hovered || pressed {
@@ -2770,17 +2787,6 @@ impl Window {
                 }
                 self.render(false);
             }
-            BOTTOM => {
-                self.follow = true;
-                let end = send(self.c(LOG), WM_GETTEXTLENGTH, 0, 0);
-                send(self.c(LOG), EM_SETSEL, end as _, end);
-                send(self.c(LOG), EM_SCROLLCARET, 0, 0);
-                // SAFETY: hide jump-to-bottom button and repaint drawer hint without rebuilding log.
-                unsafe {
-                    ShowWindow(self.c(BOTTOM), SW_HIDE);
-                    InvalidateRect(self.c(DETAILS), null(), 0);
-                }
-            }
             COPY => {
                 let log = self.c(LOG);
                 send(log, EM_SETSEL, 0, -1);
@@ -2918,7 +2924,7 @@ fn run_window(
         require(!h.is_null())?;
 
         for id in [
-            LICENSE, LAUNCH, DETAILS, BOTTOM, LOG, COPY, OPEN, REMOVE, CLOSE, RESTART, MAIN,
+            LICENSE, LAUNCH, DETAILS, LOG, COPY, OPEN, REMOVE, CLOSE, RESTART, MAIN,
         ] {
             let (name, style) = match id {
                 LOG => (
@@ -3081,18 +3087,8 @@ fn run_window(
                             (-i32::from(delta) / 40).max(1)
                         };
                         send(w.c(LOG), EM_LINESCROLL, 0, lines as isize);
-                        if delta > 0 && w.follow && w.animation.is_none() {
+                        if delta > 0 {
                             w.follow = false;
-                            let drawer_y = if w.page == Page::Failed {
-                                82 + w.failed_card_h + 10
-                            } else {
-                                166
-                            };
-                            let btn = w.c(BOTTOM);
-                            label(btn, &w.button_label(BOTTOM));
-                            MoveWindow(btn, w.px(352), w.px(drawer_y + 2), w.px(104), w.px(28), 1);
-                            ShowWindow(btn, SW_SHOW);
-                            InvalidateRect(w.c(DETAILS), null(), 0);
                         }
                     }
                 }
