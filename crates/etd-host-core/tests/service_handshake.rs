@@ -145,6 +145,9 @@ async fn generated_server_refuses_invalid_allow_lists_without_committing() {
     #[cfg(windows)]
     for sid in ["s-1-1-0", "S-1-5-11", "S-1-5-32-545"] {
         for role in [Role::Control, Role::Admin] {
+            if role == Role::Control && sid != "s-1-1-0" {
+                continue;
+            }
             let mut entries = admin_entries();
             entries.push(AllowEntry {
                 principal: Some(v1::OsPrincipal {

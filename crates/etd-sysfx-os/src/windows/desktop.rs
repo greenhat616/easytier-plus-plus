@@ -1,4 +1,40 @@
 //! User-session UI only. The Run value is bound to the quoted image path.
+pub(crate) fn account_id(name: &str, group: bool) -> Option<String> {
+    use windows::{
+        Win32::Security::{
+            LookupAccountNameW, PSID, SID_NAME_USE, SidTypeAlias, SidTypeGroup, SidTypeUser,
+            SidTypeWellKnownGroup,
+        },
+        core::{HSTRING, PWSTR},
+    };
+    let mut sid = [0u64; 16];
+    let mut bytes = std::mem::size_of_val(&sid) as u32;
+    let mut domain = [0u16; 256];
+    let mut len = domain.len() as u32;
+    let mut kind = SID_NAME_USE::default();
+    let ptr = PSID(sid.as_mut_ptr().cast());
+    // SAFETY: Both output buffers are aligned, live and sized in the requested units.
+    unsafe {
+        LookupAccountNameW(
+            None,
+            &HSTRING::from(name),
+            Some(ptr),
+            &mut bytes,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut len,
+            &mut kind,
+        )
+    }
+    .ok()?;
+    if (group && [SidTypeGroup, SidTypeAlias, SidTypeWellKnownGroup].contains(&kind))
+        || (!group && kind == SidTypeUser)
+    {
+        super::token::sid_string(ptr).ok()
+    } else {
+        None
+    }
+}
+
 use super::registry::{Key, RawValue};
 use crate::desktop::{DesktopError, DesktopFeature, LoginState, UnavailableReason};
 use std::{

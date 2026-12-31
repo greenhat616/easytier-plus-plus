@@ -202,7 +202,8 @@ service details, host logs, service removal, start at login and the existing Sim
 mode member notification preference. It also shows how closing the window behaves
 with the current tray. Viewers can change the local theme and language. Changes to the service access list and clearing all data require confirmation on
 the same host session. The access review protects seeded administrators, requires
-at least one administrator and limits all-users groups to view-only access.
+at least one administrator and allows explicit Control for Windows Users and Authenticated Users.
+Windows Everyone and macOS everyone remain view-only.
 
 The professional editor opens access rules when the service and selected kernel
 both advertise support. Each direction has one chain. Rules run from highest to

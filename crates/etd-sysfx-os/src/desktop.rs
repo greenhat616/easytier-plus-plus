@@ -16,6 +16,31 @@ mod native;
 #[path = "macos/desktop.rs"]
 mod native;
 
+/// Resolve a user or group on a background worker. Return the numeric identity
+/// for review, or None if the name or selected account kind cannot be verified.
+pub fn account_id(name: &str, group: bool) -> Option<String> {
+    if name.is_empty() || name.contains('\0') {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        native::account_id(name, group)
+    }
+    #[cfg(unix)]
+    {
+        use nix::unistd::{Group, User};
+        if group {
+            Some(Group::from_name(name).ok()??.gid.as_raw().to_string())
+        } else {
+            Some(User::from_name(name).ok()??.uid.as_raw().to_string())
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopFeature {
     MemberNotifications,

@@ -142,7 +142,7 @@ fn access_reviews_principals_and_dispatches_only_valid_confirmed_changes(cx: &mu
         unreachable!()
     };
     list.entries[1].principal = Some(OsPrincipal {
-        id: Some(Id::WindowsGroupSid("s-1-5-32-545".into())),
+        id: Some(Id::WindowsGroupSid("s-1-1-0".into())),
     });
     harness.push_store(store.clone(), cx);
     cx.update_window(harness.window, |_, w, cx| {

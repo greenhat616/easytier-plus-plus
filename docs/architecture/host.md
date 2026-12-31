@@ -70,9 +70,9 @@ operating system.
 
 A service-host allow-list replacement must retain at least one Admin and retain the
 installer's built-in administrator principals as Admin (Windows SYSTEM user and
-Administrators group; Unix uid 0). Broad Windows principals (Everyone,
-Authenticated Users and Users) and the macOS everyone group (gid 12) may have Viewer
-access only. Linux group IDs have no universal all-users meaning. Windows SID matching
+Administrators group; Unix uid 0). Windows Users and Authenticated Users may
+receive Viewer or Control explicitly. Windows Everyone and macOS everyone (gid 12)
+may have Viewer access only. Linux group IDs have no universal all-users meaning. Windows SID matching
 ignores case; the listener receives canonical uppercase SID strings. The host checks
 these rules against its own platform before committing a replacement or updating the
 listener ACL and rejects invalid lists with `INVALID_SPEC`.

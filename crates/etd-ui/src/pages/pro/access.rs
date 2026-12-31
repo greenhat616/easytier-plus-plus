@@ -184,9 +184,13 @@ impl Review {
             let id = entry.principal.as_ref().and_then(|p| p.id.as_ref());
             let broad = match id {
                 Some(Id::WindowsGroupSid(s) | Id::WindowsUserSid(s)) => {
+                    if entry.role() == Role::Admin
+                        && (s.eq_ignore_ascii_case("S-1-5-11")
+                            || s.eq_ignore_ascii_case("S-1-5-32-545"))
+                    {
+                        return Some(t!("UI3-admin.access.no_group_admin"));
+                    }
                     s.eq_ignore_ascii_case("S-1-1-0")
-                        || s.eq_ignore_ascii_case("S-1-5-11")
-                        || s.eq_ignore_ascii_case("S-1-5-32-545")
                 }
                 Some(Id::UnixGid(12)) => cfg!(target_os = "macos"),
                 _ => false,
@@ -217,7 +221,6 @@ fn new_principal(input: &str, group: bool) -> Option<OsPrincipal> {
     let input = input.trim();
     #[cfg(windows)]
     let id = {
-        // The first release accepts numeric SIDs, as returned by the service.
         let mut parts = input
             .strip_prefix("S-1-")
             .or_else(|| input.strip_prefix("s-1-"))?
@@ -592,6 +595,58 @@ impl AccessPage {
                         this.dialog = None;
                         this.notice = Some(t!("UI3-admin.session_changed"));
                     } else {
+                        let input = f.identity.read(cx).value();
+                        if matches!(f.action, Action::Add)
+                            && new_principal(&input, f.group).is_none()
+                        {
+                            let group = f.group;
+                            let field = f.identity.clone();
+                            let name = input.trim().to_owned();
+                            let lookup = cx.background_executor().spawn(async move {
+                                etd_sysfx_os::desktop::account_id(&name, group)
+                            });
+                            cx.spawn(async move |page, cx| {
+                                let resolved = lookup.await;
+                                let _ = page.update(cx, |this, cx| {
+                                    let Some(Dialog::Edit(form)) = &this.dialog else {
+                                        return;
+                                    };
+                                    if form.identity != field
+                                        || form.group != group
+                                        || field.read(cx).value() != input
+                                        || !this.valid(&form.target, cx)
+                                    {
+                                        return;
+                                    }
+                                    let label = form.name.read(cx).value();
+                                    let result = resolved
+                                        .ok_or(t!("UI3-admin.access.invalid_principal"))
+                                        .and_then(|id| {
+                                            form.target.review(
+                                                Action::Add,
+                                                form.role,
+                                                group,
+                                                &id,
+                                                if label.trim().is_empty() {
+                                                    &input
+                                                } else {
+                                                    &label
+                                                },
+                                            )
+                                        });
+                                    match result {
+                                        Ok(review) => {
+                                            this.dialog = Some(Dialog::Confirm(Rc::new(review)));
+                                            this.notice = None;
+                                        }
+                                        Err(msg) => this.notice = Some(msg),
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                            return;
+                        }
                         match f.review(cx) {
                             Ok(r) => {
                                 this.dialog = Some(Dialog::Confirm(Rc::new(r)));
@@ -946,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn broad_principals_cannot_receive_control_or_admin() {
+    fn only_authenticated_and_builtin_users_can_receive_broad_control() {
         for id in [
             Id::WindowsGroupSid("s-1-1-0".into()),
             Id::WindowsGroupSid("S-1-5-11".into()),
@@ -954,6 +1009,8 @@ mod tests {
             Id::WindowsGroupSid("s-1-5-32-545".into()),
             Id::UnixGid(12),
         ] {
+            let users =
+                matches!(&id, Id::WindowsGroupSid(s) if s == "S-1-5-11" || s == "s-1-5-32-545");
             let restricted = !matches!(id, Id::UnixGid(_)) || cfg!(target_os = "macos");
             let mut store = admin_store();
             let LoadState::Loaded(list) = &mut store.allow_list else {
@@ -972,9 +1029,16 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     review.blocked_reason(),
-                    restricted.then(|| t!("UI3-admin.access.broad_view_only"))
+                    if users {
+                        (role == Role::Admin).then(|| t!("UI3-admin.access.no_group_admin"))
+                    } else {
+                        restricted.then(|| t!("UI3-admin.access.broad_view_only"))
+                    }
                 );
-                assert_eq!(review.command(&store, true).is_none(), restricted);
+                assert_eq!(
+                    review.command(&store, true).is_none(),
+                    restricted && (!users || role == Role::Admin)
+                );
             }
             assert!(
                 target
