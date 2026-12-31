@@ -44,6 +44,8 @@ const LAUNCH: usize = 16;
 const LICENSE: usize = 17;
 const LOG: usize = 18;
 const RESTART: usize = 20;
+// Hidden Static child keeping WM_GETTEXT accessible for screen readers and tier-3 tests.
+const BODY: usize = 21;
 
 thread_local! {
     static HOVERED_ID: Cell<usize> = const { Cell::new(0) };
@@ -690,6 +692,13 @@ impl Window {
         }
     }
 
+    fn body_accessible_text(&self) -> String {
+        match self.page {
+            Page::Failed => self.failure_summary_text(),
+            _ => self.hero_subtitle(),
+        }
+    }
+
     fn failure_summary_text(&self) -> String {
         let b = &self.m.brand;
         self.summary
@@ -1196,6 +1205,9 @@ impl Window {
                 place(CLOSE, right_x, foot_btn_y, close_w, foot_btn_h);
                 EnableWindow(self.c(CLOSE), (!running || self.allowed).into());
             }
+
+            // Keep hidden BODY (ID 21) synchronized for WM_GETTEXT / UI automation consumers.
+            label(self.c(BODY), &self.body_accessible_text());
 
             // Update window title bar text
             let title_text = if self.is_dummy() {
@@ -2924,13 +2936,14 @@ fn run_window(
         require(!h.is_null())?;
 
         for id in [
-            LICENSE, LAUNCH, DETAILS, LOG, COPY, OPEN, REMOVE, CLOSE, RESTART, MAIN,
+            LICENSE, LAUNCH, DETAILS, LOG, COPY, OPEN, REMOVE, CLOSE, RESTART, MAIN, BODY,
         ] {
             let (name, style) = match id {
                 LOG => (
                     "RICHEDIT50W",
                     WS_VSCROLL | WS_TABSTOP | (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32,
                 ),
+                BODY => ("Static", 0),
                 _ => ("Button", WS_TABSTOP | BS_OWNERDRAW as u32),
             };
             let c = CreateWindowExW(
@@ -2948,7 +2961,7 @@ fn run_window(
                 null(),
             );
             require(!c.is_null())?;
-            if id != LOG {
+            if id != LOG && id != BODY {
                 let prev = SetWindowLongPtrW(c, GWLP_WNDPROC, btn_hover_proc as *const () as isize);
                 let _ = ORIG_BTN_PROC.compare_exchange(
                     0,
@@ -3175,5 +3188,23 @@ mod tests {
             LogTone::Normal
         );
         assert_eq!(classify_tone("MSI 32 — 目标文件正被占用"), LogTone::Error);
+    }
+
+    #[test]
+    fn body_control_id_and_blocked_summary_match_tier3_contract() {
+        assert_eq!(BODY, 21);
+        let summary = Summary {
+            firewall: 2,
+            other: false,
+            incomplete: false,
+        };
+        let msg = summary
+            .message(
+                false,
+                "Service may be stopped. Identified firewall candidates",
+                "Check Firewall.",
+            )
+            .unwrap();
+        assert!(msg.contains("Identified firewall candidates 2"));
     }
 }
