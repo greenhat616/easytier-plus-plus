@@ -271,13 +271,16 @@ fn system_dark_and_contrast() -> (bool, bool) {
 
 fn classify_tone(line: &str) -> LogTone {
     let lower = line.to_ascii_lowercase();
+    let is_msi_error_code = lower
+        .strip_prefix("msi ")
+        .is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit));
     if line.starts_with("  related") || line.starts_with("────") || lower.contains("rollback")
     {
         LogTone::Dim
     } else if lower.contains("blocking:")
         || lower.contains("candidate")
         || lower.contains("conflict")
-        || lower.starts_with("msi ")
+        || is_msi_error_code
         || lower.starts_with("session ")
         || (lower.starts_with("result ") && !lower.starts_with("result 0"))
     {
@@ -1083,7 +1086,7 @@ impl Window {
                         1,
                     );
                     ShowWindow(log, SW_SHOW);
-                    if !self.follow {
+                    if !self.follow && self.animation.is_none() {
                         place(BOTTOM, 352, 169, 104, 28);
                     }
                 }
@@ -1102,7 +1105,7 @@ impl Window {
                         1,
                     );
                     ShowWindow(log, SW_SHOW);
-                    if !self.follow {
+                    if !self.follow && self.animation.is_none() {
                         place(BOTTOM, 352, drawer_y + 2, 104, 28);
                     }
                 }
@@ -1983,18 +1986,20 @@ impl Window {
                         r.bottom,
                         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                     );
-                    let hint = self.drawer_hint();
-                    self.draw_text(
-                        hdc,
-                        &hint,
-                        fonts.small,
-                        p.muted,
-                        r.right - self.px(190),
-                        r.top,
-                        r.right - self.px(10),
-                        r.bottom,
-                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                    );
+                    if self.follow || !self.details || self.animation.is_some() {
+                        let hint = self.drawer_hint();
+                        self.draw_text(
+                            hdc,
+                            &hint,
+                            fonts.small,
+                            p.muted,
+                            r.right - self.px(190),
+                            r.top,
+                            r.right - self.px(10),
+                            r.bottom,
+                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                        );
+                    }
                 }
                 ButtonKind::Link => {
                     if hovered || pressed {
@@ -2760,6 +2765,9 @@ impl Window {
             }
             DETAILS if matches!(self.page, Page::Running | Page::Failed) => {
                 self.details = !self.details;
+                if self.details {
+                    self.follow = true;
+                }
                 self.render(false);
             }
             BOTTOM => {
@@ -2767,7 +2775,11 @@ impl Window {
                 let end = send(self.c(LOG), WM_GETTEXTLENGTH, 0, 0);
                 send(self.c(LOG), EM_SETSEL, end as _, end);
                 send(self.c(LOG), EM_SCROLLCARET, 0, 0);
-                self.render(false);
+                // SAFETY: hide jump-to-bottom button and repaint drawer hint without rebuilding log.
+                unsafe {
+                    ShowWindow(self.c(BOTTOM), SW_HIDE);
+                    InvalidateRect(self.c(DETAILS), null(), 0);
+                }
             }
             COPY => {
                 let log = self.c(LOG);
@@ -3062,12 +3074,26 @@ fn run_window(
                     let delta = (msg.wParam >> 16) as i16;
                     if msg.message == WM_MOUSEHWHEEL || (msg.wParam & 8) != 0 {
                         send(w.c(LOG), WM_HSCROLL, usize::from(delta < 0), 0);
-                    } else {
-                        if delta > 0 && w.follow {
+                    } else if delta != 0 {
+                        let lines = if delta > 0 {
+                            -(i32::from(delta) / 40).max(1)
+                        } else {
+                            (-i32::from(delta) / 40).max(1)
+                        };
+                        send(w.c(LOG), EM_LINESCROLL, 0, lines as isize);
+                        if delta > 0 && w.follow && w.animation.is_none() {
                             w.follow = false;
-                            w.render(false);
+                            let drawer_y = if w.page == Page::Failed {
+                                82 + w.failed_card_h + 10
+                            } else {
+                                166
+                            };
+                            let btn = w.c(BOTTOM);
+                            label(btn, &w.button_label(BOTTOM));
+                            MoveWindow(btn, w.px(352), w.px(drawer_y + 2), w.px(104), w.px(28), 1);
+                            ShowWindow(btn, SW_SHOW);
+                            InvalidateRect(w.c(DETAILS), null(), 0);
                         }
-                        send(w.c(LOG), WM_MOUSEWHEEL, msg.wParam, msg.lParam);
                     }
                 }
                 _ => {
@@ -3144,5 +3170,14 @@ mod tests {
             LogTone::Dim
         );
         assert_eq!(classify_tone("CostFinalize"), LogTone::Normal);
+        assert_eq!(
+            classify_tone("MSI 阶段: CostFinalize — 所需空间 68.4 MB"),
+            LogTone::Normal
+        );
+        assert_eq!(
+            classify_tone("MSI 阶段: StopServices — 正在停止 EasytierPPHost"),
+            LogTone::Normal
+        );
+        assert_eq!(classify_tone("MSI 32 — 目标文件正被占用"), LogTone::Error);
     }
 }
