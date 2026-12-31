@@ -1,6 +1,7 @@
 //! Professional editor state and registry-driven configuration groups.
 pub(crate) mod acl;
 pub(crate) mod address;
+mod derp_map;
 mod dirty;
 pub(crate) mod dns;
 mod extended;
@@ -277,6 +278,7 @@ pub struct NetworkEditorState {
     wg_host_issue: Option<wireguard::HostIssue>,
     text: BTreeMap<&'static str, Entity<InputState>>,
     toggles: BTreeMap<&'static str, bool>,
+    derp_map: Option<derp_map::Panel>,
     pub(super) peers: Vec<EndpointRow>,
     pub(super) listeners: Vec<EndpointRow>,
     pub(super) forwards: Vec<ForwardRow>,
@@ -334,6 +336,7 @@ fn peer_composer(window: &mut Window, cx: &mut App) -> Entity<UrlInput> {
             window,
             cx,
         )
+        .with_default_ports(|scheme| Some(if scheme == "derp" { 443 } else { 11010 }))
     })
 }
 
@@ -394,6 +397,7 @@ impl NetworkEditorState {
             wg_host_issue: None,
             text: BTreeMap::new(),
             toggles: BTreeMap::new(),
+            derp_map: None,
             peers: Vec::new(),
             listeners: Vec::new(),
             forwards: Vec::new(),
@@ -476,6 +480,7 @@ impl NetworkEditorState {
         self.expanded = [true; 11];
         self.toc_open = false;
         self.scroll = ScrollHandle::new();
+        self.derp_map = None;
         self.peer_composer = peer_composer(window, cx);
         self.show_peer_composer = false;
         self.peer_motion = ListMotion::new();

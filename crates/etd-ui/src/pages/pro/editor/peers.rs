@@ -207,17 +207,19 @@ fn endpoints(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> Opt
     }
     if can_edit(view, cx) {
         if peers {
-            content = content.child(action_button(
-                "editor-compose-peer",
-                t!("UI3-editor.open_peer_composer"),
-                BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-                cx.listener(|this, _, _, cx| {
-                    if can_edit(this, cx) {
-                        this.editor.show_peer_composer = true;
-                        cx.notify();
-                    }
-                }),
-            ));
+            content = content
+                .child(super::derp_map::render(view, cx))
+                .child(action_button(
+                    "editor-compose-peer",
+                    t!("UI3-editor.open_peer_composer"),
+                    BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                    cx.listener(|this, _, _, cx| {
+                        if can_edit(this, cx) {
+                            this.editor.show_peer_composer = true;
+                            cx.notify();
+                        }
+                    }),
+                ));
         } else {
             content = content.child(action_button(
                 "btn-suggested-listeners",

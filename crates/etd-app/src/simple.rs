@@ -2,6 +2,7 @@
 //! The host owns the complete configuration and its write-only secret.
 pub mod address;
 pub mod derp;
+pub mod derp_map;
 pub mod diagnose;
 pub mod options;
 pub mod public_nodes;

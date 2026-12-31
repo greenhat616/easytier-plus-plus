@@ -24,11 +24,12 @@ use gpui_kit::{
 use std::rc::Rc;
 
 /// The protocols of the professional peer composer.
-const PROTOCOLS: [&str; 6] = ["tcp", "udp", "quic", "ws", "wss", "wg"];
+const PROTOCOLS: [&str; 7] = ["tcp", "udp", "quic", "ws", "wss", "wg", "derp"];
 
 /// EasyTier's suggested listener ports (`etd_app::SUGGESTED_LISTENERS`).
 fn default_port(protocol: &str) -> Option<u16> {
     match protocol {
+        "derp" => Some(443),
         "tcp" | "udp" => Some(11010),
         "wg" | "ws" => Some(11011),
         "quic" | "wss" => Some(11012),
@@ -297,6 +298,12 @@ pub(crate) fn render(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>
                 .children(rows)
         }))
         .children(empty)
+        .children(
+            form.servers
+                .iter()
+                .any(|uri| etd_app::simple::derp::is_derp(uri))
+                .then(|| div().text_sm().child(t!("UI3-editor.derp_simple"))),
+        )
         .child(
             div()
                 .pt_1()
