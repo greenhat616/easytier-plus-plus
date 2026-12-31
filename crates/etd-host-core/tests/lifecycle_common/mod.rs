@@ -1341,7 +1341,7 @@ impl Host<'_> {
         }
     }
 
-    async fn commit(
+    pub(super) async fn commit(
         &mut self,
         planned: Planned,
         changes: Vec<Change>,

@@ -70,6 +70,32 @@ async fn a_stopped_kernel_can_restart_with_interface_cleanup_pending() {
 }
 
 #[tokio::test]
+async fn committed_legacy_generation_never_spawns_the_current_default() {
+    let world = World::new();
+    let mut host = world.start();
+    host.wait_serving().await;
+    let mut planned = host.plan("a", Some(spec("net")), true).await.unwrap();
+    // Keep the path and hash equal. The fake store returns its current
+    // default even when replay requests a version that is no longer present.
+    let inputs = &mut planned.generation.as_mut().unwrap().inputs;
+    inputs.core.version = "2.7.1".into();
+    inputs.core.proto_revision = "0d9c52b1".into();
+    inputs.core.profile = Some("2.7.1-0d9c52b".into());
+    let change = etd_sysfx::Change::PutInstance {
+        instance: Box::new(etd_contract::v1::DesiredInstance {
+            instance_id: "a".into(),
+            spec: Some(inputs.spec.clone()),
+            desired: Desired::Running as i32,
+        }),
+        claims: planned.claims.clone(),
+    };
+    host.commit(planned, vec![change]).await.unwrap();
+    host.wait_state("a", S::GaveUp).await;
+    assert!(host.status("a").unwrap().message.contains("replay refused"));
+    assert!(world.spawned().is_empty());
+}
+
+#[tokio::test]
 async fn begin_epoch_is_refused_while_a_generation_is_open() {
     let world = World::new();
     let mut h = world.start();
