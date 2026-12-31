@@ -33,8 +33,8 @@ impl Tunnel for ServerTunnel {
 
 fn descriptor() -> CoreDescriptor {
     CoreDescriptor {
-        version: "2.7.1".into(),
-        proto_revision: "c97f36b8".into(),
+        version: "2.7.2".into(),
+        proto_revision: "2d5d1c9e".into(),
     }
 }
 

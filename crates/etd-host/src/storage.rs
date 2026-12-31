@@ -1177,6 +1177,51 @@ mod tests {
         assert!(hash_dir.join(CORE_FILE).is_file());
     }
 
+    #[tokio::test]
+    async fn release_upgrade_requires_reselection_only_for_an_explicit_old_kernel() {
+        use etd_sysfx::{BootId, Change, Ledger, sqlite::SqliteLedger};
+        use etd_testkit::conformance::ledger::changes;
+
+        let old = Manifest {
+            default_version: Some("2.7.1".into()),
+            cores: vec![ManifestEntry {
+                version: "2.7.1".into(),
+                proto_revision: "0d9c52b1".into(),
+                sha256: OLD_SHA.into(),
+            }],
+        };
+        let (manifest, dropped) = merged_manifest(&old, TRUSTED_CORES);
+        assert_eq!(manifest.default_version.as_deref(), Some("2.7.2"));
+        assert!(manifest.cores.is_empty());
+        assert_eq!(dropped, ["2.7.1"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite3");
+        let ledger = SqliteLedger::open(&path, BootId("test".into()))
+            .await
+            .unwrap();
+        ledger.close().await.unwrap();
+        assert_eq!(kernel_selection_notice(dir.path(), &dropped).await, None);
+        let ledger = SqliteLedger::open(&path, BootId("test".into()))
+            .await
+            .unwrap();
+        ledger
+            .commit(
+                0,
+                changes(
+                    "select",
+                    1,
+                    vec![Change::SelectCore(old.default_version)],
+                    vec![],
+                ),
+            )
+            .await
+            .unwrap();
+        ledger.close().await.unwrap();
+        let notice = kernel_selection_notice(dir.path(), &dropped).await.unwrap();
+        assert!(notice.contains("2.7.1") && notice.contains("select another kernel"));
+    }
+
     /// An installed store with one old entry and a payload carrying 9.9.9.
     fn upgrade_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         use etd_host_core::core_store::manifest::{MANIFEST_FILE, Manifest, ManifestEntry};

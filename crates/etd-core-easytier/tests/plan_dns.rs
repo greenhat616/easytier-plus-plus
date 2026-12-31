@@ -165,6 +165,7 @@ fn dns_requires_system_on_each_profile() {
             (true, fixtures::ctx(spec(Some(DnsSpec::default())))),
             (false, fixtures::user_ctx(spec(Some(DnsSpec::default())))),
         ] {
+            ctx.inputs.core.version = profile.version.into();
             ctx.inputs.core.profile = Some(profile.id.into());
             ctx.inputs.core.proto_revision = profile.revision.into();
             for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {

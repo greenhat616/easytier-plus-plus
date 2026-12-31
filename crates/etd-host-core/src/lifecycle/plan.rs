@@ -571,6 +571,18 @@ pub(super) async fn preview_runtime(
     Ok(())
 }
 
+fn matches_committed_core(want: &CoreRef, core: &VerifiedCore) -> bool {
+    let profile = match &core.usage {
+        CoreUsage::Profiled(p) => Some(p.id.as_str()),
+        CoreUsage::LifecycleOnly => None,
+    };
+    core.descriptor.version == want.version
+        && core.descriptor.proto_revision == want.proto_revision
+        && profile == want.profile.as_deref()
+        && core.sha256 == want.sha256
+        && core.binary == want.binary
+}
+
 /// Replay a committed generation: re-verify the kernel hash, re-run the
 /// pure plan on the stored inputs and require the stored effects.
 pub(crate) async fn replay(
@@ -582,9 +594,9 @@ pub(crate) async fn replay(
     check_prerequisites(ctx.deps.mode, &stored.inputs.spec)?;
     let want = &stored.inputs.core;
     let core = resolve_core(ctx, Some(want.version.clone())).await?;
-    if core.sha256 != want.sha256 || core.binary != want.binary {
+    if !matches_committed_core(want, &core) {
         return Err(PlanFailure::Replay(format!(
-            "kernel {} no longer matches the committed hash",
+            "kernel {} no longer matches the committed identity",
             want.version
         )));
     }
@@ -950,6 +962,41 @@ fn is_placeholder(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replay_cannot_substitute_the_new_default_for_an_old_generation() {
+        let old = CoreRef {
+            version: "2.7.1".into(),
+            proto_revision: "0d9c52b1".into(),
+            profile: Some("2.7.1-0d9c52b".into()),
+            binary: "kernel".into(),
+            sha256: [1; 32],
+        };
+        let mut verified = VerifiedCore {
+            binary: old.binary.clone(),
+            sha256: old.sha256,
+            descriptor: etd_core_api::CoreDescriptor {
+                version: old.version.clone(),
+                proto_revision: old.proto_revision.clone(),
+            },
+            usage: CoreUsage::Profiled(etd_core_api::AdapterProfile {
+                id: old.profile.clone().unwrap(),
+                deny_all_verified: false,
+            }),
+        };
+        assert!(matches_committed_core(&old, &verified));
+        verified.descriptor.version = "2.7.2".into();
+        assert!(!matches_committed_core(&old, &verified));
+        verified.descriptor.version.clone_from(&old.version);
+        verified.descriptor.proto_revision = "2d5d1c9e".into();
+        assert!(!matches_committed_core(&old, &verified));
+        verified
+            .descriptor
+            .proto_revision
+            .clone_from(&old.proto_revision);
+        verified.usage = CoreUsage::LifecycleOnly;
+        assert!(!matches_committed_core(&old, &verified));
+    }
+
     #[test]
     fn resolver_files_must_be_absent_or_marked() {
         use etd_sysfx::{EffectIntent, EffectKind, EffectScope, ObjectKey, Persistence, Undo};

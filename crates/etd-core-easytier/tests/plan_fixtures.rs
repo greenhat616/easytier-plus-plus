@@ -52,6 +52,13 @@ pub fn core(profile: Option<&str>) -> CoreRef {
     }
 }
 
+pub fn use_release(launch: &mut LaunchContext) {
+    let core = &mut launch.inputs.core;
+    core.version = "2.7.2".into();
+    core.profile = Some("2.7.2-2d5d1c9".into());
+    core.proto_revision = "2d5d1c9e".into();
+}
+
 pub fn ctx_with(
     spec: NetworkSpec,
     privilege: Privilege,

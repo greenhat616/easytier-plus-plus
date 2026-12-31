@@ -15,7 +15,7 @@ pub mod profiles;
 pub mod session;
 
 /// Upstream revision of the first adapter profile.
-pub const PROTOTYPE_REVISION: &str = "c97f36b8d40f3bde7a95cc9ec99fe95fe35a6ff0";
+pub const PROTOTYPE_REVISION: &str = "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c";
 
 pub struct EasyTierDriver;
 

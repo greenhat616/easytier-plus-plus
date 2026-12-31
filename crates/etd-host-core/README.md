@@ -150,7 +150,7 @@ For a stopped instance, preview uses the selected or default core's cached profi
 while the bundle still matches its verified identity. An unavailable profile yields
 a restart classification. Preview returns field names, revision and epoch.
 
-The bundled EasyTier 2.7.1 kernel persists the entire TOML before applying a
+The bundled EasyTier 2.7.2 kernel persists the entire TOML before applying a
 `PatchConfig` request. Its epoch file is read-only, so hostname, port-forward,
 ACL and portal-device changes require a restart. Strict online submission
 rejects these changes before creating a ticket. Display-name edits, unchanged
