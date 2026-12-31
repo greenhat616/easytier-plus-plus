@@ -42,8 +42,13 @@ def child_window(child, window_class):
 
 def control_text(hwnd, number):
     user = ctypes.windll.user32
+    control = user.GetDlgItem(hwnd, number)
+    if not control:
+        return ""
     buf = ctypes.create_unicode_buffer(16384)
-    user.SendMessageW(user.GetDlgItem(hwnd, number), 13, len(buf), buf)
+    # Bound WM_GETTEXT even if Setup stops pumping messages (SMTO_ABORTIFHUNG).
+    if not user.SendMessageTimeoutW(control, 13, len(buf), buf, 0x0002, 5000, None):
+        raise AssertionError(f"Setup control {number} did not respond")
     return buf.value
 
 
@@ -68,8 +73,7 @@ def blocked():
     kernel.CreateEventW.restype = ctypes.c_void_p
     gate = kernel.CreateEventW(None, 1, 0, r"Global\SetupFixture")
     assert gate
-    with subprocess.Popen([os.environ["ETD_SETUP_BLOCK"], "--lang", "en-US"],
-                          creationflags=subprocess.CREATE_NO_WINDOW) as child:
+    with running(os.environ["ETD_SETUP_BLOCK"], "--lang", "en-US") as child:
         hwnd = eventually("Setup welcome", lambda: child_window(child, "MsiSetupWindow"), bool)
 
         def text(number):
