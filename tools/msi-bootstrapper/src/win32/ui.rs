@@ -270,6 +270,36 @@ fn system_dark_and_contrast() -> (bool, bool) {
     }
 }
 
+fn should_offer_launch(
+    code: u32,
+    action: Action,
+    is_elevated: bool,
+    is_dummy: bool,
+    launch_exe: &str,
+) -> bool {
+    code == 0
+        && matches!(action, Action::Install | Action::Upgrade)
+        && (!is_elevated || is_dummy)
+        && !launch_exe.is_empty()
+}
+
+fn default_launch_checked(
+    code: u32,
+    action: Action,
+    is_elevated: bool,
+    is_dummy: bool,
+    launch_exe: &str,
+    install_checked: bool,
+    upgrade_checked: bool,
+) -> bool {
+    should_offer_launch(code, action, is_elevated, is_dummy, launch_exe)
+        && match action {
+            Action::Install => install_checked,
+            Action::Upgrade => upgrade_checked,
+            Action::Repair | Action::Remove => false,
+        }
+}
+
 fn classify_tone(line: &str) -> LogTone {
     let lower = line.to_ascii_lowercase();
     let is_msi_error_code = lower
@@ -484,6 +514,16 @@ impl Window {
 
     fn is_dummy(&self) -> bool {
         self.dummy.is_some()
+    }
+
+    fn can_offer_launch(&self) -> bool {
+        should_offer_launch(
+            self.code,
+            self.action,
+            elevated(),
+            self.is_dummy(),
+            &self.m.brand.launch,
+        )
     }
 
     fn is_blocked_failure(&self) -> bool {
@@ -1153,12 +1193,7 @@ impl Window {
                 }
             }
 
-            if done
-                && self.code == 0
-                && matches!(self.action, Action::Install | Action::Upgrade)
-                && (!elevated() || self.is_dummy())
-                && !self.m.brand.launch.is_empty()
-            {
+            if done && self.can_offer_launch() {
                 place(LAUNCH, 20, 186, 360, 32);
             }
 
@@ -2434,11 +2469,17 @@ impl Window {
                     };
                     if success(n) {
                         self.percent = 100;
-                        self.launch_checked = if self.action == Action::Install {
-                            self.m.brand.install_checked
-                        } else {
-                            self.m.brand.upgrade_checked
-                        };
+                        self.launch_checked = default_launch_checked(
+                            self.code,
+                            self.action,
+                            elevated(),
+                            self.is_dummy(),
+                            &self.m.brand.launch,
+                            self.m.brand.install_checked,
+                            self.m.brand.upgrade_checked,
+                        );
+                    } else {
+                        self.launch_checked = false;
                     }
                     self.append(&format!("Result {n}"));
                     if self.details {
@@ -2629,8 +2670,15 @@ impl Window {
                 self.percent = 100;
                 self.details = false;
                 self.page = Page::Done;
-                self.launch_checked =
-                    final_code == 0 && matches!(self.action, Action::Install | Action::Upgrade);
+                self.launch_checked = default_launch_checked(
+                    self.code,
+                    self.action,
+                    false,
+                    true,
+                    &self.m.brand.launch,
+                    self.m.brand.install_checked,
+                    self.m.brand.upgrade_checked,
+                );
                 self.append(&format!("Result {final_code}"));
                 self.render(false);
                 return;
@@ -2729,7 +2777,7 @@ impl Window {
                 if self.is_dummy() {
                     return true;
                 }
-                if self.launch_checked && launch(&self.m).is_err() {
+                if self.launch_checked && self.can_offer_launch() && launch(&self.m).is_err() {
                     self.status_override = Some(
                         self.t(
                             "无法核实启动文件。请从开始菜单打开应用。",
@@ -2999,7 +3047,7 @@ fn run_window(
             updates: None,
             details: action.is_err(),
             allowed: false,
-            launch_checked: true,
+            launch_checked: false,
             copied: false,
             entries: vec![],
             log_raw: String::new(),
@@ -3206,5 +3254,104 @@ mod tests {
             )
             .unwrap();
         assert!(msg.contains("Identified firewall candidates 2"));
+    }
+
+    #[test]
+    fn launch_checkbox_is_disabled_when_elevated_or_not_applicable() {
+        // Non-elevated Install/Upgrade with launch exe -> offered and follows brand default.
+        assert!(should_offer_launch(
+            0,
+            Action::Install,
+            false,
+            false,
+            "edpp-ui.exe"
+        ));
+        assert!(default_launch_checked(
+            0,
+            Action::Install,
+            false,
+            false,
+            "edpp-ui.exe",
+            true,
+            false
+        ));
+        assert!(!default_launch_checked(
+            0,
+            Action::Install,
+            false,
+            false,
+            "edpp-ui.exe",
+            false,
+            true
+        ));
+        assert!(default_launch_checked(
+            0,
+            Action::Upgrade,
+            false,
+            false,
+            "edpp-ui.exe",
+            false,
+            true
+        ));
+
+        // Elevated real installer -> never offered, never default-checked.
+        assert!(!should_offer_launch(
+            0,
+            Action::Install,
+            true,
+            false,
+            "edpp-ui.exe"
+        ));
+        assert!(!default_launch_checked(
+            0,
+            Action::Install,
+            true,
+            false,
+            "edpp-ui.exe",
+            true,
+            true
+        ));
+        assert!(!default_launch_checked(
+            0,
+            Action::Upgrade,
+            true,
+            false,
+            "edpp-ui.exe",
+            true,
+            true
+        ));
+
+        // Non-zero exit (e.g. 3010 reboot), Repair/Remove, or empty launch exe -> never offered.
+        assert!(!should_offer_launch(
+            3010,
+            Action::Upgrade,
+            false,
+            false,
+            "edpp-ui.exe"
+        ));
+        assert!(!default_launch_checked(
+            3010,
+            Action::Upgrade,
+            false,
+            false,
+            "edpp-ui.exe",
+            true,
+            true
+        ));
+        assert!(!should_offer_launch(
+            0,
+            Action::Remove,
+            false,
+            false,
+            "edpp-ui.exe"
+        ));
+        assert!(!should_offer_launch(
+            0,
+            Action::Repair,
+            false,
+            false,
+            "edpp-ui.exe"
+        ));
+        assert!(!should_offer_launch(0, Action::Install, false, false, ""));
     }
 }
