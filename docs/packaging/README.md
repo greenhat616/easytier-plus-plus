@@ -147,7 +147,10 @@ user's elevated (policy) install cannot pass it.
 Build the [native actions](../../tools/msi-ca/README.md) in the same Cargo target
 directory as the product. The signing hook signs a staging copy of the DLL
 before WiX embeds it in the Binary table. The package records SHA-256 digests
-of the staged host and CLI for verification before invoking them.
+of the staged host and CLI. ProtectPayload verifies both before InstallServices
+on every install and repair, including manual and disabled services. The
+actions that invoke those images directly recheck their digests and keep
+read-only handles open through process creation.
 
 Windows Installer stops the old packaged service through ServiceControl. A
 verified legacy CLI installation is removed with its own uninstaller, which

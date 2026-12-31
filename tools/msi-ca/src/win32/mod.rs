@@ -11,9 +11,13 @@ use crate::{
 };
 use machine::Machine;
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{ERROR_INSTALL_FAILURE, ERROR_SUCCESS};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     INSTALLMESSAGE_INFO, MSIHANDLE, MsiCloseHandle, MsiCreateRecord, MsiGetPropertyW,
     MsiGetTargetPathW, MsiProcessMessage, MsiRecordSetStringW, MsiSetPropertyW,
@@ -96,18 +100,60 @@ impl Session {
         machine.validate(&target, true)?;
         let data = target.encode();
         self.set("ValidateTarget", &data)?;
-        self.set("ProtectPayload", &data)?;
         let images = self.property("EtdImages")?;
+        self.set("ProtectPayload", &format!("{images};{data}"))?;
         self.set("VerifyServing", &images)?;
         self.set("CleanupRuntime", &images)
     }
 }
 
-fn check_image(file: &Path, digest: &str) -> Result<()> {
+struct Images<'a> {
+    host: &'a str,
+    ctl: &'a str,
+}
+
+impl<'a> Images<'a> {
+    fn parse(data: &'a str) -> Result<Self> {
+        let (host, ctl) = data.split_once('|').ok_or("Missing package digests")?;
+        require(
+            [host, ctl].iter().all(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            }),
+            "Invalid package digests",
+        )?;
+        Ok(Self { host, ctl })
+    }
+
+    fn protection(data: &'a str) -> Result<(Self, Target)> {
+        let (images, target) = data.split_once(';').ok_or("Missing payload data")?;
+        Ok((Self::parse(images)?, Target::parse(target)?))
+    }
+
+    fn check_pair(&self, machine: &Machine) -> Result<(File, File)> {
+        let host = check_image(&machine.host(), self.host)?;
+        let ctl = check_image(&machine.payload.join("edpp-ctl.exe"), self.ctl)?;
+        Ok((host, ctl))
+    }
+}
+
+// Keep the verified handles open without write/delete sharing across direct launches.
+fn check_image(path: &Path, digest: &str) -> Result<File> {
+    let mut file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| "Missing package image")?;
+    acl::file(path)?;
+    check_digest(&mut file, digest)?;
+    Ok(file)
+}
+
+fn check_digest(mut input: impl Read, digest: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
-    let mut input = std::fs::File::open(file).map_err(|_| "Missing package image")?;
     let mut hash = Sha256::new();
-    use std::io::Read;
     let mut buf = [0; 16384];
     loop {
         let n = input
@@ -136,7 +182,14 @@ fn action(session: Session, name: &str) -> Result<()> {
     match name {
         "InspectTarget" => session.inspect(&machine),
         "ValidateTarget" => machine.validate(&Target::parse(&data()?)?, false),
-        "ProtectPayload" => machine.protect(&Target::parse(&data()?)?),
+        "ProtectPayload" => {
+            let data = data()?;
+            let (images, target) = Images::protection(&data)?;
+            machine.protect(&target)?;
+            // Vital for every install and repair, even if StartServices is suppressed.
+            images.check_pair(&machine)?;
+            Ok(())
+        }
         "PrepareService" => service::prepare(session, &machine),
         "StopPackage" => service::check_removal(&machine),
         "RollbackAuto" => service::restore(&machine, "#2", true),
@@ -145,15 +198,14 @@ fn action(session: Session, name: &str) -> Result<()> {
         "CleanupRuntime" | "VerifyServing" => {
             machine.check_payload()?;
             let images = data()?;
-            let (host, ctl) = images.split_once('|').ok_or("Missing package digests")?;
-            check_image(&machine.host(), host)?;
+            let images = Images::parse(&images)?;
             if name == "CleanupRuntime" {
+                let _host = check_image(&machine.host(), images.host)?;
                 process::run(session, &machine, &machine.host(), process::Tool::Cleanup)?;
                 Ok(())
             } else {
+                let _verified = images.check_pair(&machine)?;
                 let client = machine.payload.join("edpp-ctl.exe");
-                acl::file(&client)?;
-                check_image(&client, ctl)?;
                 service::verify(session, &machine, &client)
             }
         }
@@ -192,6 +244,33 @@ export!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn protect_requires_two_matching_images_before_service_registration() {
+        let host = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let ctl = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let target = r"0|0|1234,wintun.dll|D:\Apps\Easytier++";
+        let data = format!("{host}|{ctl};{target}");
+        let (images, decoded) = Images::protection(&data).unwrap();
+        assert_eq!(decoded.encode(), target);
+        check_digest(&b"abc"[..], images.host).unwrap();
+        check_digest(&b""[..], images.ctl).unwrap();
+        for pin in [images.host, images.ctl] {
+            assert_eq!(
+                check_digest(&b"changed"[..], pin),
+                Err("Package image mismatch")
+            );
+        }
+        for bad in [
+            target.to_owned(),
+            format!("{host};{target}"),
+            format!("|{ctl};{target}"),
+            format!("{host}|{ctl}|x;{target}"),
+            format!("{host}|bad;{target}"),
+        ] {
+            assert!(Images::protection(&bad).is_err());
+        }
+    }
+
     #[test]
     fn failure_stops_checked_actions() {
         assert_eq!(status(Ok(())), 0);

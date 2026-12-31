@@ -276,6 +276,10 @@ jobs:
             cargo xtask dist --bin-dir $bin --cores target/debug/cores/2.7.2 --out $out --package-version $version --allow-test-fixtures
             "ETD_MSI_$name=$out/x86_64-pc-windows-msvc/easytierpp-$version-x86_64.msi" >> $env:GITHUB_ENV
           }
+      - name: Refuse mismatched service and CLI images before service registration
+        if: matrix.suite == 'msi'
+        shell: pwsh
+        run: '& $env:ETD_G2_PYTHON -B -u .github/scripts/test-msi-images.py'
       - name: Sign isolated Setup test copies
         if: matrix.suite == 'setup'
         run: ./.github/scripts/setup-fixtures.ps1
