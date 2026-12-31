@@ -7,12 +7,15 @@ use super::{
 use crate::model::{Event, attempt, retryable};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    ffi::OsString,
     fs::{File, OpenOptions},
     io::{Read, Write},
     os::windows::{
+        ffi::OsStringExt,
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -100,19 +103,37 @@ impl Channel {
         serde_json::from_slice(&buf).map(Some).map_err(|_| 13)
     }
 }
-fn peer(process: &OwnedHandle, pid: u32) -> Result<()> {
+fn session_id(pid: u32) -> Result<u32> {
     let mut local = 0;
-    let mut other = 0;
+    // SAFETY: the output is writable for one session ID.
+    require(unsafe { ProcessIdToSessionId(pid, &mut local) } != 0)?;
+    Ok(local)
+}
+
+// The shell can return only limited query and synchronize access across UAC.
+// Use the connected client's session instead of reopening the elevated PID.
+fn check_worker(process: &OwnedHandle, pid: u32, session: u32, exe: &Path) -> Result<()> {
     let h = process.as_raw_handle();
-    // SAFETY: live process handle and writable session IDs.
-    unsafe {
-        require(
-            GetProcessId(h) == pid
-                && ProcessIdToSessionId(pid, &mut other) != 0
-                && ProcessIdToSessionId(std::process::id(), &mut local) != 0
-                && local == other,
-        )?;
-    }
+    // SAFETY: process owns the shell's handle throughout validation.
+    require(pid != 0 && unsafe { GetProcessId(h) } == pid)?;
+    require(session_id(std::process::id())? == session)?;
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    // SAFETY: len gives the writable capacity in UTF-16 units.
+    require(unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0)?;
+    let image = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+    require(
+        image.canonicalize().map_err(|_| 1620u32)? == exe.canonicalize().map_err(|_| 1620u32)?,
+    )?;
+    // SAFETY: zero timeout probes liveness on the same handle.
+    require(unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT)
+}
+
+fn check_parent(process: &OwnedHandle, pid: u32) -> Result<()> {
+    let h = process.as_raw_handle();
+    // SAFETY: worker holds a query handle for the pipe server.
+    require(unsafe { GetProcessId(h) } == pid)?;
+    require(session_id(pid)? == session_id(std::process::id())?)?;
     super::package::check_peer(h)?;
     // SAFETY: the handle has SYNCHRONIZE access.
     require(unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT)
@@ -141,7 +162,8 @@ fn connect() -> Result<(Channel, OwnedHandle)> {
             return Err(GetLastError());
         }
         let file = File::from_raw_handle(raw);
-        let exe = wide(std::env::current_exe().map_err(|_| 2u32)?);
+        let path = std::env::current_exe().map_err(|_| 2u32)?;
+        let exe = wide(&path);
         let args = wide(format!("--worker {id} {}", std::process::id()));
         let verb = wide("runas");
         let mut info = SHELLEXECUTEINFOW {
@@ -171,7 +193,9 @@ fn connect() -> Result<(Channel, OwnedHandle)> {
         }
         let mut pid = 0;
         require(GetNamedPipeClientProcessId(raw, &mut pid) != 0)?;
-        peer(&process, pid)?;
+        let mut session = 0;
+        require(GetNamedPipeClientSessionId(raw, &mut session) != 0)?;
+        check_worker(&process, pid, session, &path)?;
         require(SetNamedPipeHandleState(raw, &PIPE_WAIT, null(), null()) != 0)?;
         Ok((Channel { file, tx: 0, rx: 0 }, process))
     }
@@ -250,11 +274,11 @@ pub(super) fn worker(m: &Manifest, args: &[String]) -> Result<u32> {
             GetNamedPipeServerProcessId(file.as_raw_handle(), &mut pid) != 0
                 && pid.to_string() == *parent,
         )?;
-        let raw = OpenProcess(PROCESS_QUERY_INFORMATION | 0x100000, 0, pid);
+        let raw = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
         require(!raw.is_null())?;
         OwnedHandle::from_raw_handle(raw)
     };
-    peer(&process, pid)?;
+    check_parent(&process, pid)?;
     let mut channel = Channel { file, tx: 0, rx: 0 };
     let start = Instant::now();
     let plan: Plan = loop {
@@ -365,4 +389,39 @@ fn serve(m: &Manifest, plan: Plan, mut link: Link<'_>) -> Result<u32> {
         }
     }
     Err(1460)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn own_process(access: u32) -> OwnedHandle {
+        // SAFETY: open only this test process and transfer the new handle once.
+        unsafe {
+            let handle = OpenProcess(access, 0, std::process::id());
+            assert!(!handle.is_null());
+            OwnedHandle::from_raw_handle(handle)
+        }
+    }
+
+    #[test]
+    fn worker_accepts_limited_query_and_synchronize() {
+        let process = own_process(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE);
+        let pid = std::process::id();
+        let session = session_id(pid).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(check_worker(&process, pid, session, &exe), Ok(()));
+        assert_eq!(check_worker(&process, pid + 1, session, &exe), Err(1620));
+        assert_eq!(check_worker(&process, pid, session ^ 1, &exe), Err(1620));
+        assert_eq!(
+            check_worker(&process, pid, session, exe.parent().unwrap()),
+            Err(1620)
+        );
+        for access in [PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE] {
+            assert_eq!(
+                check_worker(&own_process(access), pid, session, &exe),
+                Err(1620)
+            );
+        }
+    }
 }
