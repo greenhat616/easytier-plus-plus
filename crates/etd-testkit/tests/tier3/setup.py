@@ -19,7 +19,12 @@ def setup(name, *args, code=0):
     log.unlink(missing_ok=True)
     result = subprocess.run([path, *args, "/norestart", "/l*v", str(log)],
                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=600)
-    assert result.returncode == code, (name, args, result.returncode)
+    if result.returncode != code:
+        # Report only MSI action names and numeric results. The verbose log
+        # also contains private paths and complete custom action commands.
+        lines = log.read_bytes().replace(b"\0", b"") if log.exists() else b""
+        actions = re.findall(rb"Action ended [\d:]+: (\w+)\. Return value (\d+)", lines)
+        raise AssertionError((name, args, result.returncode, actions[-8:]))
     if code != 1638:
         assert log.stat().st_size
     return log
