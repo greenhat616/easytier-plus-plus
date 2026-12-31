@@ -255,7 +255,11 @@ pub fn pack() -> Result<(), Error> {
     if verifying && !m.signer.is_empty() && signer(Path::new(output)).as_ref() != Ok(&m.signer) {
         return Err("Setup and MSI must have the same trusted publisher".into());
     }
-    let version_info = super::version::info(&m);
+    let filename = Path::new(output)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid Setup filename")?;
+    let version_info = super::version::info(&m, filename);
     let json = serde_json::to_vec(&m)?;
     if !verifying {
         fs::copy(stub, output)?;

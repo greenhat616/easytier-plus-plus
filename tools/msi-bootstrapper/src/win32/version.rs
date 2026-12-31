@@ -25,7 +25,7 @@ fn block(key: &str, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
     b
 }
 
-pub(super) fn info(m: &Manifest) -> Vec<u8> {
+pub(super) fn info(m: &Manifest, filename: &str) -> Vec<u8> {
     let mut fields =
         m.id.version
             .split('.')
@@ -40,8 +40,13 @@ pub(super) fn info(m: &Manifest) -> Vec<u8> {
     .flat_map(u32::to_le_bytes)
     .collect::<Vec<_>>();
     let description = format!("{} Setup", m.brand.name);
+    let copyright = format!("Copyright (C) {} contributors", m.brand.name);
     let strings = [
+        ("CompanyName", m.brand.name.as_str()),
         ("FileDescription", &description),
+        ("InternalName", "setup"),
+        ("LegalCopyright", &copyright),
+        ("OriginalFilename", filename),
         ("ProductName", &m.brand.name),
         ("FileVersion", &m.id.version),
         ("ProductVersion", &m.display),
@@ -58,4 +63,37 @@ pub(super) fn info(m: &Manifest) -> Vec<u8> {
             block("VarFileInfo", true, &[], &[translation]),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_identifies_the_product_and_original_output() {
+        let m = super::super::dummy_manifest();
+        let data = info(&m, "example-setup.exe");
+        for (key, value) in [
+            ("CompanyName", "Easytier++"),
+            ("FileDescription", "Easytier++ Setup"),
+            ("InternalName", "setup"),
+            ("LegalCopyright", "Copyright (C) Easytier++ contributors"),
+            ("OriginalFilename", "example-setup.exe"),
+            ("FileVersion", &m.id.version),
+            ("ProductName", &m.brand.name),
+            ("ProductVersion", &m.display),
+        ] {
+            let field = block(key, true, &words(value), &[]);
+            assert!(data.windows(field.len()).any(|w| w == field), "{key}");
+        }
+    }
+
+    #[test]
+    fn setup_manifest_preserves_execution_and_display_settings() {
+        let xml = include_str!("../../stub.manifest");
+        assert!(xml.contains(r#"requestedExecutionLevel level="asInvoker" uiAccess="false""#));
+        assert!(xml.contains(r#"supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}""#));
+        assert!(xml.contains(">PerMonitorV2</dpiAwareness>"));
+        assert!(xml.contains("Microsoft.Windows.Common-Controls"));
+    }
 }

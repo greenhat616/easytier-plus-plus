@@ -1,8 +1,13 @@
 use std::{env, fs, path::PathBuf};
 
 mod core_lock;
+#[cfg(windows)]
+#[path = "../../packaging/windows/resources.rs"]
+mod resources;
 
 fn main() {
+    #[cfg(windows)]
+    resources::embed("edpp-host", "Host");
     println!("cargo:rerun-if-changed=cores.lock");
     println!("cargo:rerun-if-changed=core_lock.rs");
     // DLL hardening (doc#13): the loader resolves edpp-host.exe's own
