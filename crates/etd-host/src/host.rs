@@ -316,6 +316,10 @@ async fn ledger_parts(
     if let Some(profile) = &layout.profile {
         engine = engine.with_env(profile_env(profile));
     }
+    #[cfg(target_os = "linux")]
+    if !layout.is_user_host() {
+        engine = engine.with_worker_setup(etd_sysfx_os::linux::prepare_kernel);
+    }
     let process: Arc<dyn ProcessEngine> = Arc::new(engine);
     let index = Arc::new(FileIndex::new(&layout.state));
     let ledger_exists = storage::ledger_exists(&layout.state)?;

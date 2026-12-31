@@ -53,6 +53,12 @@ pub struct HostLayout {
 }
 
 impl HostLayout {
+    /// User hosts run unprivileged and cannot create a mount namespace.
+    #[cfg(target_os = "linux")]
+    pub fn is_user_host(&self) -> bool {
+        self.user_host
+    }
+
     pub fn is_packaged(&self) -> bool {
         self.packaged
     }

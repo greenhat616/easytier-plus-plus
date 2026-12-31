@@ -135,6 +135,13 @@ in place, as a conflict, while another EasyTier process runs.
 
 ## Linux
 
+The system service launches every kernel in a private mount namespace with
+`/etc` recursively read-only. This requires CAP_SYS_ADMIN and mount_setattr
+(Linux 5.12 or newer). A setup failure, an EasyTier resolver header or
+pending recovery files block launch even when Magic DNS is off. Both the
+Magic DNS switch and explicit zones require systemd-resolved in the query path.
+The host never restores or removes another installation's DNS files.
+
 Snapshots come from `ip -j` (iproute2), mutations of links go through rtnetlink by
 interface index, DNS through the resolve1 D-Bus API, fences through `nft`.
 

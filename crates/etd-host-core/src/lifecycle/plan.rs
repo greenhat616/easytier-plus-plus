@@ -258,13 +258,17 @@ pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<Str
         .collect()
 }
 
-/// Upstream 2.7.1 configures Magic DNS zones on Linux only through
+/// Accept only the per-link Magic DNS backend. Upstream 2.7.2 prefers
 /// systemd-resolved, and only when it is in the system query path: the
 /// resolved stub in resolv.conf, or `resolve` on the nsswitch hosts line
 /// (`dns_server/system_config/linux.rs`, `uses_resolved`). The Linux native
 /// proof ran with systemd-resolved (topic#118 msg#3986); other resolvers stay
 /// refused.
 pub(crate) fn resolved_in_query_path(resolv_conf: &str, nsswitch: &str) -> bool {
+    // The upstream recovery marker takes precedence over nss-resolve.
+    if resolv_conf.starts_with("# Configured by EasyTier Magic DNS") {
+        return false;
+    }
     fn words(line: &str) -> std::str::SplitWhitespace<'_> {
         line.split('#')
             .next()
@@ -315,9 +319,18 @@ pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<
             reason: "/dev/net/tun does not exist on this host".into(),
         });
     }
-    if spec.dns.is_some() && !system_resolver_supports_dns() {
+    check_dns(spec, system_resolver_supports_dns)
+}
+
+fn check_dns(spec: &NetworkSpec, resolved: impl FnOnce() -> bool) -> Result<(), PlanFailure> {
+    if (spec.magic_dns || spec.dns.is_some()) && !resolved() {
         return Err(PlanFailure::Prerequisite {
-            feature: etd_contract::capability::CONFIG_DNS.into(),
+            feature: if spec.dns.is_some() {
+                etd_contract::capability::CONFIG_DNS
+            } else {
+                "magic_dns"
+            }
+            .into(),
             reason: "requires systemd-resolved in the system DNS query path".into(),
         });
     }
@@ -1012,8 +1025,24 @@ nameserver 100.100.100.101
     }
 
     #[test]
+    fn magic_dns_without_zones_requires_resolved_on_every_check() {
+        let mut spec = NetworkSpec::default();
+        assert!(check_dns(&spec, || false).is_ok());
+        spec.magic_dns = true;
+        assert!(check_dns(&spec, || true).is_ok());
+        assert!(matches!(
+            check_dns(&spec, || false),
+            Err(PlanFailure::Prerequisite { feature, .. }) if feature == "magic_dns"
+        ));
+    }
+
+    #[test]
     fn dns_zones_need_systemd_resolved_in_the_query_path() {
         use super::resolved_in_query_path as resolved;
+        assert!(!resolved(
+            "# Configured by EasyTier Magic DNS\nnameserver 127.0.0.53",
+            "hosts: resolve"
+        ));
         assert!(resolved(
             "nameserver 127.0.0.53
 options edns0

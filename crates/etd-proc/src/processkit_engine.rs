@@ -26,6 +26,8 @@ use tokio::{
 #[derive(Default, Clone)]
 pub struct ProcessKitEngine {
     console_helper: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    prepare_worker: Option<fn() -> io::Result<()>>,
     /// Appended to every launch's own environment (see [`Self::with_env`]).
     extra_env: Vec<(OsString, OsString)>,
 }
@@ -40,8 +42,16 @@ impl ProcessKitEngine {
     pub fn with_console_helper(executable: PathBuf) -> Self {
         Self {
             console_helper: Some(executable),
-            extra_env: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Run host isolation on the dedicated Linux parent thread before it
+    /// creates any runtime threads or children. Failure prevents spawning.
+    #[cfg(target_os = "linux")]
+    pub fn with_worker_setup(mut self, setup: fn() -> io::Result<()>) -> Self {
+        self.prepare_worker = Some(setup);
+        self
     }
 
     /// Variables the composition root adds to every kernel launch (the
@@ -996,7 +1006,18 @@ impl ProcessEngine for ProcessKitEngine {
         cmd.env.extend(self.extra_env.iter().cloned());
         let (ready, receiver) = oneshot::channel();
         let helper = self.console_helper.clone();
+        #[cfg(target_os = "linux")]
+        let setup = self.prepare_worker;
         parent_death::worker(move || {
+            #[cfg(target_os = "linux")]
+            if let Some(prepare) = setup
+                && let Err(e) = prepare()
+            {
+                let _ = ready.send(Err(ProcessError::Containment(format!(
+                    "kernel isolation: {e}"
+                ))));
+                return;
+            }
             match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
