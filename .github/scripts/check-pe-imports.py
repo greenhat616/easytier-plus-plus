@@ -81,6 +81,10 @@ def main(folders):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--setup"]:
         names = set(imports(Path(sys.argv[2]), setup=True))
+        # Both the stub and packed Setup directly verify signatures and use MSI.
+        missing = {"wintrust.dll", "msi.dll"} - names
+        if missing:
+            sys.exit(f"missing Setup imports: {sorted(missing)}")
         system = {"kernel32", "advapi32", "shell32", "ole32", "wintrust", "ntdll",
                   "combase", "msi", "comctl32", "user32", "gdi32", "dwmapi", "uxtheme",
                   "api-ms-win-core-synch-l1-2-0"}
