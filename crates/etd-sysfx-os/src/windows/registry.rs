@@ -254,7 +254,7 @@ pub(super) fn utf16(value: &RawValue) -> Result<Vec<u16>, WinError> {
         .map(|x| u16::from_le_bytes(*x))
         .collect())
 }
-fn text(value: &RawValue) -> Result<String, WinError> {
+pub(super) fn text(value: &RawValue) -> Result<String, WinError> {
     if value.ty != REG_SZ {
         return Err(WinError::invalid("unexpected registry marker type"));
     }

@@ -421,6 +421,39 @@ pub(super) fn replay(root: &Path) -> Result<Reclaimed, ReplayError> {
     replay_in(HKEY_LOCAL_MACHINE, || gate(root))
 }
 
+// Recovery saves only the original value. The kernel sets a single search
+// domain covered by its exact NRPT rule. Preserve other values, including
+// external edits, deletions and cases where the rule evidence is gone.
+fn matches_search_domain(
+    hive: HKEY,
+    ids: &[String],
+    value: Option<&RawValue>,
+) -> Result<bool, WinError> {
+    let Some(value) = value else { return Ok(false) };
+    let Ok(domain) = super::registry::text(value) else {
+        return Ok(false);
+    };
+    if domain.is_empty() || domain.starts_with('.') || domain.contains([',', '\0']) {
+        return Ok(false);
+    }
+    for id in ids {
+        let Some(rule) = Key::open(hive, &format!(r"{NRPT}\{id}"), KEY_READ)? else {
+            continue;
+        };
+        let Some(name) = rule.read("Name")? else {
+            continue;
+        };
+        if name.ty == REG_MULTI_SZ
+            && String::from_utf16_lossy(&utf16(&name)?)
+                .split('\0')
+                .any(|n| n.eq_ignore_ascii_case(&domain))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn replay_in(
     hive: HKEY,
     check_gate: impl Fn() -> Result<Gate, WinError>,
@@ -433,18 +466,29 @@ fn replay_in(
     first_gate(confirm(hive, &check_gate, &recovery)?, || {
         untouched(hive, &recovery)
     })?;
-    if let Some(nrpt) = Key::open(hive, NRPT, KEY_READ | KEY_WRITE)? {
-        for id in &recovery.ids {
-            nrpt.delete_child(id)?;
-        }
-    }
-    confirm_clear(hive, &check_gate, &recovery)?;
+    // Keep rule names available until every conditional restore has finished.
     for saved in &recovery.saved {
         if let Some(target) = Key::open(hive, &saved.path, KEY_READ | KEY_SET_VALUE)? {
+            let current = target.read("SearchList")?;
+            if current == saved.original
+                || !matches_search_domain(hive, &recovery.ids, current.as_ref())?
+            {
+                continue;
+            }
+            confirm_clear(hive, &check_gate, &recovery)?;
+            if target.read("SearchList")? != current {
+                return Err(busy("SearchList changed during replay").into());
+            }
             match &saved.original {
                 Some(raw) => target.set("SearchList", raw)?,
                 None => target.delete_value("SearchList")?,
             }
+        }
+    }
+    confirm_clear(hive, &check_gate, &recovery)?;
+    if let Some(nrpt) = Key::open(hive, NRPT, KEY_READ | KEY_WRITE)? {
+        for id in &recovery.ids {
+            nrpt.delete_child(id)?;
         }
     }
     confirm_clear(hive, &check_gate, &recovery)?;
@@ -568,17 +612,17 @@ mod tests {
         let fresh = state(all, Some(applied.clone()), Some(applied.clone()));
         assert_eq!(verdict(fresh).unwrap(), "external EasyTier process x");
         for (what, partial) in [
-            // Stage 1 interrupted: one rule already deleted.
+            // One rule already deleted.
             (
                 "one rule gone",
                 state(&["{b}"], Some(applied.clone()), Some(applied.clone())),
             ),
-            // Stage 1 done, stage 2 not started.
+            // An earlier replay deleted the rules first.
             (
                 "rules gone",
                 state(&[], Some(applied.clone()), Some(applied.clone())),
             ),
-            // Stage 2 interrupted: one SearchList restored or deleted.
+            // One SearchList restored or deleted.
             (
                 "list restored",
                 state(all, Some(Some(raw("corp.example"))), Some(applied.clone())),

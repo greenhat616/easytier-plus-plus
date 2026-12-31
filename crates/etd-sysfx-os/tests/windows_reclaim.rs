@@ -351,7 +351,7 @@ async fn registry_and_magic_dns() {
     // The same schema used by upstream c97f36b. Only the exact random NRPT
     // id and saved SearchList are authorised by this recovery key.
     ps(&format!(
-        "$ErrorActionPreference='Stop'; New-Item -Path '{nrpt}' -Force | Out-Null; New-ItemProperty -Path '{nrpt}' -Name Comment -Value 'EasyTier Magic DNS' -PropertyType String | Out-Null; New-Item -Path '{magic}' -Force | Out-Null; New-ItemProperty -Path '{magic}' -Name NRPTRuleIDs -Value @('{id}') -PropertyType MultiString | Out-Null; $saved='{magic}\\SearchLists\\{guid}\\IPv4'; New-Item -Path $saved -Force | Out-Null; New-ItemProperty -Path $saved -Name Ready -Value 1 -PropertyType DWord | Out-Null; New-ItemProperty -Path $saved -Name OriginalSearchList -Value 'original.invalid' -PropertyType String | Out-Null"
+        "$ErrorActionPreference='Stop'; New-Item -Path '{nrpt}' -Force | Out-Null; New-ItemProperty -Path '{nrpt}' -Name Name -Value @('current.invalid', '.current.invalid') -PropertyType MultiString | Out-Null; New-ItemProperty -Path '{nrpt}' -Name Comment -Value 'EasyTier Magic DNS' -PropertyType String | Out-Null; New-Item -Path '{magic}' -Force | Out-Null; New-ItemProperty -Path '{magic}' -Name NRPTRuleIDs -Value @('{id}') -PropertyType MultiString | Out-Null; $saved='{magic}\\SearchLists\\{guid}\\IPv4'; New-Item -Path $saved -Force | Out-Null; New-ItemProperty -Path $saved -Name Ready -Value 1 -PropertyType DWord | Out-Null; New-ItemProperty -Path $saved -Name OriginalSearchList -Value 'original.invalid' -PropertyType String | Out-Null"
     ));
     let nrpt_key = ObjectKey::Rule {
         name: id,
@@ -477,7 +477,7 @@ async fn registry_and_magic_dns() {
             .all(|r| r.key != magic_key && r.key != nrpt_key)
     );
     println!(
-        "REAL registry: RestoreIfOurs restored own value, preserved modified value; Magic DNS NRPT id removed then SearchList restored then recovery key removed"
+        "REAL registry: RestoreIfOurs restored own value, preserved modified value; Magic DNS SearchList restored then NRPT id removed then recovery key removed"
     );
 }
 
