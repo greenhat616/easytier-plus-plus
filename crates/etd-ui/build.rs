@@ -1,3 +1,7 @@
+#[cfg(windows)]
+#[path = "../../packaging/windows/resources.rs"]
+mod resources;
+
 use std::{
     env,
     process::Command,
@@ -57,6 +61,8 @@ const MAIN_STACK_RESERVE: u32 = 8 * 1024 * 1024;
 
 fn main() {
     build_info();
+    #[cfg(windows)]
+    resources::embed("edpp-ui", "Desktop");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=locales");
     println!("cargo:rerun-if-changed=app.rc");

@@ -36,6 +36,9 @@ tracing = { workspace = true, features = ["std"] }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "std"] }
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = { workspace = true }
+
 [dev-dependencies]
 assert_cmd = { workspace = true }
 etd-client = { workspace = true }

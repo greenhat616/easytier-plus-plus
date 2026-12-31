@@ -144,7 +144,7 @@ impl Source {
         dirs.push(pin(&dir, true)?);
         let path = dir.join("source.msi");
         if !path.try_exists().map_err(|_| 5u32)? {
-            let pending = dir.join(nonce()?);
+            let pending = dir.join(format!("source-{}.msi.part", nonce()?));
             // SAFETY: CREATE_NEW inside pinned directory. Transfer the exclusive write handle once.
             let mut out = private("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", |a| unsafe {
                 let h = CreateFileW(

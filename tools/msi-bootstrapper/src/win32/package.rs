@@ -167,7 +167,37 @@ fn matches_mapping(
 }
 
 pub(super) fn check_peer(process: windows_sys::Win32::Foundation::HANDLE) -> super::Result<()> {
-    matches_mapping(process, IMAGE.get().ok_or(577u32)?)
+    matches_mapping(process, pinned_image()?)
+}
+
+pub(super) fn pinned_image() -> super::Result<&'static fs::File> {
+    IMAGE.get().ok_or(577u32)
+}
+
+fn file_id(file: &fs::File) -> super::Result<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the borrowed handle stays open and FileIdInfo writes one FILE_ID_INFO.
+    require(unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size_of_val(&info) as u32,
+        ) != 0
+    })?;
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+// The shell's limited worker handle only permits a path query. Bind that
+// path to the verified file as well. This cannot replace matches_mapping:
+// a path can point elsewhere by the time a process starts checking it.
+pub(super) fn check_image_path(path: &Path, pinned: &fs::File) -> super::Result<()> {
+    require(file_id(&open_image(path)?)? == file_id(pinned)?)
 }
 
 fn open_image(path: &Path) -> super::Result<fs::File> {
@@ -255,7 +285,11 @@ pub fn pack() -> Result<(), Error> {
     if verifying && !m.signer.is_empty() && signer(Path::new(output)).as_ref() != Ok(&m.signer) {
         return Err("Setup and MSI must have the same trusted publisher".into());
     }
-    let version_info = super::version::info(&m);
+    let filename = Path::new(output)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid Setup filename")?;
+    let version_info = super::version::info(&m, filename);
     let json = serde_json::to_vec(&m)?;
     if !verifying {
         fs::copy(stub, output)?;
@@ -327,8 +361,13 @@ mod tests {
         let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
         let same = matches_mapping(process, &open_image(&exe).unwrap());
         let different = matches_mapping(process, &open_image(&copy).unwrap());
+        let pinned = open_image(&exe).unwrap();
+        let same_id = check_image_path(&exe, &pinned);
+        let different_id = check_image_path(&copy, &pinned);
         fs::remove_file(copy).unwrap();
         assert_eq!(same, Ok(()));
         assert_eq!(different, Err(1620));
+        assert_eq!(same_id, Ok(()));
+        assert_eq!(different_id, Err(1620));
     }
 }

@@ -2,7 +2,7 @@
 use super::{
     Action, Identity, Manifest, Result, current, elevated,
     engine::{Engine, nonce, private},
-    require, select, wide,
+    package, require, select, wide,
 };
 use crate::model::{Event, attempt, retryable};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -27,7 +27,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Storage::FileSystem::*,
     System::{Pipes::*, RemoteDesktop::ProcessIdToSessionId, Threading::*},
-    UI::{Shell::*, WindowsAndMessaging::SW_HIDE},
+    UI::{Shell::*, WindowsAndMessaging::SW_NORMAL},
 };
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
@@ -112,7 +112,13 @@ fn session_id(pid: u32) -> Result<u32> {
 
 // The shell can return only limited query and synchronize access across UAC.
 // Use the connected client's session instead of reopening the elevated PID.
-fn check_worker(process: &OwnedHandle, pid: u32, session: u32, exe: &Path) -> Result<()> {
+fn check_worker(
+    process: &OwnedHandle,
+    pid: u32,
+    session: u32,
+    exe: &Path,
+    pinned: &File,
+) -> Result<()> {
     let h = process.as_raw_handle();
     // SAFETY: process owns the shell's handle throughout validation.
     require(pid != 0 && unsafe { GetProcessId(h) } == pid)?;
@@ -125,6 +131,7 @@ fn check_worker(process: &OwnedHandle, pid: u32, session: u32, exe: &Path) -> Re
     require(
         image.canonicalize().map_err(|_| 1620u32)? == exe.canonicalize().map_err(|_| 1620u32)?,
     )?;
+    package::check_image_path(&image, pinned)?;
     // SAFETY: zero timeout probes liveness on the same handle.
     require(unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT)
 }
@@ -134,7 +141,7 @@ fn check_parent(process: &OwnedHandle, pid: u32) -> Result<()> {
     // SAFETY: worker holds a query handle for the pipe server.
     require(unsafe { GetProcessId(h) } == pid)?;
     require(session_id(pid)? == session_id(std::process::id())?)?;
-    super::package::check_peer(h)?;
+    package::check_peer(h)?;
     // SAFETY: the handle has SYNCHRONIZE access.
     require(unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT)
 }
@@ -163,6 +170,8 @@ fn connect() -> Result<(Channel, OwnedHandle)> {
         }
         let file = File::from_raw_handle(raw);
         let path = std::env::current_exe().map_err(|_| 2u32)?;
+        let pinned = package::pinned_image()?;
+        package::check_image_path(&path, pinned)?;
         let exe = wide(&path);
         let args = wide(format!("--worker {id} {}", std::process::id()));
         let verb = wide("runas");
@@ -172,7 +181,7 @@ fn connect() -> Result<(Channel, OwnedHandle)> {
             lpVerb: verb.as_ptr(),
             lpFile: exe.as_ptr(),
             lpParameters: args.as_ptr(),
-            nShow: SW_HIDE,
+            nShow: SW_NORMAL,
             ..Default::default()
         };
         if ShellExecuteExW(&mut info) == 0 {
@@ -195,7 +204,7 @@ fn connect() -> Result<(Channel, OwnedHandle)> {
         require(GetNamedPipeClientProcessId(raw, &mut pid) != 0)?;
         let mut session = 0;
         require(GetNamedPipeClientSessionId(raw, &mut session) != 0)?;
-        check_worker(&process, pid, session, &path)?;
+        check_worker(&process, pid, session, &path, pinned)?;
         require(SetNamedPipeHandleState(raw, &PIPE_WAIT, null(), null()) != 0)?;
         Ok((Channel { file, tx: 0, rx: 0 }, process))
     }
@@ -410,16 +419,23 @@ mod tests {
         let pid = std::process::id();
         let session = session_id(pid).unwrap();
         let exe = std::env::current_exe().unwrap();
-        assert_eq!(check_worker(&process, pid, session, &exe), Ok(()));
-        assert_eq!(check_worker(&process, pid + 1, session, &exe), Err(1620));
-        assert_eq!(check_worker(&process, pid, session ^ 1, &exe), Err(1620));
+        let pinned = File::open(&exe).unwrap();
+        assert_eq!(check_worker(&process, pid, session, &exe, &pinned), Ok(()));
         assert_eq!(
-            check_worker(&process, pid, session, exe.parent().unwrap()),
+            check_worker(&process, pid + 1, session, &exe, &pinned),
+            Err(1620)
+        );
+        assert_eq!(
+            check_worker(&process, pid, session ^ 1, &exe, &pinned),
+            Err(1620)
+        );
+        assert_eq!(
+            check_worker(&process, pid, session, exe.parent().unwrap(), &pinned),
             Err(1620)
         );
         for access in [PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE] {
             assert_eq!(
-                check_worker(&own_process(access), pid, session, &exe),
+                check_worker(&own_process(access), pid, session, &exe, &pinned),
                 Err(1620)
             );
         }
