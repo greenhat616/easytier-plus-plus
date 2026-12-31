@@ -17,6 +17,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::LocalFree,
+    Globalization::GetUserDefaultUILanguage,
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
@@ -130,6 +131,18 @@ unsafe extern "system" fn callback(ptr: *mut std::ffi::c_void, msg: u32, h: u32)
     })
     .unwrap_or(-1)
 }
+fn properties(action: Action, zh: bool, ui_language: u16) -> &'static str {
+    match action {
+        Action::Repair => "REBOOT=ReallySuppress REINSTALL=ALL REINSTALLMODE=amus",
+        // The MSI advertises 2052 in its Template. Let Installer select the
+        // embedded transform on zh-CN instead of requesting it a second time.
+        Action::Install | Action::Upgrade if zh && ui_language != 2052 => {
+            "REBOOT=ReallySuppress TRANSFORMS=:2052"
+        }
+        _ => "REBOOT=ReallySuppress",
+    }
+}
+
 pub(super) struct Engine<'a> {
     pub m: &'a Manifest,
     pub zh: bool,
@@ -150,12 +163,8 @@ impl Engine<'_> {
             allowed: AtomicBool::new(false),
             cancel: self.cancel,
         };
-        let mut props = String::from("REBOOT=ReallySuppress");
-        if action == Action::Repair {
-            props.push_str(" REINSTALL=ALL REINSTALLMODE=amus")
-        } else if self.zh && action != Action::Remove {
-            props.push_str(" TRANSFORMS=:2052")
-        }
+        // SAFETY: query the account actually calling MSI, which can differ from the UI's.
+        let props = properties(action, self.zh, unsafe { GetUserDefaultUILanguage() });
         let level = if self.passive {
             INSTALLUILEVEL_BASIC | INSTALLUILEVEL_PROGRESSONLY
         } else {
@@ -185,10 +194,10 @@ impl Engine<'_> {
                             wide(&self.m.id.product).as_ptr(),
                             INSTALLLEVEL_DEFAULT,
                             INSTALLSTATE_ABSENT,
-                            wide(&props).as_ptr(),
+                            wide(props).as_ptr(),
                         )
                     } else {
-                        MsiInstallProductW(wide(path).as_ptr(), wide(&props).as_ptr())
+                        MsiInstallProductW(wide(path).as_ptr(), wide(props).as_ptr())
                     };
                     if !self.passive {
                         MsiSetExternalUIRecord(None, 0, null(), None);
@@ -353,6 +362,28 @@ pub(super) fn unattended(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_force_chinese_when_installer_will_not_select_it() {
+        for action in [Action::Install, Action::Upgrade] {
+            assert_eq!(properties(action, true, 2052), "REBOOT=ReallySuppress");
+            for language in [1033, 1028] {
+                assert_eq!(
+                    properties(action, true, language),
+                    "REBOOT=ReallySuppress TRANSFORMS=:2052"
+                );
+            }
+            assert_eq!(properties(action, false, 1033), "REBOOT=ReallySuppress");
+        }
+        assert_eq!(
+            properties(Action::Remove, true, 1033),
+            "REBOOT=ReallySuppress"
+        );
+        assert_eq!(
+            properties(Action::Repair, true, 1033),
+            "REBOOT=ReallySuppress REINSTALL=ALL REINSTALLMODE=amus"
+        );
+    }
 
     #[test]
     fn repair_source_resolution_is_left_to_windows_installer() {

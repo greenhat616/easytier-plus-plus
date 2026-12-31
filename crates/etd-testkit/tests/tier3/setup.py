@@ -92,12 +92,19 @@ def blocked():
     setup("BLOCK", "/uninstall", "/qn")
 
 
+def chinese_setup(name):
+    log = setup(name, "/qn", "--lang", "zh-CN")
+    # Check the server's effective language even on English hosted runners.
+    lines = log.read_bytes().replace(b"\0", b"").splitlines()
+    assert b"Property(S): ProductLanguage = 2052" in [line.strip() for line in lines], name
+
+
 def lifecycle():
     require_runner()
     assert not products()
     # Required for release and privileged jobs alike. Fail closed without BLOCK.
     blocked()
-    setup("A", "/qn", "--lang", "zh-CN")
+    chinese_setup("A")
     first = products()
     assert len(first) == 1 and service_registered() and machine_path_has_payload()
     ui = PAYLOAD / "edpp-ui.exe"
@@ -113,7 +120,7 @@ def lifecycle():
     setup("A", "/qn")
     assert products() == first and service_registered()
     setup("B", "/uninstall", "/quiet", code=1638)
-    setup("B", "/qn")
+    chinese_setup("B")
     setup("B", "/uninstall", "/quiet")
     assert not products() and not service_registered() and not ui.exists()
 
