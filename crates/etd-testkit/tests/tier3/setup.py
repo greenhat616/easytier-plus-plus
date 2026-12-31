@@ -19,7 +19,12 @@ def setup(name, *args, code=0):
     log.unlink(missing_ok=True)
     result = subprocess.run([path, *args, "/norestart", "/l*v", str(log)],
                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=600)
-    assert result.returncode == code, (name, args, result.returncode)
+    if result.returncode != code:
+        # Report only MSI action names and numeric results. The verbose log
+        # also contains private paths and complete custom action commands.
+        lines = log.read_bytes().replace(b"\0", b"") if log.exists() else b""
+        actions = re.findall(rb"Action ended [\d:]+: (\w+)\. Return value (\d+)", lines)
+        raise AssertionError((name, args, result.returncode, actions[-8:]))
     if code != 1638:
         assert log.stat().st_size
     return log
@@ -34,7 +39,10 @@ def blocked():
         parts = pieces.setdefault((call, seq, stream), [None] * int(total))
         parts[int(part)-1] = data
     records = [json.loads(base64.b64decode(b"".join(parts))) for parts in pieces.values()]
-    assert {int(r["record"]) for r in records if r["kind"] == "firewall"} == {777, 778}
+    firewall = {int(r["record"]) for r in records if r["kind"] == "firewall"}
+    # Show only diagnostic IDs and action names, never the full MSI command.
+    failures = re.findall(rb"CustomAction (\w+) returned actual error code", lines)
+    assert firewall == {777, 778}, (firewall, failures)
     assert any(r["kind"] == "end" and r["code"] == 9 for r in records)
     assert not products()
     # Require the first frame to reach the GUI before the controlled child exits.
@@ -102,7 +110,10 @@ def lifecycle():
         assert products() != first and len(products()) == 1
     setup("B", "/quiet", "--lang", "en-US")
     assert service_registered() and len(products()) == 1 and products() != first
-    setup("A", "/qn", code=1638)
+    setup("A", "/qn")
+    assert products() == first and service_registered()
+    setup("B", "/uninstall", "/quiet", code=1638)
+    setup("B", "/qn")
     setup("B", "/uninstall", "/quiet")
     assert not products() and not service_registered() and not ui.exists()
 

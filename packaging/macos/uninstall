@@ -1,19 +1,11 @@
 @COMMON@
 lock_package
 ! present "$installing" || fail "installation in progress or interrupted, retry the installer"
+if ! present "$root"; then exit 0; fi
 directory "$root"
-regular "$root/package-version"
-[[ $(cat "$root/package-version") == '@VERSION@' ]] || fail "use the installed uninstaller"
 marker="$root/package-managed-service"
-if present "$marker"; then
-    regular "$marker"
-else
-    # Retry after file removal reached the marker but policy restoration failed.
-    regular "$removing"
-    ! present "$plist" && ! present "$root/state" && ! present "$maintenance/packaged-runtime.json" ||
-        fail "package marker missing, repair required"
-fi
-regular "$host"
+if ! present "$marker" && ! present "$removing"; then exit 0; fi
+if present "$marker"; then regular "$marker"; fi
 verify_job edpp-host "$host"
 core="$root/cores/@SHA@"
 for path in "$root/cores" "$core"; do
@@ -21,55 +13,45 @@ for path in "$root/cores" "$core"; do
 done
 # Intersect the receipt with the embedded manifest. Never use a receipt
 # path as a command argument or walk the shared Application Support tree.
-files=$(pkgutil --files "$receipt")
-owned() { grep -Fxq "${1#/}" <<< "$files" || fail "missing package receipt entry: $1"; }
-for file in "$plist" "$root"/{edpp-host,edpp-ctl,package-managed-service,package-version,uninstall} "$core/easytier-core"; do
-    owned "$file"
-    if present "$file"; then regular "$file"; fi
-done
+files=$(pkgutil --files "$receipt") || {
+    echo "Easytier++: missing receipt, leaving files in place" >&2
+    exit 0
+}
+owned() { grep -Fxq "${1#/}" <<< "$files"; }
 begin_transaction "$removing"
 stop_job edpp-host
-if present "$marker"; then
-    "$host" cleanup-runtime || fail "cleanup incomplete, keep the service files and retry uninstall"
+if present "$marker" && owned "$host" && (regular "$host"); then
+    "$host" cleanup-runtime || echo "Easytier++: runtime cleanup incomplete" >&2
 fi
 
-# Once cleanup succeeds keep the veto even on failure until the plist is gone.
-trap - EXIT
-rm -f "$plist"
-# Keep the runtime veto on later errors, but restore the launchd policy.
-trap 'restore_launchd' EXIT
+# Remove only known receipt entries. Keep unrelated files, including
+# additions inside an administrator-owned application bundle.
+for file in "$plist" "$core/easytier-core" "$root"/{edpp-ctl,package-managed-service,package-version,edpp-host,uninstall}; do
+    if owned "$file" && [[ -f $file && ! -L $file ]]; then rm -f "$file" || :; fi
+done
+rmdir "$core" "$root/cores" 2>/dev/null || :
+restore_policy
 
 gui=org.easytier.easytierpp.gui
 app=/Applications/Easytier++.app
-if pkgutil --pkg-info "$gui" >/dev/null 2>&1; then
-    if present "$app"; then
-        # Pin the app directory before accessing its contents. /Applications
-        # itself can be writable by administrators.
+if files=$(pkgutil --files "$gui" 2>/dev/null); then
+    if [[ -d $app && ! -L $app ]]; then
         (
-            [[ ! -L $app ]] && cd -P "$app" || fail "unexpected application link"
-            [[ $PWD == "$app" ]] || fail "unexpected application location"
-            directory .
-            for dir in Contents Contents/{MacOS,Resources,_CodeSignature}; do
-                if present "$dir"; then directory "$dir"; fi
-            done
-            files=$(pkgutil --files "$gui")
+            cd -P "$app" || exit 1
+            [[ $PWD == "$app" ]] || exit 1
+            regular "$maintenance/gui-identity"
+            current=$(gui_identity) || exit 1
+            [[ $current == "$(cat "$maintenance/gui-identity")" ]] || exit 1
             for file in Contents/{MacOS/edpp-ui,Resources/app.icns,Info.plist,_CodeSignature/CodeResources}; do
-                if present "$file"; then
-                    owned "Easytier++.app/$file"
-                    regular "$file"
-                    rm "$file"
+                if owned "Easytier++.app/$file" && [[ ! -L ${file%/*} && -f $file && ! -L $file ]]; then
+                    rm -f "$file" || :
                 fi
             done
-            rmdir Contents/{MacOS,Resources,_CodeSignature} Contents 2>/dev/null || true
-        )
-        rmdir "$app" 2>/dev/null || true
+            rmdir Contents/{MacOS,Resources,_CodeSignature} Contents 2>/dev/null || :
+        ) && rmdir "$app" 2>/dev/null || echo "Easytier++: leaving changed application in place" >&2
     fi
-    pkgutil --forget "$gui"
+    rm -f "$maintenance/gui-identity" || :
+    pkgutil --forget "$gui" || :
 fi
-rm -f "$core/easytier-core" "$root/edpp-ctl"
-rmdir "$core" "$root/cores" 2>/dev/null || true
-rm -f "$root/package-managed-service"
-restore_policy
-rm -f "$host" "$root"/{package-version,uninstall}
 rmdir "$root" 2>/dev/null || true
-pkgutil --forget "$receipt"
+pkgutil --forget "$receipt" || :

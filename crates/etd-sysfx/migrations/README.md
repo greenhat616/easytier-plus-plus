@@ -1,7 +1,8 @@
 SQL migrations of the SQLite ledger. 000_baseline.sql defines the v0
 fixture and is installed only on a genuinely empty database.
 001_settings.sql upgrades that schema to v1, adding host settings, the removal-pending set and per-instance config revisions, in the same transaction. V0 had no per-config revision, so its configs start at the legacy snapshot revision.
-Unknown schema versions or unreadable payloads are refused without writing.
+Unreadable payloads are refused without writing. A newer schema is archived
+and rebuilt only at startup for a known layout with no open effects. See [ledger storage](../docs/ledger-and-reclaim.md).
 Versioned JSON payloads are stored in typed rows, with request/ticket,
 desired state, revision, epoch high-water, generation and ownership records
 committed in a single SQLite transaction. Unsigned counters use decimal

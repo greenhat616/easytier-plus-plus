@@ -91,6 +91,24 @@ def exercise(service):
     assert ledger.is_file() and manifest.is_file() and not stored_core.exists()
     original_key = install_key(index)
     assert len(original_key) == 32, "first boot did not create an install key"
+    service.stop()
+    # A newer schema is recoverable only at startup. The archive retains
+    # its data and the service retains its existing authorization.
+    with sqlite3.connect(ledger) as db:
+        db.execute("PRAGMA user_version=99")
+    db.close()
+    service.start()
+    reset = serving(service)
+    assert reset["host"]["role"] == "admin" and not reset["instances"]
+    assert install_key(index) == original_key
+    service.stop()
+    backup = service.state / "ledger-v99-1.bak" / ledger.name
+    with sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 99
+    db.close()
+
+    service.start()
+    serving(service)
     run_installed_network(service)
     stopped_state = service.ctl("status")
     service.stop()

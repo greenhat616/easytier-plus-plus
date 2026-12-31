@@ -16,8 +16,6 @@ mod native;
 #[path = "unix/mod.rs"]
 mod native;
 pub mod single_instance;
-#[cfg(windows)]
-pub use native::MsiServiceConnector;
 #[cfg(unix)]
 pub use native::user_runtime_dir;
 pub use native::{LocalListener, PolicyHandle};

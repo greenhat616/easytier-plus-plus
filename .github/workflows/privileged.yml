@@ -154,7 +154,7 @@ jobs:
           @'
 
           [[profile.privileged.overrides]]
-          filter = 'test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_uninstall_restores_machine) | test(=service_stop_with_a_running_network_is_bounded) | test(=setup_lifecycle) | test(=msi_installs_upgrades_rolls_back_and_uninstalls) | test(=msi_wizard_keeps_the_folder_and_speaks_both_languages) | test(/^session_/)'
+          filter = 'test(=installed_kernel_and_host_crash_recovery) | test(=installed_network_uninstall_restores_machine) | test(=service_stop_with_a_running_network_is_bounded) | test(=setup_lifecycle) | test(=msi_wizard_supports_custom_folders_and_both_languages) | test(/^session_/)'
           slow-timeout = { period = "120s", terminate-after = 15 }
           '@ | Add-Content -LiteralPath .config/nextest.toml
       - name: Allow for Linux package transactions
@@ -362,15 +362,6 @@ jobs:
           dpkg-deb --contents "$deb"
           out="$RUNNER_TEMP/deb-A/x86_64-unknown-linux-gnu"
           arch="$out/easytierpp-0.2.0-1-x86_64.pkg.tar.zst"
-          # Have pacman replace B's unit with an older fragment lacking
-          # all vendor conditions. Keep the verified payload unchanged.
-          if [[ "${{ matrix.suite }}" == arch ]]; then
-            sed '/^ConditionPathExists=/d' packaging/linux/edpp-host.service > "$out/old.service"
-            sed "s|^  - src: \".*/packaging/linux/edpp-host.service\"|  - src: \"$out/old.service\"|" \
-              "$out/nfpm-archlinux.yaml" > "$out/old.yaml"
-            nfpm package --config "$out/old.yaml" --packager archlinux --target "$out/old.pkg.tar.zst"
-            mv "$out/old.pkg.tar.zst" "$arch"
-          fi
           # Every packaged path is root's, and every folder is 0755 (the
           # installed modes are checked by the deb suite).
           check_listing() {
@@ -414,12 +405,21 @@ jobs:
       - name: Pre-existing inactive program rule (fresh administrator runner)
         if: matrix.suite == 'program'
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=preexisting_program_rule_blocks_start)' --success-output immediate
-      - name: Windows MSI replacement, repair, upgrade and cleanup retry (administrator)
+      - name: Windows MSI replacement, first install and toast (administrator)
+        timeout-minutes: 10
         if: matrix.suite == 'msi'
-        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_installs_upgrades_rolls_back_and_uninstalls)' --success-output immediate
-      - name: Windows MSI wizard, fixed folder and languages (administrator)
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_install_and_toast)' --no-capture
+      - name: Windows MSI repair, upgrade, downgrade and driver references (administrator)
+        timeout-minutes: 10
         if: matrix.suite == 'msi'
-        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_wizard_keeps_the_folder_and_speaks_both_languages)' --success-output immediate
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_repair_and_upgrade)' --no-capture
+      - name: Windows MSI service deletion, cleanup retry and disabled service (administrator)
+        timeout-minutes: 10
+        if: matrix.suite == 'msi'
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_cleanup)' --no-capture
+      - name: Windows MSI wizard, custom folder and languages (administrator)
+        if: matrix.suite == 'msi'
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E 'test(=msi_wizard_supports_custom_folders_and_both_languages)' --success-output immediate
       - name: Keep the wizard screenshots
         if: always() && matrix.suite == 'msi'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -428,7 +428,7 @@ jobs:
           path: ${{ runner.temp }}/msi-wizard
           if-no-files-found: ignore
       - name: Keep the MSI logs
-        if: failure() && matrix.suite == 'msi'
+        if: always() && matrix.suite == 'msi' && (failure() || cancelled())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: msi-logs

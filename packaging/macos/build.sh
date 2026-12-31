@@ -7,7 +7,7 @@ output="../$2"
 src=$(dirname "$0")
 base="service/Library/Application Support/easytierpp"
 app="gui/Easytier++.app"
-chmod 755 scripts/{preinstall,postinstall} "$base"/edpp-{host,ctl} "$app/Contents/MacOS/edpp-ui"
+chmod 755 gui-scripts/postinstall scripts/{preinstall,postinstall} "$base"/edpp-{host,ctl} "$app/Contents/MacOS/edpp-ui"
 chmod 555 "$base/cores" "$base"/cores/* "$base"/cores/*/easytier-core
 chmod 644 service/Library/LaunchDaemons/edpp-host.plist "$base"/package-*
 plutil -lint "$app/Contents/Info.plist" service/Library/LaunchDaemons/edpp-host.plist
@@ -35,14 +35,12 @@ if [[ $3 == sign ]]; then
     identity=(--sign "$ETD_MACOS_INSTALLER" --timestamp)
 fi
 
-# The installed CLI need not exist for a standalone/legacy installation.
-cp "$base/edpp-ctl" scripts/edpp-ctl
 pkgbuild --root service --install-location / --ownership recommended --scripts scripts \
     --version "$version" --identifier org.easytier.easytierpp.service service.pkg
 pkgbuild --analyze --root gui components.plist
 /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' \
     -c 'Set :0:BundleIsVersionChecked false' -c 'Set :0:BundleOverwriteAction upgrade' components.plist
-pkgbuild --root gui --install-location /Applications --ownership recommended \
+pkgbuild --root gui --scripts gui-scripts --install-location /Applications --ownership recommended \
     --component-plist components.plist --version "$version" --identifier org.easytier.easytierpp.gui gui.pkg
 productbuild --synthesize --package service.pkg --package gui.pkg Distribution
 sed -i '' '/<installer-gui-script/a\

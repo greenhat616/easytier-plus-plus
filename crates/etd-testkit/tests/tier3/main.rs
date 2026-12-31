@@ -142,15 +142,29 @@ fn setup_lifecycle() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "installs, upgrades and removes the Windows MSI on a disposable hosted runner"]
-fn msi_installs_upgrades_rolls_back_and_uninstalls() {
-    run_script("package.py", "msi_lifecycle");
+#[ignore = "installs and removes the Windows MSI on a disposable hosted runner"]
+fn msi_install_and_toast() {
+    run_script("package.py", "msi_install_and_toast");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "installs and removes the Windows MSI on a disposable hosted runner"]
+fn msi_repair_and_upgrade() {
+    run_script("package.py", "msi_repair_and_upgrade");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "installs and removes the Windows MSI on a disposable hosted runner"]
+fn msi_cleanup() {
+    run_script("package.py", "msi_cleanup");
 }
 
 #[cfg(windows)]
 #[test]
 #[ignore = "drives the Windows MSI wizard and installs it in both languages on a disposable hosted runner"]
-fn msi_wizard_keeps_the_folder_and_speaks_both_languages() {
+fn msi_wizard_supports_custom_folders_and_both_languages() {
     run_script("wizard.py", "msi_wizard");
 }
 

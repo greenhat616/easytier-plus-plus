@@ -53,6 +53,128 @@ fn unreadable() -> LedgerError {
     LedgerError::Unreadable("inconsistent ledger rows".into())
 }
 
+// Reserve a new directory under the same private state root. A repeated
+// downgrade must never replace a previous backup, even after a crash.
+fn archive_ledger(path: &Path, version: u32, state: &LedgerState) -> Result<(), LedgerError> {
+    let failure =
+        || LedgerError::Unavailable(StorageFault::Io("cannot archive newer ledger".into()));
+    let name = path.file_name().ok_or_else(failure)?;
+    for index in 1..=u32::MAX {
+        let dir = path.with_file_name(format!("ledger-v{version}-{index}.bak"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                // Keep the live name present even if creating a new database
+                // fails or the machine restarts before the atomic replacement.
+                let backup = dir.join(name);
+                std::fs::copy(path, &backup).map_err(|_| failure())?;
+                std::fs::File::options()
+                    .write(true)
+                    .open(&backup)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|_| failure())?;
+                #[cfg(unix)]
+                for parent in [&dir, path.parent().ok_or_else(failure)?] {
+                    std::fs::File::open(parent)
+                        .and_then(|file| file.sync_all())
+                        .map_err(|_| failure())?;
+                }
+                let fresh = dir.join("replacement.tmp");
+                let (mut conn, original) = open(&fresh, &super::OpenOptions::default())?;
+                persist(&mut conn, &original, state, &|_| {})?;
+                checkpoint_truncate(&conn)?;
+                conn.close().map_err(|(_, error)| storage_error(error))?;
+                std::fs::rename(fresh, path).map_err(|_| failure())?;
+                #[cfg(unix)]
+                for parent in [path.parent().ok_or_else(failure)?, &dir] {
+                    std::fs::File::open(parent)
+                        .and_then(|file| file.sync_all())
+                        .map_err(|_| failure())?;
+                }
+                tracing::warn!(version, index, "rebuilt compatible newer ledger");
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(failure()),
+        }
+    }
+    Err(failure())
+}
+
+fn migrate(conn: &mut Connection, version: u32, empty: bool) -> Result<(), LedgerError> {
+    if version < VERSION {
+        let tx = conn.transaction().map_err(storage_error)?;
+        if empty {
+            tx.execute_batch(BASELINE).map_err(storage_error)?;
+        }
+        if version == 0 {
+            tx.execute_batch(SETTINGS).map_err(storage_error)?;
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("../../migrations/002_portals.sql"))
+                .map_err(storage_error)?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("../../migrations/003_runtime.sql"))
+                .map_err(storage_error)?;
+        }
+        tx.execute_batch(include_str!("../../migrations/004_kernel_namespaces.sql"))
+            .map_err(storage_error)?;
+        tx.commit().map_err(storage_error)?;
+    }
+    Ok(())
+}
+
+// A decoder may silently skip a future JSON field. Require an exact round
+// trip through the current writer before touching the original database.
+// Compare DDL too, including constraints and generated or hidden columns.
+fn lossless_rebuild(source: &Connection, state: &LedgerState) -> Result<bool, LedgerError> {
+    let mut rebuilt = Connection::open_in_memory().map_err(storage_error)?;
+    migrate(&mut rebuilt, 0, true)?;
+    let initial = load(&rebuilt, VERSION)?;
+    persist(&mut rebuilt, &initial, state, &|_| {})?;
+    let identical = |sql: &str| -> rusqlite::Result<bool> {
+        let mut left = source.prepare(sql)?;
+        let mut right = rebuilt.prepare(sql)?;
+        let columns = right.column_count();
+        let mut left = left.query([])?;
+        let mut right = right.query([])?;
+        loop {
+            match (left.next()?, right.next()?) {
+                (None, None) => return Ok(true),
+                (Some(a), Some(b)) => {
+                    for column in 0..columns {
+                        if a.get_ref(column)? != b.get_ref(column)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+    };
+    if !identical("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name")
+        .map_err(storage_error)?
+    {
+        return Ok(false);
+    }
+    // Names come exclusively from our migrations. Only generations has a
+    // composite primary key. Compare the stored bytes, including every BLOB.
+    let mut tables = rebuilt
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table'")
+        .map_err(storage_error)?;
+    for name in tables
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(storage_error)?
+    {
+        let name = name.map_err(storage_error)?;
+        let key = if name == "generations" { "1,2" } else { "1" };
+        if !identical(&format!("SELECT * FROM {name} ORDER BY {key}")).map_err(storage_error)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn open(
     path: &Path,
     options: &super::OpenOptions,
@@ -69,6 +191,36 @@ pub(super) fn open(
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(storage_error)?;
+    if version > VERSION && !options.read_only && options.allow_downgrade {
+        // Never turn unknown ownership, a pending effect or a revoked
+        // grant into an empty healthy ledger. Re-encode only known rows.
+        let incompatible = || LedgerError::SchemaTooNew {
+            found: version,
+            supported: VERSION,
+        };
+        validate_schema(&conn, VERSION).map_err(|_| incompatible())?;
+        let state = load(&conn, VERSION).map_err(|_| incompatible())?;
+        if state
+            .effects
+            .values()
+            .any(|effect| !effect.state.is_closed())
+            || !lossless_rebuild(&conn, &state)?
+        {
+            return Err(incompatible());
+        }
+        // The host owns the writer lock. Fold committed WAL pages into the
+        // main file and refuse to rotate while another connection holds it.
+        checkpoint_truncate(&conn)?;
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+            .map_err(storage_error)?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(LedgerError::Unavailable(StorageFault::Locked));
+        }
+        conn.close().map_err(|(_, error)| storage_error(error))?;
+        archive_ledger(path, version, &state)?;
+        return open(path, options);
+    }
     if version > VERSION {
         return Err(LedgerError::SchemaTooNew {
             found: version,
@@ -104,26 +256,7 @@ pub(super) fn open(
     #[cfg(target_os = "macos")]
     conn.pragma_update(None, "fullfsync", true)
         .map_err(storage_error)?;
-    if version < VERSION {
-        let tx = conn.transaction().map_err(storage_error)?;
-        if empty {
-            tx.execute_batch(BASELINE).map_err(storage_error)?;
-        }
-        if version == 0 {
-            tx.execute_batch(SETTINGS).map_err(storage_error)?;
-        }
-        if version < 2 {
-            tx.execute_batch(include_str!("../../migrations/002_portals.sql"))
-                .map_err(storage_error)?;
-        }
-        if version < 3 {
-            tx.execute_batch(include_str!("../../migrations/003_runtime.sql"))
-                .map_err(storage_error)?;
-        }
-        tx.execute_batch(include_str!("../../migrations/004_kernel_namespaces.sql"))
-            .map_err(storage_error)?;
-        tx.commit().map_err(storage_error)?;
-    }
+    migrate(&mut conn, version, empty)?;
     if let Some(max) = options.max_page_count {
         conn.pragma_update(None, "max_page_count", max)
             .map_err(storage_error)?;
@@ -187,7 +320,7 @@ fn validate_schema(conn: &Connection, version: u32) -> Result<bool, LedgerError>
             return Err(unreadable());
         }
         let mut stmt = conn
-            .prepare(&format!("PRAGMA table_info({table})"))
+            .prepare(&format!("PRAGMA table_xinfo({table})"))
             .map_err(storage_error)?;
         let actual = stmt
             .query_map([], |row| row.get::<_, String>(1))

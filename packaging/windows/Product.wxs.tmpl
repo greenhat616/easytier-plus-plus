@@ -11,8 +11,8 @@
          an installed product is found whatever language either package ran
          in (without it, a Chinese install looked only for 2052 products and
          refused to upgrade the English-registered one, msg#5469). -->
-    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
-                  IgnoreLanguage="yes" DowngradeErrorMessage="!(loc.NewerInstalled)" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowDowngrades="yes"
+                  IgnoreLanguage="yes" />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -20,8 +20,6 @@
          etd-ui.exe embeds (its Start menu shortcut takes it from there). -->
     <Icon Id="ProductIcon" SourceFile="@ICON@" />
     <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
-    <!-- MSI ignores ProductVersion's fourth field. Compare fixed-width
-         ranks from the machine registration before RemoveExistingProducts. -->
     <!-- Keep package metadata beside the host's private boot marker root.
          Creating that root through MSI would inherit SOFTWARE permissions
          and prevent the service from authenticating its boot marker. -->
@@ -33,22 +31,20 @@
       <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\edpp-host"
                       Name="Start" Type="raw" Bitness="always64" />
     </Property>
-    <Launch Condition="NOT RollbackDisabled AND NOT DISABLEROLLBACK" Message="!(loc.RollbackRequired)" />
-    <Launch Condition="Installed OR NOT ETD_INSTALLED_SERVICE_RANK OR ETD_INSTALLED_SERVICE_RANK &lt;= &quot;@RANK@&quot;"
-            Message="!(loc.NewerInstalled)" />
-    <!-- Never mark ETD_ALLOW_USER Secure. Only an elevated administrator
-         may forward it. It is data, never part of an executable command. -->
-    <!-- The install folder is fixed. The elevated custom actions run the
-         edpp-host.exe in it, so a folder a standard user can write (one passed
-         as INSTALLFOLDER=... on the command line, or set by a transform's
-         Directory or Property rows) would hand them LocalSystem. This
-         action sets it again, in both sequences, before costing resolves
-         the directories, whatever value it had; the wizard has no folder
-         page. A transform can also delete this row: transforms are chosen
-         by whoever runs the elevated install, who could equally edit the
-         custom actions themselves. -->
-    <SetDirectory Id="INSTALLFOLDER" Action="SetInstallFolder" Sequence="both"
-                  Value="[ProgramFiles64Folder]Easytier++\" />
+    <!-- Use the registered path by default on repair, upgrade and removal.
+         Like ETD_ALLOW_USER, INSTALLFOLDER is not forwarded as a secure
+         property from a restricted client. Never interpolate it into code. -->
+    <Property Id="ETD_PREVIOUS_FOLDER">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\EasytierPP.Package"
+                      Name="InstallDir" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="ETD_FIXED_FOLDER">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\edpp-ctl.exe"
+                      Name="Path" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Action="ReuseInstallFolder" Sequence="both"
+                 Before="CostFinalize" Condition="ETD_PREVIOUS_FOLDER AND (Installed OR NOT INSTALLFOLDER)"
+                 Value="[ETD_PREVIOUS_FOLDER]" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Easytier++">
@@ -96,9 +92,11 @@
         <ServiceControl Id="HostControl" Name="edpp-host" Stop="both"
                         Remove="uninstall" Wait="yes" />
         <RegistryKey Root="HKLM" Key="SOFTWARE\EasytierPP.Package">
+          <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
           <RegistryValue Name="Rank" Type="string" Value="@RANK@" />
           <RegistryValue Name="InitialUser" Type="string" Value="[ETD_ALLOW_USER]" />
         </RegistryKey>
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFile Id="InitialUserFile" Name="allow-user" On="both" />
       </Component>
       <!-- StartServices is component-driven. Keep automatic start out of
@@ -149,28 +147,6 @@
     <!-- The outgoing native MSI stops its own service during early major
          removal. Older packages skip their self-uninstall on upgrade, leaving
          their separate protected images available to PrepareService. -->
-    <!-- GUI-subsystem preflight copy staged before signing. This Binary
-         is available even on a CLI-only machine, before InstallFiles. -->
-    <Binary Id="MsiPreflight" SourceFile="@PAYLOAD@\..\edpp-msi-check.exe" />
-    <CustomAction Id="CheckRoots" BinaryRef="MsiPreflight" ExeCommand="--msi-check paths"
-                  Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="CheckVersions" BinaryRef="MsiPreflight" ExeCommand="--msi-check versions @SEMVER@"
-                  Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="CheckDrivers" BinaryRef="MsiPreflight" ExeCommand="--msi-check drivers"
-                  Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="RequireRollback" Execute="immediate" Error="25171" />
-    <SetProperty Id="ClearEvidence" Sequence="execute" Before="ClearEvidence"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(ClearEvidence)" />
-    <CustomAction Id="ClearEvidence" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="rollback" Impersonate="no" Return="check" />
-    <SetProperty Id="WaitForDeletion" Sequence="execute" Before="WaitForDeletion"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(WaitForDeletion)" />
-    <CustomAction Id="WaitForDeletion" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
-    <SetProperty Id="CheckInstalledRank" Sequence="execute" Before="CheckInstalledRank"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(CheckInstalledRank)" />
-    <CustomAction Id="CheckInstalledRank" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
     <SetProperty Id="RollbackAuto" Sequence="execute" Before="RollbackAuto"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(RollbackAuto)" />
     <CustomAction Id="RollbackAuto" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
@@ -183,6 +159,18 @@
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(PrepareService)" />
     <CustomAction Id="PrepareService" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="EncodeTarget" Execute="immediate" Script="jscript"
+                  ScriptSourceFile="$(sys.SOURCEFILEDIR)target.js" Return="check" />
+    <!-- Check the proposed directory while the old product still owns its
+         registration. Only the checked private claim crosses early removal. -->
+    <SetProperty Id="WixQuietExecCmdLine" Action="SetInspectTarget" Sequence="execute" Before="InspectTarget"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand [EtdInspectPrefix]$(ValidateTarget)" />
+    <CustomAction Id="InspectTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec" Execute="immediate" Return="check" />
+    <SetProperty Id="ValidateTarget" Sequence="execute" Before="ValidateTarget"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand [EtdValidatePrefix]$(ValidateTarget)" />
+    <CustomAction Id="ValidateTarget" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
     <SetProperty Id="StopPackage" Sequence="execute" Before="StopPackage"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(StopPackage)" />
     <CustomAction Id="StopPackage" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
@@ -190,7 +178,7 @@
     <SetProperty Id="CleanupRuntime" Sequence="execute" Before="CleanupRuntime"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(CleanupRuntime)" />
     <CustomAction Id="CleanupRuntime" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+                  DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
     <SetProperty Id="ProtectPayload" Sequence="execute" Before="ProtectPayload"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -EncodedCommand $(ProtectPayload)" />
     <CustomAction Id="ProtectPayload" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
@@ -213,22 +201,15 @@
     <InstallExecuteSequence>
       <Custom Action="RestoreStart" Before="StartServices"
               Condition="NOT (REMOVE~=&quot;ALL&quot;) AND ETD_INSTALLED_SERVICE_RANK AND (ETD_SERVICE_START = &quot;#2&quot; OR ETD_SERVICE_START = &quot;#3&quot; OR ETD_SERVICE_START = &quot;#4&quot;)" />
-      <!-- Recheck machine policy after InstallInitialize, before scheduling mutation. -->
-      <Custom Action="RequireRollback" Before="CheckRoots" Condition="RollbackDisabled OR DISABLEROLLBACK" />
-      <Custom Action="CheckRoots" Before="ClearEvidence" />
-      <Custom Action="ClearEvidence" Before="WaitForDeletion" />
-      <Custom Action="WaitForDeletion" Before="CheckInstalledRank" />
-      <Custom Action="CheckInstalledRank" Before="CheckVersions"
-              Condition="Installed AND (NOT (REMOVE~=&quot;ALL&quot;) OR UPGRADINGPRODUCTCODE)" />
-      <Custom Action="CheckVersions" Before="RollbackAuto"
-              Condition="NOT (REMOVE~=&quot;ALL&quot;) OR UPGRADINGPRODUCTCODE" />
       <Custom Action="RollbackAuto" Before="RollbackManual"
               Condition="Installed AND ETD_SERVICE_START = &quot;#2&quot;" />
       <Custom Action="RollbackManual" Before="PrepareService"
               Condition="Installed AND ETD_SERVICE_START = &quot;#3&quot;" />
-      <Custom Action="PrepareService" Before="StopPackage" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="EncodeTarget" Before="SetInspectTarget" />
+      <Custom Action="InspectTarget" Before="InstallInitialize" />
+      <Custom Action="ValidateTarget" Before="StopPackage" />
+      <Custom Action="PrepareService" Before="ValidateTarget" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="StopPackage" Before="StopServices" Condition="REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="CheckDrivers" Before="CleanupRuntime" />
       <Custom Action="CleanupRuntime" Before="DeleteServices"
               Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="ProtectPayload" Before="InstallServices" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
@@ -253,8 +234,6 @@
     <!-- WixUI_Minimal's dialogs with WelcomeDlg instead of WelcomeEulaDlg:
          no licence page and no folder page. -->
     <UI Id="EtdWizard">
-      <!-- Keep the type 19 action identical across language transforms. -->
-      <Error Id="25171" Message="!(loc.RollbackRequired)" />
       <TextStyle Id="WixUI_Font_Normal" FaceName="!(loc.UIFont)" Size="8" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="!(loc.UIFont)" Size="12" />
       <TextStyle Id="WixUI_Font_Title" FaceName="!(loc.UIFont)" Size="9" Bold="yes" />

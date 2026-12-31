@@ -496,17 +496,17 @@ pub fn installed_host_dir() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("installed host directory missing"))
 }
 
-/// The fixed image directory of the native system package.
+/// The machine-registered image directory of the native system package.
 pub fn packaged_host_dir() -> io::Result<PathBuf> {
     #[cfg(windows)]
-    return absolute(native::program_files()?.join("Easytier++"));
+    return absolute(native::package_directory()?);
     #[cfg(target_os = "linux")]
     return Ok(PathBuf::from("/usr/lib/easytierpp"));
     #[cfg(target_os = "macos")]
     return Ok(PathBuf::from("/Library/Application Support/easytierpp"));
 }
 
-/// Whether the fixed directory contains a native package marker. Clients
+/// Whether the package directory contains a native package marker. Clients
 /// still authenticate the actual service process before sending requests.
 pub fn packaged_service_present() -> io::Result<bool> {
     let install = packaged_host_dir()?;
@@ -536,8 +536,8 @@ pub use unix::group_id as service_group_id;
 #[cfg(windows)]
 pub use windows::{
     ProcessPin, RESULT_LIMIT, SessionEnd, SessionToken, create_private_export, dispatch_service,
-    driver_image_allowed, elevated_session_token, harden_dll_search, msi_online_services,
-    path_inside, read_cleanup_result, validate_msi_paths, wait_uninstall_parent,
+    driver_image_allowed, elevated_session_token, harden_dll_search, path_inside,
+    read_cleanup_result, wait_uninstall_parent,
 };
 
 #[derive(Default)]

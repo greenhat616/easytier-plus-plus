@@ -110,9 +110,11 @@ unsafe extern "system" fn callback(ptr: *mut std::ffi::c_void, msg: u32, h: u32)
                         }
                     }
                 }
+                // A repair requests the original MSI even when it is already
+                // cached. Only Windows Installer may resolve that request.
+                INSTALLMESSAGE_RESOLVESOURCE => return 0,
                 INSTALLMESSAGE_FILESINUSE
                 | INSTALLMESSAGE_RMFILESINUSE
-                | INSTALLMESSAGE_RESOLVESOURCE
                 | INSTALLMESSAGE_OUTOFDISKSPACE => {
                     send(Record::Error(msg >> 24));
                     return if msg & 15 == 2 { 3 } else { 2 };
@@ -346,4 +348,30 @@ pub(super) fn unattended(
         action,
         |_| {},
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repair_source_resolution_is_left_to_windows_installer() {
+        let (send, events) = mpsc::sync_channel(1);
+        let context = Context {
+            send,
+            allowed: AtomicBool::new(true),
+            cancel: &AtomicBool::new(false),
+        };
+        // SAFETY: the context lives through this synchronous call. The
+        // source request must be passed through without reading a record.
+        let response = unsafe {
+            callback(
+                std::ptr::from_ref(&context).cast_mut().cast(),
+                INSTALLMESSAGE_RESOLVESOURCE as u32,
+                0,
+            )
+        };
+        assert_eq!(response, 0);
+        assert!(events.try_recv().is_err());
+    }
 }

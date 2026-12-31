@@ -22,6 +22,6 @@ if ($Action -eq 'PrepareService') {
 $file = 'packaging/windows/service.ps1'
 $script = Get-Content -LiteralPath $file -Raw
 $code = $fixture.Replace('DATA',$child.Replace("'","''"))
-$marker = 'function Get-VersionRank'
+$marker = 'function Wait-PendingDeletion'
 if (!$script.Contains($marker)) { throw 'fixture insertion failed' }
 [IO.File]::WriteAllText((Resolve-Path $file).Path, $script.Replace($marker, $code + [Environment]::NewLine + $marker))

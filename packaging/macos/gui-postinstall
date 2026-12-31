@@ -1,0 +1,14 @@
+#!/bin/bash -p
+@COMMON@
+lock_package
+[[ $3 == / ]] || fail "only the boot volume is supported"
+app=/Applications/Easytier++.app
+record="$maintenance/gui-identity"
+rm -f "$record"
+tmp=$(mktemp "$maintenance/gui.XXXXXX")
+if (cd -P "$app" && [[ $PWD == "$app" ]] && gui_identity) > "$tmp"; then
+    mv "$tmp" "$record"
+else
+    rm -f "$tmp"
+    echo "Easytier++: leaving unmanaged application in place on removal" >&2
+fi

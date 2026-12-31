@@ -78,7 +78,7 @@ ledger.
 | `ledger_crash.rs` | Re-runs the test binary as a child, pauses its writer at each commit stage and kills it; reopening sees all or nothing (proptest) |
 | `ledger_faults.rs` | Full disk, read-only, corrupt database, a pinned WAL reader |
 | `ledger_format.rs` | Fixed JSON fixtures for persisted model types (format changes need a migration) |
-| `ledger_migrate.rs` | v0 to v1 migration, newer schema left untouched, unknown kinds refused, scrubbing old tickets |
+| `ledger_migrate.rs` | v0 to v1 migration, newer schema archived on host startup, unknown kinds refused, scrubbing old tickets |
 | `ledger_pragmas.rs` | WAL / synchronous / secure_delete on the writer connection; purge removes historical secrets |
 | `reclaim_order.rs`, `reclaim_uncertain_hold.rs` | Process first, then rank order; a failing rank holds back higher ranks |
 | `reclaim_credential.rs`, `reclaim_third_party.rs` | Foreign objects with our names are never deleted (conflict or candidate) |

@@ -355,48 +355,17 @@ impl Listener for LocalListener {
     }
 }
 
-/// Installer-only peer proof. The caller supplies the fixed directory from
-/// the machine layout and the PID from the verified SCM registration.
-pub struct MsiServiceConnector {
-    pub directory: PathBuf,
-    pub pid: u32,
-}
-
-#[async_trait::async_trait]
-impl Connector for MsiServiceConnector {
-    async fn connect(&self, endpoint: &Endpoint) -> io::Result<(BoxConn, ServerIdentity)> {
-        let binary = match pipe_name(endpoint)? {
-            r"\\.\pipe\easytier-desk-host" if self.directory.ends_with("EasyTierDesk") => {
-                "etd-host"
-            }
-            crate::SERVICE_PIPE_NAME
-                if self.directory.ends_with("EasytierPP")
-                    || self.directory.ends_with("Easytier++") =>
-            {
-                "edpp-host"
-            }
-            _ => return Err(denied("unexpected MSI service target")),
-        };
-        let expect = ServerExpectation {
-            exe_dir: self.directory.clone(),
-            requirement: ServerRequirement::Service,
-        };
-        connect_image(endpoint, &expect, binary, Some(self.pid)).await
-    }
-}
-
 pub(super) async fn connect(
     endpoint: &Endpoint,
     expect: &ServerExpectation,
 ) -> io::Result<(BoxConn, ServerIdentity)> {
-    connect_image(endpoint, expect, "edpp-host", None).await
+    connect_image(endpoint, expect, "edpp-host").await
 }
 
 async fn connect_image(
     endpoint: &Endpoint,
     expect: &ServerExpectation,
     binary: &str,
-    service_pid: Option<u32>,
 ) -> io::Result<(BoxConn, ServerIdentity)> {
     let proof = proof(expect)?;
     let name = pipe_name(endpoint)?;
@@ -405,11 +374,6 @@ async fn connect_image(
     let mut pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle())? };
     let server =
         identity::server_identity(&pipe, &expect.exe_dir, binary, proof).map_err(denied)?;
-    if service_pid.is_some_and(|pid| pid == 0 || server.peer.pid != pid) {
-        return Err(denied(
-            "pipe does not belong to the registered service process",
-        ));
-    }
     pipe.write_u8(1).await?;
     Ok((Box::new(pipe), server))
 }
@@ -531,7 +495,7 @@ mod tests {
         // SAFETY: this current-thread test does not yield to a different
         // runtime worker. Revert before the listener processes either client.
         unsafe { ImpersonateLoggedOnUser(HANDLE(token.as_raw_handle())).unwrap() };
-        let result = connect_image(&ep, &expect, binary, None).await;
+        let result = connect_image(&ep, &expect, binary).await;
         // SAFETY: undo this thread's impersonation before checking results.
         if unsafe { RevertToSelf() }.is_err() {
             std::process::abort();
@@ -542,7 +506,7 @@ mod tests {
         let (_, control) = listener.accept().await.unwrap();
         assert_eq!(control.user, desktop);
         assert!(!control.elevated);
-        let (_admin, _) = connect_image(&ep, &expect, binary, None).await.unwrap();
+        let (_admin, _) = connect_image(&ep, &expect, binary).await.unwrap();
         let (_, admin) = listener.accept().await.unwrap();
         assert_eq!(admin.user, host);
         assert!(admin.elevated);

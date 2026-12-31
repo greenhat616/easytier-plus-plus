@@ -314,9 +314,6 @@ pub fn run(root: &Path, args: Args) -> Result<()> {
         "staged {} with the {triple} {core_version} kernel bundle matching {LOCK}",
         dir.display()
     );
-    if is_windows(&triple) {
-        windows::stage_preflight(&dir)?;
-    }
     if args.sign_hook == sign::SignHook::DeveloperId {
         ensure!(
             triple.ends_with("-apple-darwin"),

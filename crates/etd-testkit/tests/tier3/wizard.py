@@ -1,13 +1,11 @@
-"""The Windows MSI's wizard, fixed folder and languages (topic#142).
+"""The Windows MSI's wizard, custom folder and languages (topic#142).
 
 Uses ETD_MSI_A (0.1.0) and ETD_MSI_B (0.1.1) from privileged.yml, the
 packages `cargo xtask dist` builds with the zh-CN language transform
 embedded. On one disposable runner:
 
-1. the install folder cannot be moved: INSTALLFOLDER=<a folder users can
-   write> on the command line, or the same through a transform's Property
-   row, still installs to Program Files\\Easytier++, and the service
-   runs that payload's edpp-host;
+1. administrator-selected folders via the command line and a transform
+   run a protected service, including after a repair and upgrade.
 2. languages: the default install is English (1033); TRANSFORMS=:2052
    installs the embedded Chinese transform (2052). Whether Windows Installer
    picks the transform by itself for a Chinese UI language is printed, not
@@ -36,6 +34,8 @@ from package import (
     LOGS,
     PAYLOAD,
     app_path,
+    failed_action,
+    machine_path_has_payload,
     msiexec,
     nothing_left,
     package_service,
@@ -102,45 +102,56 @@ def installed_in_place(service, msi, what):
     return code
 
 
-def fixed_folder(service, a):
-    """1. INSTALLFOLDER from the command line or a transform, and
-    ProgramFiles64Folder from the command line, are ignored."""
-    writable = Path(os.environ["RUNNER_TEMP"]) / "writable-folder"
-    writable.mkdir(parents=True, exist_ok=True)
-    command("icacls.exe", writable, "/grant", "*S-1-5-32-545:(OI)(CI)M")  # Users: modify
-    folder = str(writable) + "\\"
+def reject_shared_folder(msi, folder, name):
+    folder.mkdir()
+    foreign = folder / "allow-user"
+    foreign.write_bytes(b"keep")
+    try:
+        assert msiexec("/i", msi, name, f"INSTALLFOLDER={folder}", "DISABLEROLLBACK=1").returncode == 1603
+        failed_action(name, "InspectTarget")
+        assert list(folder.iterdir()) == [foreign] and foreign.read_bytes() == b"keep"
+    finally:
+        foreign.unlink()
+        folder.rmdir()
 
-    result = msiexec("/i", a, "folder-command-line", f"INSTALLFOLDER={folder}")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    installed_in_place(service, a, "INSTALLFOLDER on the command line")
-    assert not any(writable.iterdir()), list(writable.iterdir())
-    assert logged_property("folder-command-line", "INSTALLFOLDER", "S") == str(PAYLOAD) + "\\"
-    uninstall_all("folder-command-line")
-    nothing_left(service, "after the command-line folder case")
-    print(f"INSTALLFOLDER={folder} on the command line: installed to {PAYLOAD}; "
-          f"nothing in the writable folder", flush=True)
 
-    # The folder action starts from [ProgramFiles64Folder] (msg#5435).
-    result = msiexec("/i", a, "folder-system-property", f"ProgramFiles64Folder={folder}")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    installed_in_place(service, a, "ProgramFiles64Folder on the command line")
-    assert not any(writable.iterdir()), list(writable.iterdir())
-    assert logged_property("folder-system-property", "INSTALLFOLDER", "S") == str(PAYLOAD) + "\\"
-    uninstall_all("folder-system-property")
-    nothing_left(service, "after the system folder case")
-    print(f"ProgramFiles64Folder={folder} on the command line: installed to {PAYLOAD}; "
-          f"nothing in the writable folder", flush=True)
-
+def custom_folder(a, b):
+    folder = PAYLOAD.with_name("Easytier Test Custom")
+    reject_shared_folder(a, folder, "shared-folder")
     transform = Path(os.environ["RUNNER_TEMP"]) / "folder.mst"
-    powershell("msi_transform.ps1", "-Msi", a, "-Folder", folder, "-Out", transform)
-    result = msiexec("/i", a, "folder-transform", f"TRANSFORMS={transform}")
-    assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    installed_in_place(service, a, "INSTALLFOLDER from a transform")
-    assert not any(writable.iterdir()), list(writable.iterdir())
-    uninstall_all("folder-transform")
-    nothing_left(service, "after the transform folder case")
-    print(f"a transform setting INSTALLFOLDER={folder}: installed to {PAYLOAD}; nothing in "
-          f"the writable folder", flush=True)
+    powershell("msi_transform.ps1", "-Msi", a, "-Folder", str(folder), "-Out", transform)
+    for name, prop in [("command-line", f"INSTALLFOLDER={folder}"), ("transform", f"TRANSFORMS={transform}")]:
+        assert not folder.exists()
+        service = package_service()
+        service.host = folder / "edpp-host.exe"
+        service.client = folder / "edpp-ctl.exe"
+        for action, msi, suffix in [("/i", a, "install"), ("/fa", a, "repair"), ("/i", b, "upgrade")]:
+            args = [prop] if suffix == "install" else []
+            if suffix == "upgrade":
+                extra = folder / "administrator-file"
+                extra.write_bytes(b"keep")
+                args = ["DISABLEROLLBACK=1"]
+                other = folder.with_name("Easytier Shared")
+                other.mkdir()
+                try:
+                    assert msiexec(action, msi, f"unsafe-{name}", *args, f"INSTALLFOLDER={other}").returncode == 1603
+                    failed_action(f"unsafe-{name}", "InspectTarget")
+                    serving(service, "old service after rejected target")
+                    assert digest(service.host) == digest(payload_image(a))
+                finally:
+                    other.rmdir()
+            assert msiexec(action, msi, f"folder-{name}-{suffix}", *args).returncode == 0
+            serving(service, f"custom folder {suffix}")
+            assert digest(service.host) == digest(payload_image(msi))
+            assert not PAYLOAD.exists()
+            assert app_path() == (str(service.client), str(folder) + "\\")
+            command(POWERSHELL, "-NoProfile", "-NonInteractive", "-Command",
+                    f"if (!(Get-Acl -LiteralPath '{folder}').AreAccessRulesProtected) {{ exit 1 }}")
+        assert extra.read_bytes() == b"keep"
+        extra.unlink()
+        uninstall_all(f"folder-{name}")
+        assert not folder.exists() and not machine_path_has_payload(folder)
+        nothing_left(service, f"after {name} custom folder")
 
 
 def languages(service, a):
@@ -346,6 +357,9 @@ def upgrades_across_languages(service, a, b, old, d):
                 output = wizard(name, "/i", d, ["下一步", "安装", "完成"], [transforms])
                 no_launch(output, name)
             else:
+                # The legacy product owns EasyTier Desktop, not Easytier++.
+                reject_shared_folder(d, PAYLOAD, "legacy-shared-folder")
+                legacy_serving("after rejected shared-folder upgrade")
                 result = msiexec("/i", d, name)
                 assert result.returncode == 0, f"msiexec exited {result.returncode}"
             upgraded(service, d, name, "0.2.0", language)
@@ -367,7 +381,7 @@ def msi_wizard():
     a, b = (Path(os.environ[name]) for name in ("ETD_MSI_A", "ETD_MSI_B"))
     assert not products(), products()
     assert not ui_processes(), ui_processes()
-    fixed_folder(service, a)
+    custom_folder(a, b)
     languages(service, a)
     basic_ui(service, a)
     wizards(service, a, b)
