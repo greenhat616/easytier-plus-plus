@@ -301,7 +301,18 @@ fn default_launch_checked(
 }
 
 fn classify_tone(line: &str) -> LogTone {
+    // Application names may contain words used to identify cleanup failures.
+    if line.starts_with("Files in use (") || line.starts_with("文件占用（") {
+        return LogTone::Normal;
+    }
     let lower = line.to_ascii_lowercase();
+    if let Some(result) = lower.strip_prefix("result ") {
+        return if result.parse().is_ok_and(success) {
+            LogTone::Success
+        } else {
+            LogTone::Error
+        };
+    }
     let is_msi_error_code = lower
         .strip_prefix("msi ")
         .is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit));
@@ -313,14 +324,9 @@ fn classify_tone(line: &str) -> LogTone {
         || lower.contains("conflict")
         || is_msi_error_code
         || lower.starts_with("session ")
-        || (lower.starts_with("result ") && !lower.starts_with("result 0"))
     {
         LogTone::Error
-    } else if lower.contains("通过")
-        || lower.contains("passed")
-        || lower.starts_with("result 0")
-        || lower.contains("已就绪")
-    {
+    } else if lower.contains("通过") || lower.contains("passed") || lower.contains("已就绪") {
         LogTone::Success
     } else {
         LogTone::Normal
@@ -3217,6 +3223,16 @@ mod tests {
         assert_eq!(classify_tone("Result 1603"), LogTone::Error);
         assert_eq!(classify_tone("Session 1620"), LogTone::Error);
         assert_eq!(classify_tone("Result 0"), LogTone::Success);
+        assert_eq!(classify_tone("Result 3010"), LogTone::Success);
+        assert_eq!(classify_tone("Result 1641"), LogTone::Success);
+        assert_eq!(
+            classify_tone("Files in use (Restart Manager): Candidate"),
+            LogTone::Normal
+        );
+        assert_eq!(
+            classify_tone("文件占用（可能需要重启系统）：Conflict"),
+            LogTone::Normal
+        );
         assert_eq!(classify_tone("  related open: record 0005"), LogTone::Dim);
         assert_eq!(
             classify_tone("  related conflict: driver Service WinDivert / wintun"),

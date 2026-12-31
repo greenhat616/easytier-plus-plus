@@ -1,5 +1,6 @@
 """Disposable Windows Setup lifecycle. Only the BLOCK package has a failing action."""
 import base64
+from contextlib import contextmanager
 import ctypes
 import json
 import os
@@ -30,6 +31,27 @@ def setup(name, *args, code=0):
     return log
 
 
+def child_window(child, window_class):
+    assert child.poll() is None, (window_class, child.returncode)
+    user = ctypes.windll.user32
+    handle = user.FindWindowW(window_class, None)
+    pid = ctypes.c_ulong()
+    user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+    return handle if pid.value == child.pid else None
+
+
+def control_text(hwnd, number):
+    user = ctypes.windll.user32
+    control = user.GetDlgItem(hwnd, number)
+    if not control:
+        return ""
+    buf = ctypes.create_unicode_buffer(16384)
+    # Bound WM_GETTEXT even if Setup stops pumping messages (SMTO_ABORTIFHUNG).
+    if not user.SendMessageTimeoutW(control, 13, len(buf), buf, 0x0002, 5000, None):
+        raise AssertionError(f"Setup control {number} did not respond")
+    return buf.value
+
+
 def blocked():
     log = setup("BLOCK", "/quiet", code=1603)
     lines = log.read_bytes().replace(b"\0", b"")
@@ -51,20 +73,11 @@ def blocked():
     kernel.CreateEventW.restype = ctypes.c_void_p
     gate = kernel.CreateEventW(None, 1, 0, r"Global\SetupFixture")
     assert gate
-    with subprocess.Popen([os.environ["ETD_SETUP_BLOCK"], "--lang", "en-US"],
-                          creationflags=subprocess.CREATE_NO_WINDOW) as child:
-        def window():
-            handle = user.FindWindowW("MsiSetupWindow", None)
-            pid = ctypes.c_ulong()
-            user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
-            return handle if pid.value == child.pid else None
-
-        hwnd = eventually("Setup welcome", window, bool)
+    with running(os.environ["ETD_SETUP_BLOCK"], "--lang", "en-US") as child:
+        hwnd = eventually("Setup welcome", lambda: child_window(child, "MsiSetupWindow"), bool)
 
         def text(number):
-            buf = ctypes.create_unicode_buffer(16384)
-            user.SendMessageW(user.GetDlgItem(hwnd, number), 13, len(buf), buf)
-            return buf.value
+            return control_text(hwnd, number)
 
         def click(number):
             user.PostMessageW(user.GetDlgItem(hwnd, number), 0xF5, 0, 0)
@@ -99,6 +112,55 @@ def chinese_setup(name):
     assert b"Property(S): ProductLanguage = 2052" in [line.strip() for line in lines], name
 
 
+@contextmanager
+def running(*args):
+    with subprocess.Popen(args, creationflags=subprocess.CREATE_NO_WINDOW) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def upgrade_in_use(ui):
+    # Exercise the external UI with an installed image mapped at InstallValidate.
+    # GPUI keeps this session window even when the main window closes.
+    require_runner()
+    user = ctypes.windll.user32
+    with running(ui) as app:
+        eventually("installed UI", lambda: child_window(app, "GpuiFast::PlatformWindow"), bool)
+        with running(os.environ["ETD_SETUP_B"], "--lang", "en-US") as child:
+            hwnd = eventually("Setup upgrade", lambda: child_window(child, "MsiSetupWindow"), bool)
+            eventually("upgrade action", lambda: control_text(hwnd, 10), lambda t: t == "Upgrade now")
+            assert app.poll() is None
+            primary = user.GetDlgItem(hwnd, 10)
+            assert user.PostMessageW(primary, 0xF5, 0, 0)
+
+            def result():
+                assert child.poll() is None, child.returncode
+                log = control_text(hwnd, 18)
+                lost = re.search(r"\bSession (\d+)", log)
+                assert not lost, lost[0]
+                match = re.search(r"\bResult (\d+)", log)
+                return int(match[1]) if match else None
+
+            code = eventually("upgrade result", result, lambda n: n is not None, 600)
+            assert code in (0, 3010), code
+            log = control_text(hwnd, 18)
+            assert "Files in use (" in log, "upgrade did not exercise files-in-use handling"
+            assert not re.search(r"\bMSI (25|5)\b", log)
+            action = "Finish" if code == 0 else "Restart later"
+            eventually("completion action", lambda: control_text(hwnd, 10), lambda t: t == action)
+            if code == 0:
+                assert app.wait(timeout=30) == 0
+            else:
+                assert "restart Windows" in control_text(hwnd, 21)
+            assert user.PostMessageW(primary, 0xF5, 0, 0)
+            assert child.wait(timeout=30) == code
+            print(f"Files-in-use upgrade: Restart Manager={'(Restart Manager)' in log}, result={code}",
+                  flush=True)
+
+
 def lifecycle():
     require_runner()
     assert not products()
@@ -117,9 +179,14 @@ def lifecycle():
         assert products() != first and len(products()) == 1
     setup("B", "/quiet", "--lang", "en-US")
     assert service_registered() and len(products()) == 1 and products() != first
+    second = products()
     setup("A", "/qn")
     assert products() == first and service_registered()
     setup("B", "/uninstall", "/quiet", code=1638)
+    upgrade_in_use(ui)
+    assert products() == second and service_registered() and ui.is_file()
+    setup("A", "/qn")
+    assert products() == first and service_registered()
     chinese_setup("B")
     setup("B", "/uninstall", "/quiet")
     assert not products() and not service_registered() and not ui.exists()
