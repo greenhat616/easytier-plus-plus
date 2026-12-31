@@ -77,20 +77,19 @@ fn a_missing_file_is_an_empty_library() {
 }
 
 #[test]
-fn reserved_rows_cannot_replace_the_profile_library() {
+fn console_level_round_trips_without_downgrading_the_library() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(dir.path());
-    store.save(&[profile("existing", full_spec())]).unwrap();
-    let original = fs::read(store.path()).unwrap();
-    let spec = NetworkSpec {
-        console_log_level: Some(0),
-        ..Default::default()
-    };
-    assert!(matches!(
-        store.save(&[profile("new", spec)]),
-        Err(ProfileError::Corrupt(_))
-    ));
-    assert_eq!(fs::read(store.path()).unwrap(), original);
+    for level in [0, etd_contract::v1::KernelLogLevel::Debug as i32] {
+        let spec = NetworkSpec {
+            console_log_level: Some(level),
+            ..Default::default()
+        };
+        store.save(&[profile("new", spec)]).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(text.starts_with("version = 4"));
+        assert_eq!(store.load().unwrap()[0].spec.console_log_level, Some(level));
+    }
 }
 
 #[test]
@@ -450,7 +449,7 @@ fn an_empty_file_is_an_empty_library() {
 /// What this build cannot read completely, it does not overwrite.
 #[test]
 fn unreadable_files_are_kept_as_they_are() {
-    let newer = "version = 4\n[[profile]]\nfuture = true\n";
+    let newer = "version = 5\n[[profile]]\nfuture = true\n";
     let broken = "version = 1\n[[profile\n";
     let unrelated = "[settings]\ntheme = \"dark\"\n";
     let twice = "version = 1\n\
@@ -482,7 +481,7 @@ fn unreadable_files_are_kept_as_they_are() {
                     matches!(
                         error,
                         ProfileError::UnsupportedVersion {
-                            found: 4,
+                            found: 5,
                             supported: PROFILE_SCHEMA_VERSION
                         }
                     ),

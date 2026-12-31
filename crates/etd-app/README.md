@@ -282,6 +282,7 @@ credential metadata survive a round trip; public/private keys and credential
 secrets and URI userinfo never enter the profile library or the state store.
 A simple-mode edit declares the rows it carries through from the latest complete
 snapshot.
+A saved console log level selects version 4 so older writers cannot discard it.
 Contract 1.2 Batch B rows (ACL, WireGuard device metadata and DNS) use profile
 version 3, including explicitly present empty messages. Versions 1 and 2 remain
 readable and are used when no Batch B row is present. ACL declaration secrets,
