@@ -1,0 +1,25 @@
+1 VERSIONINFO
+ FILEVERSION @NUM@,0
+ PRODUCTVERSION @NUM@,0
+ FILEOS 0x40004
+ FILETYPE 2
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "CompanyName", "Easytier++\0"
+   VALUE "FileDescription", "Easytier++ Windows Installer Custom Actions\0"
+   VALUE "FileVersion", "@VERSION@\0"
+   VALUE "InternalName", "msi_ca\0"
+   VALUE "OriginalFilename", "msi_ca.dll\0"
+   VALUE "ProductName", "Easytier++\0"
+   VALUE "ProductVersion", "@VERSION@\0"
+   VALUE "LegalCopyright", "Copyright Easytier++ contributors\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

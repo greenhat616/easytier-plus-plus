@@ -100,10 +100,11 @@ cargo xtask dist --bin-dir target/debug --cores target/debug/cores/2.7.2 --out o
 For the x64 Windows dual release, build the standalone tools before signing.
 From the repository root with the default target directory run
 
+    cargo build --release --locked --manifest-path tools/msi-ca/Cargo.toml --target-dir target
     cargo build --release --locked --manifest-path tools/msi-bootstrapper/Cargo.toml --target-dir target
     cargo run --locked -p xtask -- dist --with-setup --target x86_64-pc-windows-msvc --sign-hook signtool
 
-The first hook signs the MSI before packing. The second signs Setup. The packer
+The sign hook covers the staged payload and the action DLL before WiX, then the MSI before packing and Setup after packing. The packer
 compares the final resources to the input MSI and manifest. Unsigned dry releases
 are for static inspection only. Setup requires trusted signatures on both layers.
 
