@@ -2327,7 +2327,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "env_filter",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "log",
 ]
 
@@ -2401,7 +2401,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "insta",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "proptest",
  "reqwest 0.13.5",
  "serde",
@@ -2478,7 +2478,7 @@ dependencies = [
  "etd-sysfx",
  "futures-util",
  "insta",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "proptest",
  "prost",
  "serde",
@@ -2510,7 +2510,7 @@ dependencies = [
  "etd-sysfx-os",
  "etd-testkit",
  "futures-util",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "predicates",
  "serde_json",
  "tempfile",
@@ -2570,7 +2570,7 @@ dependencies = [
  "futures-util",
  "hmac 0.13.0",
  "hyper-util",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "proptest",
  "prost",
  "same-file",
@@ -2620,7 +2620,7 @@ dependencies = [
  "encoding_rs",
  "etd-testkit",
  "futures-util",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "libc",
  "nix 0.32.0",
  "processkit",
@@ -2643,7 +2643,7 @@ dependencies = [
  "etd-testkit",
  "futures-util",
  "hmac 0.13.0",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "proptest",
  "rand 0.10.4",
  "rusqlite",
@@ -2667,7 +2667,7 @@ dependencies = [
  "etd-sysfx",
  "etd-testkit",
  "futures-util",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "libc",
  "nftables",
  "nix 0.32.0",
@@ -2705,7 +2705,7 @@ dependencies = [
  "etd-sysfx-os",
  "futures-util",
  "insta",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "mockall",
  "predicates",
  "proptest",
@@ -2740,7 +2740,7 @@ dependencies = [
  "gpui-fast-platform",
  "gpui-kit",
  "image",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "muda",
  "raw-window-handle",
  "rust-i18n",
@@ -3420,7 +3420,7 @@ dependencies = [
  "html5ever",
  "image",
  "itertools 0.14.0",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "lsp-types",
  "markdown",
  "markup5ever_rcdom",
@@ -3463,7 +3463,7 @@ dependencies = [
  "gpui-pre-macros",
  "gpui_sum_tree",
  "itertools 0.14.0",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "log",
  "lsp-types",
  "markdown",
@@ -3539,7 +3539,7 @@ dependencies = [
  "image",
  "inventory",
  "itertools 0.14.0",
- "jiff 1.1.0",
+ "jiff 1.2.0",
  "libc",
  "log",
  "lyon_path",
@@ -5100,12 +5100,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+checksum = "a0555a5f2ac759c253a55f129e234c771e6fc23d9c904f4ac86b58a6628f1318"
 dependencies = [
- "jiff-core 1.1.0",
- "jiff-static 1.1.0",
+ "jiff-core 1.1.2",
+ "jiff-static 1.2.0",
  "jiff-tzdb-platform 1.0.0",
  "js-sys",
  "log",
@@ -5127,9 +5127,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.0"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+checksum = "5696afae4d60b0c721d361e00360451209d2319fcf23867ad0563e6931f04726"
 dependencies = [
  "log",
 ]
@@ -5148,11 +5148,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+checksum = "d9a9558b2642928ea592329a003faa905f360fd458e4abf7d5e9b801c67d300b"
 dependencies = [
- "jiff-core 1.1.0",
+ "jiff-core 1.1.2",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
