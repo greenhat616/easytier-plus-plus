@@ -1108,7 +1108,8 @@ pub(super) fn dialog(
             }),
             secondary: (!importing && primary.is_some()).then(|| t!("CE-ui.copy")),
             close: t!("control.close"),
-            default: DialogResult::None,
+            default: (!importing && primary.is_some()).then_some(DialogResult::Primary),
+            primary_danger: false,
         },
         Rc::new(move |result, window, cx| {
             let _ = weak.update(cx, |view, cx| {

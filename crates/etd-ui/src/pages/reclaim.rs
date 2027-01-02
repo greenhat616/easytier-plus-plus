@@ -362,7 +362,8 @@ impl ReportView {
                 primary: Some(t!("UI3-reclaim.reclaim.apply")),
                 secondary: None,
                 close: t!("UI3-reclaim.reclaim.cancel"),
-                default: DialogResult::None,
+                default: None,
+                primary_danger: true,
             },
             Rc::new(move |answer, _, cx| {
                 let _ = weak.update(cx, |this, cx| {

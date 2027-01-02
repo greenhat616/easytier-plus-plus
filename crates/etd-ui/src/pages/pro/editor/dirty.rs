@@ -148,7 +148,7 @@ impl NetworkEditorState {
         self.draft_observers = DraftObservers::default();
     }
 
-    pub(super) fn has_unsaved_changes(&self, cx: &App) -> bool {
+    pub(crate) fn has_unsaved_changes(&self, cx: &App) -> bool {
         self.scan_draft(cx).values != self.draft_baseline
     }
 

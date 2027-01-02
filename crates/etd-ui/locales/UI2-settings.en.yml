@@ -60,3 +60,4 @@ UI2-settings.uninstall_failed: "Could not remove the background service. %{reaso
 UI2-settings.uninstall_incomplete: "The service's saved state remains. Removal is incomplete."
 UI2-settings.uninstall_unverified: "Removal could not be verified."
 UI2-settings.choice_save_failed: "Could not save the connection preference: %{reason}"
+UI2-settings.interface_mode: "Interface mode"

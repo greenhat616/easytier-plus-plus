@@ -693,7 +693,8 @@ fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) ->
             primary: Some(t!("UI2-lobby.stop_all")),
             secondary: None,
             close: t!("UI3-editor.cancel"),
-            default: DialogResult::None,
+            default: None,
+            primary_danger: true,
         },
         std::rc::Rc::new(move |result, _, cx| {
             let _ = weak.update(cx, |view, cx| {

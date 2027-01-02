@@ -36,6 +36,16 @@ impl Global for PublicNodesFixture {}
 struct ShowProDetail;
 impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
 
+/// Destination queued behind the unsaved-changes confirmation dialog while
+/// the network editor holds unapplied edits.
+#[derive(Clone, PartialEq)]
+pub(crate) enum EditorLeaveTarget {
+    Cancel,
+    Section(Section),
+    Instance(InstanceId),
+    NewNetwork,
+}
+
 /// Main desktop window view.
 pub struct MainView {
     pub controller: UiController,
@@ -49,6 +59,8 @@ pub struct MainView {
     pub(crate) purge_review: Option<pro::settings::PurgeReview>,
     pub(crate) agents_cli_expanded: Option<bool>,
     pub(crate) agents_confirm_replace: Option<crate::pages::agents::ForeignLinkConfirm>,
+    pub(crate) network_confirm: Option<pro::network::ConfirmAction>,
+    pub(crate) editor_leave_confirm: Option<EditorLeaveTarget>,
     /// The pro shell's NavigationView: its pane state and open overlay.
     nav: Entity<crate::kit::navigation_view::NavigationState>,
     pub(crate) host_status_open: bool,
@@ -146,6 +158,8 @@ impl MainView {
             purge_review: None,
             agents_cli_expanded: None,
             agents_confirm_replace: None,
+            network_confirm: None,
+            editor_leave_confirm: None,
             wireguard: Default::default(),
             nav: cx.new(|_| Default::default()),
             host_status_open: false,
@@ -222,11 +236,60 @@ impl MainView {
     }
 
     pub fn cancel_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_leave_confirm = None;
         self.cancel_live_review();
         self.editor.clear_secret(window, cx);
         self.editor.validation_error = None;
         self.controller.select_section(Section::Instances, cx);
         cx.notify();
+    }
+
+    /// Leave the network editor immediately when clean, or ask for confirmation
+    /// via a ContentDialog when the draft has unsaved changes.
+    pub(crate) fn request_leave_editor(
+        &mut self,
+        target: EditorLeaveTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor_is_current(cx) && self.editor.has_unsaved_changes(cx) {
+            self.editor_leave_confirm = Some(target);
+            cx.notify();
+        } else {
+            self.perform_leave_editor(target, window, cx);
+        }
+    }
+
+    pub(crate) fn perform_leave_editor(
+        &mut self,
+        target: EditorLeaveTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_leave_confirm = None;
+        match target {
+            EditorLeaveTarget::Cancel => self.cancel_editor(window, cx),
+            EditorLeaveTarget::Section(section) => {
+                self.cancel_live_review();
+                self.editor.clear_secret(window, cx);
+                self.editor.validation_error = None;
+                self.controller.select_section(section, cx);
+                cx.notify();
+            }
+            EditorLeaveTarget::Instance(id) => {
+                self.cancel_live_review();
+                self.editor.clear_secret(window, cx);
+                self.editor.validation_error = None;
+                self.controller.select_instance(Some(id), cx);
+                cx.notify();
+            }
+            EditorLeaveTarget::NewNetwork => {
+                self.cancel_live_review();
+                self.editor.clear_secret(window, cx);
+                self.editor.validation_error = None;
+                self.open_new_editor(window, cx);
+            }
+        }
     }
 
     pub(crate) fn editor_is_current(&self, cx: &gpui_kit::App) -> bool {
@@ -501,6 +564,7 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.editor_is_current(cx) {
             self.transfer.clear();
+            self.editor_leave_confirm = None;
             self.editor.stop_observing_draft();
         } else {
             self.editor.observe_draft_changes(cx);
@@ -563,6 +627,17 @@ impl Render for MainView {
         }
         if !self.controller.pro_page_visible(Section::Agents, cx) {
             self.agents_confirm_replace = None;
+        }
+        if !self.controller.pro_page_visible(Section::Instances, cx)
+            || self.network_confirm.as_ref().is_some_and(|pending| {
+                let id = match pending {
+                    pro::network::ConfirmAction::RemoveNetwork { id, .. }
+                    | pro::network::ConfirmAction::DeleteProfile { id, .. } => id,
+                };
+                self.controller.model.read(cx).selected_instance.as_ref() != Some(id)
+            })
+        {
+            self.network_confirm = None;
         }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;

@@ -82,12 +82,15 @@ fn shadow64(cx: &App) -> Vec<BoxShadow> {
 }
 
 /// The buttons of a ContentDialog. `default` takes the accent style and
-/// answers Enter (ContentDialog.DefaultButton).
+/// answers Enter (ContentDialog.DefaultButton); `None` means no button is
+/// emphasized or activated by Enter. `primary_danger` styles the primary
+/// button as destructive (`ButtonVariant::Danger`).
 pub struct DialogButtons {
     pub primary: Option<&'static str>,
     pub secondary: Option<&'static str>,
     pub close: &'static str,
-    pub default: DialogResult,
+    pub default: Option<DialogResult>,
+    pub primary_danger: bool,
 }
 
 /// WinUI ContentDialog (ContentDialog_themeresources.xaml) over a
@@ -152,9 +155,12 @@ impl RenderOnce for ContentDialog {
             Rc::new(|_, _, _| {})
         };
         let default = self.buttons.default;
+        let primary_danger = self.buttons.primary_danger;
         let button = |bid: String, label: &'static str, result: DialogResult, cx: &App| {
             let on_result = on_result.clone();
-            let variant = if result == default {
+            let variant = if result == DialogResult::Primary && primary_danger {
+                ButtonVariant::Danger
+            } else if Some(result) == default {
                 ButtonVariant::Primary
             } else {
                 ButtonVariant::Default
@@ -270,10 +276,13 @@ impl RenderOnce for ContentDialog {
                     }
                 })
                 // Enter answers the default button unless a focused button
-                // takes it itself.
+                // takes it itself; `default: None` leaves Enter inert.
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "enter" && own.is_focused(window) {
-                        keys(default, window, cx);
+                    if event.keystroke.key == "enter"
+                        && own.is_focused(window)
+                        && let Some(target) = default
+                    {
+                        keys(target, window, cx);
                         cx.stop_propagation();
                     }
                 })
@@ -508,4 +517,117 @@ pub(crate) fn shadow16(cx: &App) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Render, WindowBounds, WindowOptions, size,
+        test::TestWindowExt as _,
+    };
+
+    #[gpui_kit::test]
+    fn dialog_default_none_keeps_enter_inert_and_escape_closes(cx: &mut gpui_kit::TestAppContext) {
+        struct Host {
+            open: bool,
+            default: Option<DialogResult>,
+            danger: bool,
+            results: Vec<DialogResult>,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let weak = cx.entity().downgrade();
+                div().size_full().child(content_dialog(
+                    "dlg",
+                    self.open,
+                    "Confirm action",
+                    div().child("Body").into_any_element(),
+                    DialogButtons {
+                        primary: Some("Delete"),
+                        secondary: None,
+                        close: "Cancel",
+                        default: self.default,
+                        primary_danger: self.danger,
+                    },
+                    Rc::new(move |res, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.results.push(res);
+                            this.open = false;
+                            cx.notify();
+                        });
+                    }),
+                ))
+            }
+        }
+
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(true);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(640.), px(480.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| Host {
+                        open: true,
+                        default: None,
+                        danger: true,
+                        results: Vec::new(),
+                    })
+                },
+            )
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+
+        // 1. With `default: None` (destructive confirmation), Enter must not fire
+        // either Primary or Close, and focus must not start on the primary button.
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+            assert_ne!(w.find("dlg-primary").focused(), Some(true));
+            w.press("enter", cx);
+            w.render_frame(cx);
+            assert!(w.find("dlg-primary").visible());
+        })
+        .unwrap();
+        assert!(view.read_with(cx, |h, _| h.results.is_empty()));
+
+        // Escape still dismisses with DialogResult::None.
+        cx.update_window(handle, |_, w, cx| {
+            w.press("escape", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(
+            view.read_with(cx, |h, _| h.results.clone()),
+            vec![DialogResult::None]
+        );
+
+        // 2. With `default: Some(DialogResult::Primary)`, Enter activates Primary.
+        view.update(cx, |h, cx| {
+            h.open = true;
+            h.default = Some(DialogResult::Primary);
+            h.danger = false;
+            h.results.clear();
+            cx.notify();
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+            w.press("enter", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(
+            view.read_with(cx, |h, _| h.results.clone()),
+            vec![DialogResult::Primary]
+        );
+    }
 }

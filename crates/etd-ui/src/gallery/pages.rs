@@ -1162,7 +1162,8 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
                 primary: Some(t!("UI3-editor.save")),
                 secondary: Some(t!("sample.don_t_save")),
                 close: t!("UI3-editor.cancel"),
-                default: DialogResult::Primary,
+                default: Some(DialogResult::Primary),
+                primary_danger: false,
             },
             Rc::new(move |result, _, cx| {
                 view.update(cx, |this, cx| {

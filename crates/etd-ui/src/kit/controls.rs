@@ -265,6 +265,28 @@ pub fn settings_card(
     )
 }
 
+/// WinUI 3 SettingsCard surface container (`CardBackgroundFillColorDefault`,
+/// 1 px `CardStrokeColorDefault` border, 4 px corners, 16 px padding) for
+/// full-width structured content such as radio groups or description lists.
+#[inline(never)]
+pub fn settings_card_surface(
+    id: impl Into<ElementId>,
+    content: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .w_full()
+        .p(px(16.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme::card_stroke(cx))
+        .bg(theme::card_fill(cx))
+        .child(content)
+        .into_any_element()
+}
+
 /// [`settings_card`] accepting a dynamic `SharedString` description (such as a
 /// file path or live status summary).
 #[inline(never)]
@@ -663,7 +685,7 @@ pub fn fluent_radio_group(
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(body(header).text_color(cx.theme().foreground))
+        .children((!header.is_empty()).then(|| body(header).text_color(cx.theme().foreground)))
         .child(group)
         .into_any_element()
 }

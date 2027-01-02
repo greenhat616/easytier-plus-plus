@@ -360,7 +360,7 @@ fn copyable_code_row(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(8.))
         .child(
             div()
                 .flex()
@@ -383,8 +383,8 @@ fn copyable_code_row(
     let code_box = div()
         .w_full()
         .min_w_0()
-        .px(px(10.))
-        .py(px(6.))
+        .px(px(12.))
+        .py(px(8.))
         .rounded(px(4.))
         .border_1()
         .border_color(theme::card_stroke(cx))
@@ -397,8 +397,9 @@ fn copyable_code_row(
             div()
                 .flex_1()
                 .min_w_0()
+                .font_family(cx.theme().mono_font_family.clone())
                 .text_size(px(12.))
-                .line_height(px(18.))
+                .line_height(px(16.))
                 .text_color(fg)
                 .child(code.clone()),
         )
@@ -703,7 +704,7 @@ fn other_agents_card(source: &str, cx: &App) -> AnyElement {
             div()
                 .w_full()
                 .px(px(16.))
-                .py(px(10.))
+                .py(px(12.))
                 .rounded_b(px(4.))
                 .border_1()
                 .border_t_0()
@@ -719,8 +720,9 @@ fn other_agents_card(source: &str, cx: &App) -> AnyElement {
                         .test_support()
                         .flex_1()
                         .min_w_0()
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_size(px(12.))
-                        .line_height(px(18.))
+                        .line_height(px(16.))
                         .text_color(fg)
                         .child(prompt.clone()),
                 )
@@ -832,7 +834,8 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             primary: Some(t!("agents.confirm_replace_button")),
             secondary: None,
             close: t!("UI2-settings.cancel"),
-            default: DialogResult::None,
+            default: None,
+            primary_danger: false,
         },
         Rc::new(move |result, _, cx| {
             let _ = weak.update(cx, |this, cx| {

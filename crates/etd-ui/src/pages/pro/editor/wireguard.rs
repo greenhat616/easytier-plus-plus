@@ -1,5 +1,8 @@
 //! Public WireGuard configuration only. Server keys stay with the background service.
-use super::{ListMotion, can_edit, field_label, input, is_local, locked_reason, locked_row, rows};
+use super::{
+    ListMotion, can_edit, field_label, input, is_local, locked_reason, locked_row,
+    rows_with_rejection,
+};
 use crate::{
     i18n::{
         portal::{reason, summary},
@@ -403,23 +406,42 @@ fn locked(row: &FieldRow, reason: &'static str, view: &MainView, cx: &App) -> An
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
-    rows(FieldGroup::WireGuard, view, cx, |row, view, cx| {
-        match row.id {
-            "vpn_portal" => Some(
-                div()
-                    .child(render_presence(row, view, cx))
-                    .child(note(
-                        "editor-wg-managed-key",
-                        t!("CB-wg-ui.managed_key"),
-                        cx,
-                    ))
-                    .into_any_element(),
-            ),
-            "vpn_portal_listen" => Some(render_listen(row, view, cx)),
-            "vpn_portal_clients" => Some(render_devices(row, view, cx)),
+    let has_host_issue = last_host_issue(view).is_some();
+    rows_with_rejection(
+        FieldGroup::WireGuard,
+        view,
+        cx,
+        |row, view, rejected, cx| match row.id {
+            "vpn_portal" => {
+                if has_host_issue {
+                    let _ = rejected.take();
+                }
+                Some(
+                    div()
+                        .child(render_presence(row, view, cx))
+                        .child(note(
+                            "editor-wg-managed-key",
+                            t!("CB-wg-ui.managed_key"),
+                            cx,
+                        ))
+                        .into_any_element(),
+                )
+            }
+            "vpn_portal_listen" => {
+                if has_host_issue {
+                    let _ = rejected.take();
+                }
+                Some(render_listen(row, view, cx))
+            }
+            "vpn_portal_clients" => {
+                if has_host_issue {
+                    let _ = rejected.take();
+                }
+                Some(render_devices(row, view, cx))
+            }
             _ => None,
-        }
-    })
+        },
+    )
 }
 #[inline(never)]
 fn note(id: &'static str, text: &'static str, cx: &App) -> AnyElement {

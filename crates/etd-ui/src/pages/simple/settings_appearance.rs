@@ -2,7 +2,7 @@
 use crate::{
     i18n::t,
     kit::{
-        controls::{fluent_radio_group, settings_card},
+        controls::{fluent_radio_group, settings_card, settings_card_surface},
         ui::{BtnStyle, action_button, settings_card_switch, theme_menu_when},
     },
     shell::{MainView, platform::DesktopFeature},
@@ -75,8 +75,12 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         }),
         cx,
     );
-    // Radio labels get the width of the narrow page rather than competing
-    // with a separate SettingsCard header.
+    let language_card = settings_card_surface("settings-language-card", language, cx);
+    let theme_card = settings_card_surface(
+        "settings-theme-card",
+        theme_menu_when(visible.clone(), cx),
+        cx,
+    );
     let (id, label, target) = if simple {
         (
             "simple-switch-pro",
@@ -93,9 +97,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     let mode_button = action_button(
         id,
         label,
-        BtnStyle::new(ButtonVariant::Default, Size::Medium)
-            .full_width()
-            .disabled(!visible(cx)),
+        BtnStyle::new(ButtonVariant::Default, Size::Small).disabled(!visible(cx)),
         cx.listener(move |this, _, w, cx| {
             if !this.controller.settings_root_visible(mode, cx) {
                 return;
@@ -105,13 +107,22 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             this.controller.select_mode(target, w, cx);
         }),
     );
+    let mode_card = settings_card(
+        "settings-mode-card",
+        None,
+        t!("UI2-settings.interface_mode"),
+        None,
+        Some(mode_button),
+        None,
+        cx,
+    );
     div()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap_1()
         .child(notice_card)
-        .child(language)
-        .child(theme_menu_when(visible, cx))
-        .child(mode_button)
+        .child(language_card)
+        .child(theme_card)
+        .child(mode_card)
         .into_any_element()
 }

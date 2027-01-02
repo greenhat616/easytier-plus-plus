@@ -288,6 +288,37 @@ fn dns_fixed_host_reason_is_visible_at_editor_location(cx: &mut TestAppContext) 
         w.render_frame(cx);
         assert!(w.try_find("editor-dns-host-error").is_some());
         assert!(w.try_find_by_label("Enter one DNS target name.").is_some());
+        assert!(
+            w.try_find("editor-rejected-magic_dns_domain").is_none(),
+            "DNS domain row must not duplicate host rejection banner"
+        );
+        assert!(
+            w.try_find("editor-rejected-magic_dns_records").is_none(),
+            "DNS records row must not duplicate host rejection banner"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn dns_remove_zone_requires_confirmation(cx: &mut TestAppContext) {
+    let h = harness(cx, store(true, true, Some(sample_dns())));
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        click_scrolled(w, "network-editor-scroll", "editor-dns-zone-0-remove", cx);
+        w.render_frame(cx);
+        assert!(w.find("editor-dns-remove-zone-confirm-primary").visible());
+        // Cancelling keeps the zone intact.
+        w.click("editor-dns-remove-zone-confirm-close", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-dns-zone-0-origin").is_some());
+
+        // Confirming removes the zone from the draft.
+        click_scrolled(w, "network-editor-scroll", "editor-dns-zone-0-remove", cx);
+        w.render_frame(cx);
+        w.click("editor-dns-remove-zone-confirm-primary", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-dns-zone-0-origin").is_none());
     })
     .unwrap();
 }

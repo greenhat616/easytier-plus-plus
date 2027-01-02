@@ -1327,12 +1327,43 @@ pub(super) fn rows(
 }
 
 #[inline(never)]
+pub(super) fn rows_with_rejection(
+    group: FieldGroup,
+    view: &MainView,
+    cx: &mut Context<MainView>,
+    custom: impl FnMut(
+        &'static FieldRow,
+        &MainView,
+        &mut Option<SharedString>,
+        &mut Context<MainView>,
+    ) -> Option<AnyElement>,
+) -> Vec<AnyElement> {
+    rows_part_with_rejection(group, Part::Rest, view, cx, custom)
+}
+
 pub(super) fn rows_part(
     group: FieldGroup,
     part: Part,
     view: &MainView,
     cx: &mut Context<MainView>,
     mut custom: impl FnMut(&'static FieldRow, &MainView, &mut Context<MainView>) -> Option<AnyElement>,
+) -> Vec<AnyElement> {
+    rows_part_with_rejection(group, part, view, cx, |row, view, _, cx| {
+        custom(row, view, cx)
+    })
+}
+
+fn rows_part_with_rejection(
+    group: FieldGroup,
+    part: Part,
+    view: &MainView,
+    cx: &mut Context<MainView>,
+    mut custom: impl FnMut(
+        &'static FieldRow,
+        &MainView,
+        &mut Option<SharedString>,
+        &mut Context<MainView>,
+    ) -> Option<AnyElement>,
 ) -> Vec<AnyElement> {
     let mut result = Vec::new();
     for row in FIELDS
@@ -1367,8 +1398,8 @@ pub(super) fn rows_part(
             result.extend(rejected.map(|message| rejection_bar(row, message, cx)));
             continue;
         }
-        let control =
-            custom(row, view, cx).unwrap_or_else(|| standard_row(row, view, &mut rejected, cx));
+        let control = custom(row, view, &mut rejected, cx)
+            .unwrap_or_else(|| standard_row(row, view, &mut rejected, cx));
         let rejection = rejected.map(|message| rejection_bar(row, message, cx));
         if matches!(
             row.id,
@@ -1784,7 +1815,44 @@ pub fn render_editor(
         .children(top_toc)
         .child(form)
         .children(transfer::dialog(view, window, cx))
+        .children(acl::dialog(view, cx))
+        .children(dns::dialog(view, cx))
+        .children(discard_dialog(view, cx))
         .into_any_element()
+}
+
+#[inline(never)]
+fn discard_dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    let target = view.editor_leave_confirm.clone()?;
+    let weak = cx.entity().downgrade();
+    Some(crate::kit::dialogs::content_dialog(
+        "editor-discard-confirm",
+        true,
+        t!("UI3-editor.discard_confirm_title"),
+        div()
+            .whitespace_normal()
+            .child(t!("UI3-editor.discard_confirm_body"))
+            .into_any_element(),
+        crate::kit::dialogs::DialogButtons {
+            primary: Some(t!("UI3-editor.discard_confirm_button")),
+            secondary: None,
+            close: t!("UI3-editor.keep_editing"),
+            default: None,
+            primary_danger: true,
+        },
+        Rc::new(move |result, window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                let pending = this.editor_leave_confirm.take();
+                if result == crate::kit::dialogs::DialogResult::Primary
+                    && pending.as_ref() == Some(&target)
+                {
+                    this.perform_leave_editor(target.clone(), window, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        }),
+    ))
 }
 
 /// The fields every network needs, ahead of the folded groups. The "More
@@ -1899,7 +1967,7 @@ fn render_editor_header(
         t!("UI3-editor.cancel"),
         BtnStyle::new(ButtonVariant::Ghost, Size::Small),
         cx.listener(|this, _, window, cx| {
-            this.cancel_editor(window, cx);
+            this.request_leave_editor(crate::shell::EditorLeaveTarget::Cancel, window, cx);
         }),
     );
     let save_btn = action_button(

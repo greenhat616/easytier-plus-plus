@@ -204,8 +204,11 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
                 .is_some_and(|field| !field.read(cx).value().is_empty())
         );
     });
-    cx.update_window(harness.window, |_, w, cx| w.click("editor-cancel", cx))
-        .unwrap();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("editor-cancel", cx);
+        w.click("editor-discard-confirm-primary", cx);
+    })
+    .unwrap();
 
     // 2. Edit existing instance with network_secret_set=true: defaults to Keep, empty input.
     cx.update_window(harness.window, |_, window, cx| {
@@ -321,6 +324,7 @@ fn stale_submit_after_leaving_editor(cx: &mut TestAppContext, leave_mode: bool) 
             );
         } else {
             window.click("nav-reclaim", cx);
+            window.click("editor-discard-confirm-primary", cx);
             assert_eq!(
                 harness.controller.model.read(cx).active_section,
                 Section::Reclaim
@@ -559,10 +563,12 @@ fn offline_saved_profile_can_be_edited_and_deleted_locally(cx: &mut TestAppConte
         w.input("Renamed room", cx);
         w.click("editor-save-local", cx);
         w.click("editor-cancel", cx);
+        w.click("editor-discard-confirm-primary", cx);
         w.click(
             gpui_kit::SharedString::from(format!("btn-delete-profile-{}", id.0)),
             cx,
         );
+        w.click("network-delete-confirm-primary", cx);
     })
     .unwrap();
     let cmds = h.drain_commands();
@@ -1281,6 +1287,110 @@ fn all_advertised_1_1_rows_roundtrip_with_write_only_material_and_expiry(cx: &mu
         Some(&SecretInput::Keep)
     );
     assert!(!format!("{draft:?}").contains(&material));
+}
+
+#[gpui_kit::test]
+fn destructive_remove_network_and_unsaved_leave_require_confirmation(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN, capability::RECLAIM]);
+    let entry = make_entry(
+        "mesh-a",
+        "Mesh A",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        true,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    h.push_store(store, cx);
+    h.drain_commands();
+
+    // 1. Clean editor exits immediately without confirmation dialog.
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-select-instance-mesh-a", cx);
+        w.click("btn-edit-mesh-a", cx);
+        w.render_frame(cx);
+        w.click("editor-cancel", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-discard-confirm-primary").is_none());
+        assert!(w.try_find("network-editor-view").is_none());
+    })
+    .unwrap();
+
+    // 2. Dirty editor Cancel and Nav switch both ask for confirmation.
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-mesh-a", cx);
+        click_scrolled(w, "network-editor-scroll", "editor-display-name", cx);
+        w.input(" Edited", cx);
+        w.render_frame(cx);
+
+        w.click("editor-cancel", cx);
+        w.render_frame(cx);
+        assert!(w.find("editor-discard-confirm-primary").visible());
+        w.click("editor-discard-confirm-close", cx);
+        w.render_frame(cx);
+        assert!(w.find("network-editor-view").visible());
+
+        w.click("nav-reclaim", cx);
+        w.render_frame(cx);
+        assert!(w.find("editor-discard-confirm-primary").visible());
+        w.click("editor-discard-confirm-close", cx);
+        w.render_frame(cx);
+        assert!(w.find("network-editor-view").visible());
+
+        w.click("nav-reclaim", cx);
+        w.render_frame(cx);
+        w.click("editor-discard-confirm-primary", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("network-editor-view").is_none());
+        assert_eq!(
+            h.controller.model.read(cx).active_section,
+            etd_ui::Section::Reclaim
+        );
+    })
+    .unwrap();
+
+    // 3. Removing a network requires confirmation: cancel sends nothing, confirm sends Remove.
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-select-instance-mesh-a", cx);
+        w.render_frame(cx);
+        w.click("network-commands-mesh-a-more", cx);
+        w.render_frame(cx);
+        w.click("btn-remove-mesh-a", cx);
+        w.render_frame(cx);
+        assert!(w.find("network-delete-confirm-primary").visible());
+        w.click("network-delete-confirm-close", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("network-delete-confirm-primary").is_none());
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Remove { .. })),
+        "cancelling removal must not dispatch UserCommand::Remove"
+    );
+
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("network-commands-mesh-a-more", cx);
+        w.render_frame(cx);
+        w.click("btn-remove-mesh-a", cx);
+        w.render_frame(cx);
+        w.click("network-delete-confirm-primary", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        h.drain_commands().iter().any(|cmd| matches!(
+            cmd,
+            UserCommand::Remove {
+                instance,
+                forget_profile: true
+            } if instance.0 == "mesh-a"
+        )),
+        "confirming removal must dispatch UserCommand::Remove"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

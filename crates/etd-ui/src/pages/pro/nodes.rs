@@ -81,22 +81,54 @@ fn panel_with_flow(
     let store = &model.store;
     let Some(entry) = selected_entry(model) else {
         return page
-            .child(t!("UI3-detail.network.select_hint"))
+            .child(
+                FluentInfoBar::new(
+                    "nodes-select-hint",
+                    InfoSeverity::Informational,
+                    t!("UI3-detail.network.select_hint"),
+                )
+                .status()
+                .render(cx),
+            )
             .into_any_element();
     };
     if store.unverified_host.is_some() {
         return page
-            .child(t!("host.unverified_endpoint"))
+            .child(
+                FluentInfoBar::new(
+                    "nodes-unverified-host",
+                    InfoSeverity::Warning,
+                    t!("host.unverified_endpoint"),
+                )
+                .status()
+                .render(cx),
+            )
             .into_any_element();
     }
     if store.session_host_exited {
         return page
-            .child(t!("UI3-detail.nodes.service_stopped"))
+            .child(
+                FluentInfoBar::new(
+                    "nodes-service-stopped",
+                    InfoSeverity::Warning,
+                    t!("UI3-detail.nodes.service_stopped"),
+                )
+                .status()
+                .render(cx),
+            )
             .into_any_element();
     }
     if !store.has_capability(capability::QUERY_NODES) {
         return page
-            .child(t!("UI3-detail.members.unsupported"))
+            .child(
+                FluentInfoBar::new(
+                    "nodes-unsupported",
+                    InfoSeverity::Informational,
+                    t!("UI3-detail.members.unsupported"),
+                )
+                .status()
+                .render(cx),
+            )
             .into_any_element();
     }
     if !entry.management_available() {

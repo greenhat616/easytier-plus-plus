@@ -760,6 +760,7 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                     cx,
                 );
                 window.click("editor-cancel", cx);
+                window.click("editor-discard-confirm-primary", cx);
                 window.click("nav-reclaim", cx);
                 window.click("btn-select-instance-m1", cx);
             })

@@ -386,6 +386,11 @@ fn group_replacement_is_one_shot_and_drop_refuses_a_shared_rate(cx: &mut TestApp
         let input = field.path().iter().find(|id| matches!(id, gpui_kit::ElementId::NamedInteger(name, _) if name.as_ref() == "acl-group-secret")).unwrap().clone();
         click_element(w, input, cx);
         w.input(&synthetic, cx);
+        w.render_frame(cx);
+        assert!(
+            w.try_find("password-reveal").is_some(),
+            "ACL group secret must use PasswordBox with reveal button"
+        );
         assert!(
             w.within("editor-row-acl")
                 .find_by_label("Group secret")
@@ -414,6 +419,28 @@ fn group_replacement_is_one_shot_and_drop_refuses_a_shared_rate(cx: &mut TestApp
             .secret
             .is_none()
     );
+}
+
+#[gpui_kit::test]
+fn acl_remove_chain_requires_confirmation(cx: &mut TestAppContext) {
+    let h = setup(cx, fixture(true, Some(rules())));
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, SCROLL, "acl-remove-chain", cx);
+        w.render_frame(cx);
+        assert!(w.find("editor-acl-remove-chain-confirm-primary").visible());
+        // Cancelling keeps the chain intact.
+        w.click("editor-acl-remove-chain-confirm-close", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("acl-chain-name").is_some());
+
+        // Confirming removes the chain from the draft.
+        click_scrolled(w, SCROLL, "acl-remove-chain", cx);
+        w.render_frame(cx);
+        w.click("editor-acl-remove-chain-confirm-primary", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("acl-chain-name").is_none());
+    })
+    .unwrap();
 }
 
 fn click_element(w: &mut Window, id: gpui_kit::ElementId, cx: &mut App) {

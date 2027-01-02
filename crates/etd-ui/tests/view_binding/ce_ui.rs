@@ -292,6 +292,7 @@ fn unsaved_editor_changes_disable_import_until_discarded(cx: &mut TestAppContext
         w.render_frame(cx);
         assert!(w.try_find("editor-toml-unsaved").is_none());
         w.click("editor-cancel", cx);
+        w.click("editor-discard-confirm-primary", cx);
         w.click("btn-edit-ce-demo", cx);
         w.render_frame(cx);
         enabled(w);
@@ -301,6 +302,7 @@ fn unsaved_editor_changes_disable_import_until_discarded(cx: &mut TestAppContext
         w.render_frame(cx);
         dirty(w);
         w.click("editor-cancel", cx);
+        w.click("editor-discard-confirm-primary", cx);
         w.click("btn-edit-ce-demo", cx);
         w.render_frame(cx);
         enabled(w);
@@ -363,6 +365,7 @@ fn wireguard_and_log_level_drafts_also_lock_import(cx: &mut TestAppContext) {
         w.render_frame(cx);
         assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
         w.click("editor-cancel", cx);
+        w.click("editor-discard-confirm-primary", cx);
         w.click("btn-edit-ce-demo", cx);
         w.render_frame(cx);
         assert_ne!(w.find("editor-toml-import").disabled(), Some(true));
