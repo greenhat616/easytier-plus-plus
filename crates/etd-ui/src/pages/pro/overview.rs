@@ -114,8 +114,11 @@ fn last_exit(entry: &InstanceEntry) -> String {
 
 fn statistic(id: &'static str, order: usize, min_width: f32, card: AnyElement) -> AnyElement {
     div()
-        .min_w(px(min_width))
-        .flex_1()
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
+        .flex_basis(px(min_width))
+        .min_w_0()
+        .max_w_full()
         .child(arrive(
             format!("{id}-entrance"),
             Arrival::Entrance {
@@ -133,27 +136,54 @@ fn address_card(primary: SharedString, note: Option<SharedString>, cx: &App) -> 
         Some(note) => format!("{title} · {primary} · {note}"),
         None => format!("{title} · {primary}"),
     };
+    let has_address = primary.as_ref() != UNKNOWN;
     let mut value = div()
         .id("overview-address-value")
         .test_support()
+        .aria_label(primary.clone())
+        .flex_1()
         .min_w_0()
+        .truncate()
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(px(18.))
         .line_height(px(24.))
         .font_semibold();
-    if !primary.contains(':') {
-        // Keep IPv4/CIDR tokens (e.g. 10.126.126.232/24) intact on a single line.
-        value = value.whitespace_nowrap();
+    if has_address {
+        value = value
+            .tooltip(crate::kit::feedback::fluent_tooltip(primary.clone()))
+            .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY);
     }
+    let copy = has_address.then(|| {
+        div()
+            .flex_shrink_0()
+            .child(crate::kit::feedback::copy_button(
+                "overview-address-copy",
+                t!("kit.copy_value"),
+                t!("UI3-detail.members.copied"),
+                primary.clone(),
+            ))
+    });
     let content = div()
+        .w_full()
         .min_w_0()
         .flex()
         .flex_col()
         .gap_1()
-        .child(value.child(primary))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(value.child(primary))
+                .children(copy),
+        )
         .children(note.map(|note| {
             div()
                 .min_w_0()
+                .truncate()
                 .text_xs()
                 .text_color(crate::theme::text_secondary(cx))
                 .child(note)
@@ -291,7 +321,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .child(statistic(
             "overview-address",
             1,
-            228.,
+            252.,
             address_card(
                 addresses
                     .first()
@@ -546,53 +576,108 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn address_card_keeps_ipv4_cidr_on_single_line(cx: &mut gpui_kit::TestAppContext) {
+    fn address_card_keeps_ipv4_ipv6_and_narrow_parent_on_single_line(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         use gpui_kit::{
             AppContext as _, Bounds, Render, WindowBounds, WindowOptions, size,
             test::TestWindowExt as _,
         };
 
-        struct AddressCardDemo;
+        struct AddressCardDemo {
+            primary: SharedString,
+            container_width: f32,
+        }
         impl Render for AddressCardDemo {
             fn render(
                 &mut self,
                 _: &mut gpui_kit::Window,
                 cx: &mut Context<Self>,
             ) -> impl gpui_kit::IntoElement {
-                div().w(px(228.)).child(address_card(
-                    "10.126.126.232/24".into(),
-                    Some("etd-10794ec2".into()),
-                    cx,
-                ))
+                div()
+                    .id("address-host")
+                    .test_support()
+                    .w(px(self.container_width))
+                    .flex()
+                    .flex_wrap()
+                    .child(statistic(
+                        "overview-address",
+                        1,
+                        252.,
+                        address_card(self.primary.clone(), Some("etd-10794ec2".into()), cx),
+                    ))
             }
         }
 
-        let open = cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::theme::install_palette(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(320.), px(200.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, cx| cx.new(|_| AddressCardDemo),
-            )
-        });
-        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let card = window.find("overview-address");
-            assert!(card.label().unwrap().contains("10.126.126.232/24"));
-            let value_bounds = window.find("overview-address-value").bounds();
-            assert!(
-                value_bounds.size.height <= px(28.),
-                "IPv4/CIDR wrapped onto multiple lines: {value_bounds:?}"
-            );
-        })
-        .unwrap();
+        let cases = [
+            ("10.126.126.232/24", 252.0_f32),
+            ("255.255.255.255/32", 252.0_f32),
+            ("2001:1234:5678:9012:1111:2222:33:444/64", 252.0_f32),
+            ("2001:1234:5678:9012:1111:2222:33:444/64", 160.0_f32),
+            ("255.255.255.255/32", 160.0_f32),
+        ];
+
+        for (addr, width) in cases {
+            let open = cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+                crate::theme::install_palette(cx);
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: Default::default(),
+                            size: size(px(360.), px(200.)),
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_, cx| {
+                        cx.new(|_| AddressCardDemo {
+                            primary: addr.into(),
+                            container_width: width,
+                        })
+                    },
+                )
+            });
+            let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let host = window.find("address-host").bounds();
+                let card = window.find("overview-address");
+                let card_bounds = card.bounds();
+                assert!(
+                    card.label().unwrap().contains(addr),
+                    "card aria_label must keep full address {addr}"
+                );
+                assert!(
+                    card_bounds.right() <= host.right() + px(0.5),
+                    "card overflowed narrow parent (width={width}): card={card_bounds:?} host={host:?}"
+                );
+                let value = window.find("overview-address-value");
+                let value_bounds = value.bounds();
+                assert_eq!(value.label(), Some(addr));
+                assert!(
+                    value_bounds.size.height <= px(28.),
+                    "address {addr} wrapped onto multiple lines at width={width}: {value_bounds:?}"
+                );
+                let copy_bounds = window.find("overview-address-copy").bounds();
+                assert!(
+                    value_bounds.right() <= copy_bounds.left() + px(0.5),
+                    "address value collided with copy button at width={width}: value={value_bounds:?} copy={copy_bounds:?}"
+                );
+                assert!(
+                    copy_bounds.right() <= card_bounds.right() + px(0.5),
+                    "copy button overflowed card at width={width}: copy={copy_bounds:?} card={card_bounds:?}"
+                );
+                window.click("overview-address-copy", cx);
+                window.render_frame(cx);
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(addr.to_owned()),
+                    "copy button must copy the full untruncated address {addr}"
+                );
+            })
+            .unwrap();
+        }
     }
 }

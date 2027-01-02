@@ -454,9 +454,10 @@ pub enum ControlState {
     Disabled,
 }
 
-/// `ControlFillColor{Default,Secondary,Tertiary,Disabled}` resolved to opaque
-/// surface fills matching `fluent-theme.json` buttons, so standalone controls
-/// (DropDownButton, ComboBox, SplitButton) placed directly on Mica also avoid
+/// `ControlFillColor{Default,Secondary,Tertiary,Disabled}` pre-composited to
+/// opaque WinUI 3 surface fills (light `#FFFFFF`/`#F6F6F6`/`#ECECEC`/`#F5F5F5`,
+/// dark `#343434`/`#3C3C3C`/`#2D2D2D`/`#2E2E2E`), so standalone controls
+/// (DropDownButton, ComboBox, SplitButton) placed directly on Mica avoid
 /// low-alpha shadow halo artifacts under open flyouts.
 pub fn control_fill(state: ControlState, cx: &App) -> Hsla {
     match state {

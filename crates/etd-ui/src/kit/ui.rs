@@ -1120,22 +1120,16 @@ fn remask_when_left(state: &Entity<InputState>, window: &mut Window, cx: &mut Ap
 }
 
 impl RenderOnce for FluentInput {
-    /// WinUI TextBox (TextBox_themeresources.xaml): 4 px corners, a 1 px
-    /// `ControlStrokeColorDefault` frame whose bottom edge is
-    /// `ControlStrongStrokeColorDefault` (`TextControlElevationBorderBrush`);
-    /// focused, the bottom becomes a 2 px accent line
-    /// (`TextControlBorderThemeThicknessFocused` 1,1,1,2). The accent line is
-    /// the keyboard focus indicator, as in WinUI; no extra focus rectangle.
-    /// The frame uses [`crate::theme::text_control_frame`], which makes up
-    /// for GPUI painting the border over the fill.
-    ///
-    /// The bottom edge is an inset shadow on the input itself rather than an
-    /// overlay in a wrapper: it follows the corner curve the same way, and
-    /// the editor nests many text boxes within the main-thread stack budget,
-    /// where every wrapper level counts. The fill is on one plain frame
-    /// around the input, whose hover style gives the pointer-over fill
-    /// (`TextControlBackgroundPointerOver`, `ControlFillColorSecondary`)
-    /// except when focused or disabled, as in WinUI's CommonStates.
+    /// WinUI TextBox (`TextBox_themeresources.xaml`, `BackgroundSizing="InnerBorderEdge"`):
+    /// 4 px corners, an outer 1 px `ControlStrokeColorDefault` top/left/right frame
+    /// ([`crate::theme::text_control_frame`]) composited directly over the parent
+    /// surface, an inner fill (`ControlFillColorDefault` / hover `Secondary` /
+    /// focused `ControlFillColorInputActive`) inset inside the frame, and a full-width
+    /// bottom inset shadow overlay (`1 px` `ControlStrongStrokeColorDefault` at rest,
+    /// `2 px` accent line when focused, or critical when invalid). The underlying
+    /// `gpui-component` `Input` renders with `appearance(false)`, `bordered(false)`
+    /// and `focus_bordered(false)` so its default 4-sided focus ring never competes
+    /// with the WinUI bottom accent bar.
     #[inline(never)]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.password {
@@ -1806,9 +1800,20 @@ mod tests {
                 !quads.iter().any(|q| q.border_color == cx.theme().ring),
                 "resting FluentInput must not paint gpui-component's ring border"
             );
+            let scale = window.scale_factor();
+            let rest_edge_color = crate::theme::control_strong_stroke(cx);
+            assert!(
+                window.painted_scene().shadows.iter().any(|s| {
+                    s.inset.as_bool()
+                        && s.color == rest_edge_color
+                        && ((s.bounds.bottom() - s.shape_bounds.bottom()).0 - scale).abs() <= 0.5
+                }),
+                "resting FluentInput should paint a 1px ControlStrongStrokeColorDefault bottom inset shadow"
+            );
 
-            // Click and focus: input switches to ControlFillColorInputActive and
-            // keeps gpui-component's 4-sided focus ring suppressed.
+            // Click and focus: input switches to ControlFillColorInputActive,
+            // paints a 2px Accent bottom inset shadow, and keeps gpui-component's
+            // 4-sided focus ring suppressed.
             window.click("demo-textbox", cx);
             window.render_frame(cx);
             let focused = view
@@ -1831,6 +1836,16 @@ mod tests {
                     .iter()
                     .any(|q| q.border_color == cx.theme().ring),
                 "focused FluentInput must not paint a 4-sided ring border"
+            );
+            let accent = cx.theme().primary;
+            assert!(
+                window.painted_scene().shadows.iter().any(|s| {
+                    s.inset.as_bool()
+                        && s.color == accent
+                        && ((s.bounds.bottom() - s.shape_bounds.bottom()).0 - 2.0 * scale).abs()
+                            <= 0.5
+                }),
+                "focused FluentInput should paint a 2px Accent bottom inset shadow"
             );
         })
         .unwrap();
