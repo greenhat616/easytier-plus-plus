@@ -342,7 +342,11 @@ impl Target {
 }
 
 pub(crate) fn render(view: &MainView, _: &mut Context<MainView>) -> AnyElement {
-    AccessPanel(view.controller.clone()).into_any_element()
+    div()
+        .size_full()
+        .min_h_0()
+        .child(AccessPanel(view.controller.clone()))
+        .into_any_element()
 }
 
 #[derive(IntoElement)]
@@ -718,7 +722,7 @@ impl Render for AccessPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = scroll_handle("page-access", window, cx);
         let page = self.page(window, cx);
-        scroll_viewer_area("page-access", ScrollSize::Fill, &handle, page, cx)
+        scroll_viewer_area("page-access", ScrollSize::Full, &handle, page, cx)
     }
 }
 

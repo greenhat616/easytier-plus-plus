@@ -164,6 +164,7 @@ fn peer_table(scope: &str, stats: &TrafficStats) -> AnyElement {
         .collect();
     LiveTable {
         on_select: None,
+        selected_id: None,
         id: "traffic-peers",
         scope: scope.to_owned().into(),
         columns,

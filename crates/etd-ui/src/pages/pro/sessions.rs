@@ -460,6 +460,15 @@ pub(super) fn node_selection(
     }))
 }
 
+/// Stable row ID (`node-row-{peer_id}`) matching the currently selected
+/// diagnostic peer so `NodeTable` stays synchronized when the user switches
+/// peers via `cc-peer-picker`.
+pub(super) fn selected_node_row_id(controller: &UiController, cx: &App) -> Option<SharedString> {
+    let m = controller.model.read(cx);
+    let sel = controller.diagnostic_peer().filter(|s| s.current(m))?;
+    Some(SharedString::from(format!("node-row-{}", sel.peer)))
+}
+
 pub(crate) fn connections(controller: &UiController, cx: &App) -> AnyElement {
     let m = controller.model.read(cx);
     let Some(id) = m.selected_instance.as_ref() else {
@@ -503,6 +512,16 @@ impl RenderOnce for ConnectionsCard {
             |window, cx| {
                 let search =
                     cx.new(|cx| InputState::new(window, cx).placeholder(t!("kit.search_hint")));
+                cx.subscribe_in(
+                    &search,
+                    window,
+                    |_, _, event: &gpui_kit::component::input::InputEvent, window, _| {
+                        if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                            window.refresh();
+                        }
+                    },
+                )
+                .detach();
                 ConnectionsUiState {
                     combo_open: false,
                     columns_open: false,
@@ -511,6 +530,17 @@ impl RenderOnce for ConnectionsCard {
                 }
             },
         );
+
+        let search = ui_state.read(cx).search.clone();
+        let peer_count = peers(&self.controller.model.read(cx).store, &self.instance)
+            .filter(|n| {
+                PeerSelection::capture(self.controller.model.read(cx), &self.instance, n.peer_id)
+                    .is_some()
+            })
+            .count();
+        if peer_count < 8 && !search.read(cx).value().is_empty() {
+            search.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
 
         let m = self.controller.model.read(cx);
         let id = &self.instance;
@@ -572,7 +602,6 @@ impl RenderOnce for ConnectionsCard {
         let combo_open = ui_state.read(cx).combo_open;
         let columns_open = ui_state.read(cx).columns_open;
         let visible_columns = ui_state.read(cx).visible_columns.clone();
-        let search = ui_state.read(cx).search.clone();
 
         let picker = if options.is_empty() {
             combo_box_disabled("cc-peer-picker", None, t!("CC-ui.no_peers"), 240., cx)

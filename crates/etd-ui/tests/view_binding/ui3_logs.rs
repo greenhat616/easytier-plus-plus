@@ -366,3 +366,166 @@ fn diagnostic_host_shows_stream_error_with_retained_tail_and_clears_on_disconnec
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn short_window_log_pages_reach_tail_with_end_key_and_keep_tools_accessible(
+    cx: &mut TestAppContext,
+) {
+    use super::harness::{FakeInstaller, FakeTray, TestHarness, make_entry};
+    use etd_contract::{InstanceState, capability, v1::ManagementAccess};
+    use etd_ui::{Section, model::DetailTab};
+    use gpui_kit::{InputEvent as _, KeyDownEvent, Keystroke};
+
+    let make_long_buffer = |target: LogTarget, id: &str| LogBuffer {
+        target,
+        lines: (0..40)
+            .map(|i| line(id, 1, LogSource::Host, &format!("tail-check-line-{i:02}")))
+            .collect(),
+        error: None,
+    };
+
+    // 1. Short window (560x430): both HostLogs and DetailTab::Logs fit log-viewport
+    //    inside window bounds and End key brings the final row fully into view.
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::with_size(cx, Box::new(tray), installer, false, 560., 430.);
+    cx.update(|cx| cx.set_reduce_motion(true));
+
+    let mut store = connected_store(&[capability::INSTANCES, capability::LOGS]);
+    let entry = make_entry(
+        "office",
+        "Office",
+        InstanceState::ReadyFull,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    store.logs = Some(make_long_buffer(LogTarget::Host, ""));
+    h.push_store(store.clone(), cx);
+
+    let send_end = |w: &mut Window, cx: &mut App| {
+        w.click("log-viewport", cx);
+        let _ = w.dispatch_event(
+            KeyDownEvent {
+                keystroke: Keystroke::parse("end").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+    };
+
+    cx.update(|cx| h.controller.select_section(Section::HostLogs, cx));
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        let vp = w.find("log-viewport").bounds();
+        assert!(
+            vp.bottom() <= px(431.),
+            "HostLogs viewport must not overflow short window: {vp:?}"
+        );
+        send_end(w, cx);
+        let last = w.find(("log-row", 39usize)).bounds();
+        assert!(
+            last.bottom() <= px(431.) && last.bottom() <= vp.bottom() + px(1.),
+            "HostLogs last row must be visible inside short window: {last:?} vs {vp:?}"
+        );
+    })
+    .unwrap();
+
+    // DetailTab::Logs in a short window (560x430): compact scroll keeps toolbar
+    // and viewport reachable, and scrolling to the viewport + End shows the tail
+    // strictly inside window bounds.
+    store.logs = Some(make_long_buffer(network("office"), "office"));
+    h.push_store(store.clone(), cx);
+    cx.update(|cx| {
+        h.controller.select_section(Section::Instances, cx);
+        h.controller
+            .select_instance(Some(InstanceId("office".into())), cx);
+        h.controller.select_detail_tab(DetailTab::Logs, cx);
+    });
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("logs-compact-scroll").is_some());
+        for _ in 0..10 {
+            w.scroll(
+                "logs-compact-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+                cx,
+            );
+            w.render_frame(cx);
+        }
+        let vp = w.find("log-viewport").bounds();
+        assert!(
+            vp.bottom() <= px(431.),
+            "DetailTab::Logs viewport must scroll completely into short window: {vp:?}"
+        );
+        send_end(w, cx);
+        let last = w.find(("log-row", 40usize)).bounds();
+        assert!(
+            last.bottom() <= px(431.) && last.bottom() <= vp.bottom() + px(1.),
+            "DetailTab::Logs last row must be visible inside short window: {last:?} vs {vp:?}"
+        );
+    })
+    .unwrap();
+
+    // DetailTab::Logs in a medium-short wide window (900x520, single-scrollbar fill mode
+    // where remaining height is < 180px): no outer scroll, End reaches row 40 inside 520px.
+    let (tray_mid, _, _) = FakeTray::available();
+    let (installer_mid, _) = FakeInstaller::ok();
+    let h_mid = TestHarness::with_size(cx, Box::new(tray_mid), installer_mid, false, 900., 520.);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    h_mid.push_store(store.clone(), cx);
+    cx.update(|cx| {
+        h_mid.controller.select_section(Section::Instances, cx);
+        h_mid
+            .controller
+            .select_instance(Some(InstanceId("office".into())), cx);
+        h_mid.controller.select_detail_tab(DetailTab::Logs, cx);
+    });
+    cx.update_window(h_mid.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("logs-compact-scroll").is_none());
+        let vp = w.find("log-viewport").bounds();
+        assert!(
+            vp.size.height < px(180.) && vp.bottom() <= px(521.),
+            "fill-mode viewport should shrink below 180px to fit remaining height: {vp:?}"
+        );
+        send_end(w, cx);
+        let last = w.find(("log-row", 40usize)).bounds();
+        assert!(
+            last.bottom() <= px(521.) && last.bottom() <= vp.bottom() + px(1.),
+            "DetailTab::Logs fill-mode last row must be visible inside 520px window: {last:?} vs {vp:?}"
+        );
+    })
+    .unwrap();
+
+    // 3. Ultra-short window (480x300) on HostLogs: compact scroller keeps toolbar
+    //    controls (`log-copy`) and viewport reachable even when chrome exceeds 300px.
+    let (tray2, _, _) = FakeTray::available();
+    let (installer2, _) = FakeInstaller::ok();
+    let h_tiny = TestHarness::with_size(cx, Box::new(tray2), installer2, false, 480., 300.);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut host_store = store;
+    host_store.logs = Some(make_long_buffer(LogTarget::Host, ""));
+    h_tiny.push_store(host_store, cx);
+    cx.update(|cx| h_tiny.controller.select_section(Section::HostLogs, cx));
+    cx.update_window(h_tiny.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find("logs-compact-scroll").is_some(),
+            "ultra-short window should provide compact outer scroll for tools"
+        );
+        for _ in 0..8 {
+            w.scroll(
+                "logs-compact-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+                cx,
+            );
+            w.render_frame(cx);
+        }
+        assert!(w.find("log-copy").visible());
+    })
+    .unwrap();
+}

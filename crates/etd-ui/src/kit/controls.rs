@@ -1554,9 +1554,14 @@ pub(crate) fn rich_combo_box(
     let subtle_pressed = theme::subtle_fill_tertiary(cx);
     let accent = theme::accent_fill(ControlState::Rest, cx);
     let mono = cx.theme().mono_font_family.clone();
-    let query = search
-        .map(|(state, _, _)| state.read(cx).value().trim().to_ascii_lowercase())
-        .unwrap_or_default();
+    let show_search = options.len() >= 8;
+    let query = if show_search {
+        search
+            .map(|(state, _, _)| state.read(cx).value().trim().to_ascii_lowercase())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let on_select = Rc::new(on_select);
     let mut items = Vec::new();
     for (ix, opt) in options.iter().enumerate() {
@@ -1667,21 +1672,19 @@ pub(crate) fn rich_combo_box(
                 .into_any_element(),
         );
     }
-    let search_header = search
-        .filter(|_| options.len() >= 8)
-        .map(|(state, label, _)| {
-            div()
-                .px(px(8.))
-                .py(px(6.))
-                .border_b_1()
-                .border_color(theme::divider_stroke(cx))
-                .child(crate::kit::search::search_box(
-                    "rich-combo-search",
-                    label,
-                    state,
-                ))
-                .into_any_element()
-        });
+    let search_header = search.filter(|_| show_search).map(|(state, label, _)| {
+        div()
+            .px(px(8.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(theme::divider_stroke(cx))
+            .child(crate::kit::search::search_box(
+                "rich-combo-search",
+                label,
+                state,
+            ))
+            .into_any_element()
+    });
     let menu = flyout_bounded(
         SharedString::from(format!("{id}-popup")),
         open,

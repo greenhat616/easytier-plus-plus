@@ -750,11 +750,17 @@ pub(super) fn connections_table(
             }
         })
         .collect();
+    let height = if rows.len() <= 80 {
+        FLOW_HEIGHT
+    } else {
+        px(420.)
+    };
     LiveTable {
         on_select: None,
+        selected_id: None,
         id: "cc-connection-rows",
         scope,
-        height: FLOW_HEIGHT,
+        height,
         rows,
         columns,
         presentation: Presentation {
@@ -959,13 +965,20 @@ fn table(
             numeric: vec![],
         })
         .collect();
+    let height = if rows.len() <= 80 {
+        FLOW_HEIGHT
+    } else {
+        px(420.)
+    };
     DiagnosticTable(LiveTable {
         on_select: None,
+        selected_id: None,
         id,
         scope,
         // Flow tabs own the page's single vertical scrollbar; diagnostic tables
-        // expand to natural row height with horizontal overflow scrolling only.
-        height: FLOW_HEIGHT,
+        // expand to natural row height up to 80 rows, falling back to a bounded
+        // virtualized list for very large payloads.
+        height,
         rows,
         columns: columns_meta
             .iter()

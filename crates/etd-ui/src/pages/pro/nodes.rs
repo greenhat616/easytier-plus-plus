@@ -378,6 +378,7 @@ impl NodeTable {
         };
         let table = LiveTable {
             on_select: controller.and_then(|c| super::sessions::node_selection(c, snapshots, cx)),
+            selected_id: controller.and_then(|c| super::sessions::selected_node_row_id(c, cx)),
             id: "nodes-table",
             scope: self.room.clone(),
             columns,

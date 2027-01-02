@@ -120,20 +120,37 @@ pub struct LogView {
     widest_cols: usize,
     last_scroll_y: Option<f32>,
     fill_height: bool,
+    fixed_height: f32,
 }
 
 impl LogView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_height(false, window, cx)
+        Self::with_height(false, ROW_HEIGHT * VISIBLE_ROWS as f32, window, cx)
     }
 
     /// A `LogView` that stretches to fill its parent flex column (`flex_1().min_h_0()`)
     /// so full-height log tabs own the pane's single vertical scrollbar.
     pub(crate) fn new_fill(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_height(true, window, cx)
+        Self::with_height(true, ROW_HEIGHT * VISIBLE_ROWS as f32, window, cx)
     }
 
-    fn with_height(fill_height: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Switches between filling the remaining viewport height and a compact
+    /// fixed height when an outer scroller owns a short window.
+    pub(crate) fn set_height_mode(&mut self, fill_height: bool, fixed_height: f32) -> bool {
+        if self.fill_height == fill_height && (self.fixed_height - fixed_height).abs() < 0.5 {
+            return false;
+        }
+        self.fill_height = fill_height;
+        self.fixed_height = fixed_height;
+        true
+    }
+
+    fn with_height(
+        fill_height: bool,
+        fixed_height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("kit.search_logs")));
         cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
             match event {
@@ -169,6 +186,7 @@ impl LogView {
             widest_cols: 0,
             last_scroll_y: None,
             fill_height,
+            fixed_height,
         }
     }
 
@@ -506,6 +524,7 @@ impl Render for LogView {
             crate::kit::scroll_bar::vertical_uniform(&SharedString::from("log-v"), &self.scroll);
         let h_bar = crate::kit::scroll_bar::horizontal(&SharedString::from("log-h"), &base_handle);
         let fill_height = self.fill_height;
+        let fixed_height = self.fixed_height;
         let build_viewport = move |focus: &gpui_kit::FocusHandle| {
             let base = div()
                 .id("log-viewport")
@@ -532,10 +551,9 @@ impl Render for LogView {
                 .child(v_bar)
                 .child(h_bar);
             if fill_height {
-                base.size_full().min_h(px(180.)).into_any_element()
+                base.size_full().min_h_0().into_any_element()
             } else {
-                base.h(px(ROW_HEIGHT * VISIBLE_ROWS as f32))
-                    .into_any_element()
+                base.h(px(fixed_height)).into_any_element()
             }
         };
         let viewport = if fill_height {

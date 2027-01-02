@@ -424,7 +424,15 @@ fn system_page(title: &'static str, inner: AnyElement, window: &Window) -> AnyEl
                 .font_semibold()
                 .child(title),
         )
-        .child(div().flex_1().min_h_0().w_full().child(inner))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(inner),
+        )
         .into_any_element()
 }
 

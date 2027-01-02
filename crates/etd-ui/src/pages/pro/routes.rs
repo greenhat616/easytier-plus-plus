@@ -179,6 +179,7 @@ pub(crate) fn render_with_scroll(
         .collect();
     body.child(LiveTable {
         on_select: None,
+        selected_id: None,
         id: "routes-table",
         scope: entry.id.0.clone().into(),
         columns,

@@ -4,6 +4,7 @@ use crate::{
     i18n::{host, t},
     kit::{
         controls::combo_box,
+        layout::{ScrollSize, scroll_handle, scroll_viewer_area},
         log_view::LogView,
         navigation::keyed_selector_bar,
         progress::{empty_state, loading_state},
@@ -224,7 +225,28 @@ impl Render for LivePage {
         }
         let key_network = target.has_saved_key_rows(&model.read(cx).store);
         let kernel_source = matches!(source, Some(LogSource::CoreStdout | LogSource::CoreStderr));
+        let vp = window.viewport_size();
+        let narrow = vp.width < gpui_kit::px(640.);
+        let min_fill_height = match target {
+            LogTarget::Host => {
+                if narrow {
+                    gpui_kit::px(420.)
+                } else {
+                    gpui_kit::px(380.)
+                }
+            }
+            LogTarget::Instance(_) => {
+                if narrow {
+                    gpui_kit::px(580.)
+                } else {
+                    gpui_kit::px(500.)
+                }
+            }
+        };
+        let compact_scroll = vp.height < min_fill_height;
+        let compact_log_h = (f32::from(vp.height) * 0.35).clamp(120., 220.);
         let (err, empty) = self.logs.update(cx, |view, cx| {
+            let mut changed = view.set_height_mode(!compact_scroll, compact_log_h);
             let store = &model.read(cx).store;
             let buffer = store.logs.as_ref().filter(|logs| &logs.target == target);
             let lines = buffer
@@ -255,13 +277,14 @@ impl Render for LivePage {
                 None
             };
             if view.sync_lines(lines) {
+                changed = true;
+            }
+            if changed {
                 cx.notify();
             }
             (err, empty)
         });
-        div()
-            .size_full()
-            .min_h_0()
+        let column = div()
             .flex()
             .flex_col()
             .gap_3()
@@ -309,7 +332,21 @@ impl Render for LivePage {
                         cx,
                     )
                 }
-            }))
+            }));
+        if compact_scroll {
+            let handle = scroll_handle("logs-compact-scroll", window, cx);
+            return scroll_viewer_area(
+                "logs-compact-scroll",
+                ScrollSize::Full,
+                &handle,
+                column.child(self.logs.clone()),
+                cx,
+            )
+            .into_any_element();
+        }
+        column
+            .size_full()
+            .min_h_0()
             .child(div().flex_1().min_h_0().w_full().child(self.logs.clone()))
             .into_any_element()
     }

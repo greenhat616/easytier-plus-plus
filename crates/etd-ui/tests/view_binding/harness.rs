@@ -153,10 +153,44 @@ impl TestHarness {
         tray: Box<dyn TrayBackend>,
         installer: Arc<dyn ServiceInstaller>,
         is_elevated: bool,
+        commands: (
+            async_channel::Sender<UserCommand>,
+            async_channel::Receiver<UserCommand>,
+        ),
+    ) -> Self {
+        Self::with_commands_and_size(cx, tray, installer, is_elevated, commands, 1200., 900.)
+    }
+
+    pub(super) fn with_size(
+        cx: &mut TestAppContext,
+        tray: Box<dyn TrayBackend>,
+        installer: Arc<dyn ServiceInstaller>,
+        is_elevated: bool,
+        width: f32,
+        height: f32,
+    ) -> Self {
+        Self::with_commands_and_size(
+            cx,
+            tray,
+            installer,
+            is_elevated,
+            async_channel::unbounded(),
+            width,
+            height,
+        )
+    }
+
+    fn with_commands_and_size(
+        cx: &mut TestAppContext,
+        tray: Box<dyn TrayBackend>,
+        installer: Arc<dyn ServiceInstaller>,
+        is_elevated: bool,
         (cmd_tx, cmd_rx): (
             async_channel::Sender<UserCommand>,
             async_channel::Receiver<UserCommand>,
         ),
+        width: f32,
+        height: f32,
     ) -> Self {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -180,7 +214,7 @@ impl TestHarness {
             let ctrl = controller.clone();
             let bounds = Bounds {
                 origin: Point::default(),
-                size: size(px(1200.), px(900.)),
+                size: size(px(width), px(height)),
             };
             let open = gpui_kit::open_window(
                 WindowOptions {

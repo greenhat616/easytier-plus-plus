@@ -3,7 +3,7 @@
 use crate::{
     kit::{
         feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
-        layout::{WheelAxis, one_axis, scroll_viewer_horizontal, wheel_rule},
+        layout::{one_axis, scroll_viewer_horizontal},
         theme_transition::{self, DELETE_FADE, Move, RepositionOrigin},
         ui::keyboard_focus,
     },
@@ -344,6 +344,10 @@ pub struct DataTable {
     order: Vec<usize>,
     sort: Option<(usize, bool)>,
     selected: Option<usize>,
+    /// Tracks the last external `selected_id` applied from `LiveTable` so
+    /// programmatic selection changes sync the table without re-opening a
+    /// row the user manually collapsed or looping `on_select`.
+    last_external_selection: Option<Option<SharedString>>,
     hovered: Option<usize>,
     list: ListState,
     /// The horizontal ScrollViewer around the header and body.
@@ -367,6 +371,7 @@ impl DataTable {
             order: (0..rows.len()).collect(),
             sort: None,
             selected: None,
+            last_external_selection: None,
             on_select: None,
             hovered: None,
             // The body is as tall as the rows the list has laid out. On the
@@ -890,6 +895,9 @@ fn element_cell(
 #[derive(IntoElement)]
 pub(crate) struct LiveTable {
     pub on_select: Option<RowSelected>,
+    /// Optional stable row key controlled externally (e.g. syncing `NodeTable`
+    /// with the lower `ConnectionsCard` peer `ComboBox`).
+    pub selected_id: Option<SharedString>,
     pub id: &'static str,
     pub scope: SharedString,
     pub columns: Vec<Column>,
@@ -907,11 +915,14 @@ impl RenderOnce for LiveTable {
         });
         table.update(cx, |t, _| t.on_select = self.on_select);
         let reveal_scroll = self.reveal_scroll;
+        let external_selection = self.selected_id;
         let (ids, rows): (Vec<_>, Vec<_>) = self.rows.into_iter().unzip();
         let old = table.read(cx);
         let reduced = cx.reduce_motion();
         let scroll_changed = old.reveal_scroll.is_some() != reveal_scroll.is_some();
+        let external_changed = old.last_external_selection.as_ref() != Some(&external_selection);
         if scroll_changed
+            || external_changed
             || (reduced && !old.added_at.is_empty())
             || old.rows != rows
             || old.row_ids != ids
@@ -930,6 +941,20 @@ impl RenderOnce for LiveTable {
                 let hovered = remap(t.hovered);
                 t.selected = selected;
                 t.hovered = hovered;
+                let mut scroll_to_external = false;
+                if external_changed {
+                    if let Some(target) = &external_selection {
+                        t.selected = ids.iter().position(|id| id == target);
+                        t.reveal_pending.set(false);
+                        scroll_to_external = t.selected.is_some();
+                    } else if let Some(Some(prev)) = &t.last_external_selection
+                        && t.selected.and_then(|i| ids.get(i)) == Some(prev)
+                    {
+                        t.selected = None;
+                        t.reveal_pending.set(false);
+                    }
+                    t.last_external_selection = Some(external_selection);
+                }
                 if let (Some(old), Some(next)) = (&t.presentation, &presentation) {
                     t.sort = t.sort.and_then(|(index, descending)| {
                         let key = old.columns.get(index)?;
@@ -961,6 +986,12 @@ impl RenderOnce for LiveTable {
                 t.rows = rows;
                 t.row_ids = ids;
                 t.apply_sort();
+                if scroll_to_external
+                    && let Some(sel) = t.selected
+                    && let Some(pos) = t.order.iter().position(|&ix| ix == sel)
+                {
+                    t.list.scroll_to_reveal_item(pos);
+                }
                 if had_presentation {
                     let next_order: Vec<&SharedString> =
                         t.order.iter().filter_map(|&i| t.row_ids.get(i)).collect();
@@ -978,6 +1009,45 @@ impl RenderOnce for LiveTable {
         }
         table
     }
+}
+
+/// Runs before GPUI's `list` listener in the reverse-paint Bubble phase so:
+/// - `Ctrl+wheel` never moves the list vertically (horizontal viewer already
+///   handled it in Capture);
+/// - horizontal-dominant wheel events (including diagonal swipes where
+///   `|delta.x| > |delta.y|`) scroll only the table's horizontal `ScrollViewer`
+///   and never leak into `list`'s Y-only scroll handler.
+fn table_list_wheel_guard(columns_scroll: ScrollHandle) -> impl IntoElement {
+    use gpui_kit::{DispatchPhase, HitboxBehavior, ScrollEvent};
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                if event.modifiers.control {
+                    cx.stop_propagation();
+                    return;
+                }
+                let delta = event.delta.pixel_delta(window.line_height());
+                if delta.x != px(0.) && delta.x.abs() > delta.y.abs() {
+                    let max_x = columns_scroll.max_offset().x;
+                    if max_x > px(0.) {
+                        let offset = columns_scroll.offset();
+                        let next_x = (offset.x + delta.x).clamp(-max_x, px(0.));
+                        if next_x != offset.x {
+                            columns_scroll.set_offset(point(next_x, offset.y));
+                            window.refresh();
+                        }
+                    }
+                    cx.stop_propagation();
+                }
+            })
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 #[derive(IntoElement)]
@@ -1083,10 +1153,9 @@ impl Render for DataTable {
         }
         let view = cx.entity();
         let state = self.list.clone();
+        let columns_scroll = self.columns_scroll.clone();
         let height = self.height;
         let flow_mode = height >= FLOW_HEIGHT;
-        let overflows_vertically =
-            !flow_mode && (self.order.len() as f32 * f32::from(ROW_MIN_HEIGHT)) > f32::from(height);
         let origin = RepositionOrigin::new();
         let row_origin = origin.clone();
         let key_down = cx.listener(Self::key_down);
@@ -1111,9 +1180,12 @@ impl Render for DataTable {
                     count: order_len,
                 });
             } else {
+                let fence_state = state.clone();
                 container = container
                     .on_scroll(move |event, window, cx| {
-                        if event.modifiers.control || !overflows_vertically {
+                        if event.modifiers.control
+                            || fence_state.max_offset_for_scrollbar().y <= px(0.)
+                        {
                             return;
                         }
                         let delta = event.delta.pixel_delta(window.line_height());
@@ -1132,7 +1204,7 @@ impl Render for DataTable {
                         .w_full()
                         .max_h(height),
                     ))
-                    .child(wheel_rule(WheelAxis::Vertical));
+                    .child(table_list_wheel_guard(columns_scroll));
             }
             container.into_any_element()
         });
@@ -1355,6 +1427,7 @@ mod tests {
                     .collect();
                 let table = LiveTable {
                     on_select: None,
+                    selected_id: None,
                     id: "live-tail",
                     scope: "room".into(),
                     columns: vec![
@@ -1712,6 +1785,7 @@ mod tests {
                             .collect();
                         let table = LiveTable {
                             on_select: None,
+                            selected_id: None,
                             id: "live-nodes",
                             scope: "room-a".into(),
                             columns: vec![
@@ -2050,5 +2124,221 @@ mod tests {
         assert_eq!(split_endpoint("—"), ("—", ""));
         assert_eq!(split_endpoint("2001:db8::1"), ("2001:db8::1", ""));
         assert_eq!(split_endpoint("example.com:443"), ("example.com", ":443"));
+    }
+
+    #[gpui_kit::test]
+    fn bounded_table_isolates_boundary_overflow_diagonal_and_ctrl_wheel(cx: &mut TestAppContext) {
+        use crate::kit::layout::{ScrollSize, scroll_viewer_area};
+        use gpui_kit::{
+            Bounds, InputEvent as _, Modifiers, MouseMoveEvent, ScrollDelta, ScrollEvent,
+            WindowBounds, size,
+        };
+
+        struct NestedTable {
+            outer: ScrollHandle,
+            row_count: usize,
+        }
+
+        impl Render for NestedTable {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let rows = (0..self.row_count)
+                    .map(|i| {
+                        (
+                            SharedString::from(format!("b-row-{i}")),
+                            Row {
+                                cells: vec![
+                                    format!("node-{i:02}").into(),
+                                    format!("10.126.126.{i}").into(),
+                                    "tcp".into(),
+                                ],
+                                details: vec![],
+                            },
+                        )
+                    })
+                    .collect();
+                let styles = (0..self.row_count)
+                    .map(|_| RowStyle {
+                        tag: None,
+                        leaving: None,
+                        numeric: vec![None, None, None],
+                    })
+                    .collect();
+                let table = LiveTable {
+                    on_select: None,
+                    selected_id: None,
+                    id: "boundary-table",
+                    scope: "room".into(),
+                    columns: vec![
+                        Column {
+                            label: "Name".into(),
+                            width: px(240.),
+                        },
+                        Column {
+                            label: "IP".into(),
+                            width: px(240.),
+                        },
+                        Column {
+                            label: "Proto".into(),
+                            width: px(240.),
+                        },
+                    ],
+                    rows,
+                    height: px(420.),
+                    presentation: Presentation {
+                        columns: vec!["name", "ip", "proto"],
+                        rows: styles,
+                        movement: Move::reposition(0),
+                    },
+                    reveal_scroll: None,
+                };
+                scroll_viewer_area(
+                    "outer-table-page",
+                    ScrollSize::Full,
+                    &self.outer,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_2()
+                        .child(table)
+                        .children((0..20).map(|_| div().flex_shrink_0().h(px(40.)).w_full())),
+                    cx,
+                )
+            }
+        }
+
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(true);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(480.), px(540.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| NestedTable {
+                        outer: ScrollHandle::new(),
+                        // 13 rows × ~33px (32px min_h + 1px border) = 429px > 420px
+                        row_count: 13,
+                    })
+                },
+            )
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+        let dispatch_wheel = |w: &mut Window,
+                              id: &'static str,
+                              delta: gpui_kit::Point<gpui_kit::Pixels>,
+                              control: bool,
+                              cx: &mut App| {
+            let pos = w.find(id).bounds().center();
+            let _ = w.dispatch_event(
+                MouseMoveEvent {
+                    position: pos,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            let _ = w.dispatch_event(
+                ScrollEvent {
+                    position: pos,
+                    delta: ScrollDelta::Pixels(delta),
+                    modifiers: Modifiers {
+                        control,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.render_frame(cx);
+        };
+
+        // 1. Boundary 13-row overflow: plain vertical wheel scrolls ONLY inner table.
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let row0_before = w.find("b-row-0").bounds().top();
+            let hdr_left_before = w.find("boundary-table-header-name").bounds().left();
+            dispatch_wheel(w, "boundary-table", point(px(0.), px(-24.)), false, cx);
+            let row0_after = w.find("b-row-0").bounds().top();
+            let hdr_left_after = w.find("boundary-table-header-name").bounds().left();
+            assert!(
+                row0_after < row0_before,
+                "13-row table should scroll vertically: {row0_before:?} -> {row0_after:?}"
+            );
+            assert_eq!(
+                hdr_left_after, hdr_left_before,
+                "plain vertical wheel must not scroll X"
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            view.read_with(cx, |v, _| v.outer.offset().y),
+            px(0.),
+            "outer page must not scroll when 13-row table actually overflows vertically"
+        );
+
+        // 2. Horizontal-dominant diagonal wheel: scrolls ONLY X, neither inner Y nor outer Y.
+        cx.update_window(handle, |_, w, cx| {
+            let row1_before = w.find("b-row-1").bounds().top();
+            let hdr_left_before = w.find("boundary-table-header-name").bounds().left();
+            dispatch_wheel(w, "boundary-table", point(px(-48.), px(-12.)), false, cx);
+            let row1_after = w.find("b-row-1").bounds().top();
+            let hdr_left_after = w.find("boundary-table-header-name").bounds().left();
+            assert!(
+                hdr_left_after < hdr_left_before,
+                "diagonal X-dominant wheel should scroll horizontally: {hdr_left_before:?} -> {hdr_left_after:?}"
+            );
+            assert_eq!(
+                row1_after, row1_before,
+                "diagonal X-dominant wheel must not move inner list vertically"
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            view.read_with(cx, |v, _| v.outer.offset().y),
+            px(0.),
+            "diagonal X-dominant wheel must not move outer page"
+        );
+
+        // 3. Ctrl+wheel: scrolls ONLY X, never inner Y or outer Y.
+        cx.update_window(handle, |_, w, cx| {
+            let row1_before = w.find("b-row-1").bounds().top();
+            let hdr_left_before = w.find("boundary-table-header-name").bounds().left();
+            dispatch_wheel(w, "boundary-table", point(px(0.), px(-40.)), true, cx);
+            let row1_after = w.find("b-row-1").bounds().top();
+            let hdr_left_after = w.find("boundary-table-header-name").bounds().left();
+            assert!(
+                hdr_left_after < hdr_left_before,
+                "Ctrl+wheel should scroll horizontally: {hdr_left_before:?} -> {hdr_left_after:?}"
+            );
+            assert_eq!(
+                row1_after, row1_before,
+                "Ctrl+wheel must not move inner list Y"
+            );
+        })
+        .unwrap();
+        assert_eq!(view.read_with(cx, |v, _| v.outer.offset().y), px(0.));
+
+        // 4. Non-overflowing 4-row table: plain vertical wheel bubbles to outer page.
+        view.update(cx, |v, cx| {
+            v.row_count = 4;
+            cx.notify();
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            dispatch_wheel(w, "boundary-table", point(px(0.), px(-40.)), false, cx);
+        })
+        .unwrap();
+        assert!(
+            view.read_with(cx, |v, _| v.outer.offset().y) < px(0.),
+            "outer page should scroll when table does not overflow vertically"
+        );
     }
 }
