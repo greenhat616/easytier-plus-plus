@@ -28,6 +28,7 @@ use gpui_kit::{
     deferred, div, point, px, relative,
 };
 
+use crate::kit::layout::{ScrollSize, scroll_handle, scroll_viewer_area};
 use crate::kit::motion::{PopupKind, PopupMotion};
 use crate::kit::ui::{BtnStyle, action_button, keyboard_focus};
 use crate::theme::{self, ControlState};
@@ -1182,6 +1183,38 @@ pub fn light_dismiss_layer(on_dismiss: impl Fn(&mut Window, &mut App) + 'static)
     .into_any_element()
 }
 
+/// Bounds a flyout's item list inside a vertical Fluent `ScrollViewer`
+/// (`ComboBoxPopupMaxHeight = 504`, clamped to the viewport).
+#[derive(IntoElement)]
+struct FlyoutScrollBody {
+    id: ElementId,
+    max_height: f32,
+    header: Option<AnyElement>,
+    items: Vec<AnyElement>,
+}
+
+impl RenderOnce for FlyoutScrollBody {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let viewport_cap = (f32::from(window.viewport_size().height) - 48.).max(140.);
+        let cap = self.max_height.min(viewport_cap);
+        let scroll_id = SharedString::from(format!("{:?}-scroll", self.id));
+        let handle = scroll_handle(scroll_id.clone(), window, cx);
+        let list = scroll_viewer_area(
+            scroll_id,
+            ScrollSize::Fit(Some(cap)),
+            &handle,
+            div().py(px(2.)).flex().flex_col().children(self.items),
+            cx,
+        );
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(self.header)
+            .child(list)
+    }
+}
+
 /// Opens `items` in a flyout under the element that precedes it in a
 /// column. `on_dismiss` runs for a press outside the flyout.
 #[inline(never)]
@@ -1193,6 +1226,24 @@ pub fn flyout(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    flyout_bounded(id, open, min_width, 504., None, items, on_dismiss, cx)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flyout builder with optional sticky search header and height cap"
+)]
+#[inline(never)]
+pub(crate) fn flyout_bounded(
+    id: impl Into<ElementId>,
+    open: bool,
+    min_width: f32,
+    max_height: f32,
+    header: Option<AnyElement>,
+    items: Vec<AnyElement>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let on_dismiss: DismissHandler = Rc::new(on_dismiss);
     let layer_dismiss = on_dismiss.clone();
     let id = id.into();
@@ -1200,16 +1251,20 @@ pub fn flyout(
     let motion = PopupMotion::new(format!("{id:?}"), open, PopupKind::Menu);
     let animate = motion.clone();
     let surface = flyout_surface(cx)
-        .id(id)
+        .id(id.clone())
         .test_support()
         .role(Role::Menu)
         .occlude()
         .mt(px(4.))
         .min_w(px(min_width))
-        .py(px(2.))
         .flex()
         .flex_col()
-        .children(items);
+        .child(FlyoutScrollBody {
+            id,
+            max_height,
+            header,
+            items,
+        });
     motion.gate(
         div()
             .child(motion.interactive(light_dismiss_layer(move |window, cx| {
@@ -1452,6 +1507,267 @@ pub fn combo_box<O: Clone + Into<SharedString>>(
                 })
                 .children(menu),
         )
+        .into_any_element()
+}
+
+/// One rich option of a [`rich_combo_box`]: primary title, optional monospace
+/// secondary line (e.g. virtual IPv4), optional status dot and trailing metadata.
+#[derive(Clone)]
+pub(crate) struct RichComboOption {
+    pub title: SharedString,
+    pub secondary: SharedString,
+    pub status: Option<crate::kit::feedback::Status>,
+    pub meta: SharedString,
+}
+
+/// A WinUI 3 `ComboBox` with two-line rich items (title + secondary address +
+/// status dot + trailing summary), bounded `280 px` single-axis scrollable
+/// flyout, and an inline `search_box` inside the flyout when there are 8 or
+/// more options.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "rich ComboBox parts matching combo_box"
+)]
+#[inline(never)]
+pub(crate) fn rich_combo_box(
+    id: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
+    placeholder: impl Into<SharedString>,
+    options: &[RichComboOption],
+    selected: Option<usize>,
+    open: bool,
+    width: f32,
+    search: Option<(&Entity<InputState>, &'static str, &'static str)>,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let id = id.into();
+    let aria_label = aria_label.into();
+    let placeholder = placeholder.into();
+    let current = selected.and_then(|ix| options.get(ix));
+    let fill = theme::control_fill(ControlState::Rest, cx);
+    let hover = theme::control_fill(ControlState::Hover, cx);
+    let pressed = theme::control_fill(ControlState::Pressed, cx);
+    let subtle = theme::subtle_fill_secondary(cx);
+    let subtle_pressed = theme::subtle_fill_tertiary(cx);
+    let accent = theme::accent_fill(ControlState::Rest, cx);
+    let mono = cx.theme().mono_font_family.clone();
+    let show_search = options.len() >= 8;
+    let query = if show_search {
+        search
+            .map(|(state, _, _)| state.read(cx).value().trim().to_ascii_lowercase())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let on_select = Rc::new(on_select);
+    let mut items = Vec::new();
+    for (ix, opt) in options.iter().enumerate() {
+        if !query.is_empty()
+            && !opt.title.to_ascii_lowercase().contains(&query)
+            && !opt.secondary.to_ascii_lowercase().contains(&query)
+        {
+            continue;
+        }
+        let is_selected = selected == Some(ix);
+        let on_select = on_select.clone();
+        let item_id = SharedString::from(format!("{id}-item-{ix}"));
+        let key = item_id.clone();
+        let dot = opt.status.map(|st| {
+            let (color, _) = crate::kit::feedback::status_colors(st, cx);
+            div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
+        });
+        let mut row = div()
+            .id(item_id)
+            .test_support()
+            .role(Role::MenuItem)
+            .aria_label(opt.title.clone())
+            .aria_selected(is_selected)
+            .relative()
+            .mx(px(4.))
+            .my(px(2.))
+            .ps(px(14.), cx)
+            .pe(px(11.), cx)
+            .py(px(6.))
+            .rounded(px(4.))
+            .hover(move |s| s.bg(subtle))
+            .active(move |s| s.bg(subtle_pressed))
+            .on_click(move |_, window, cx| on_select(ix, window, cx))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .text_color(cx.theme().foreground)
+                            .child(opt.title.clone()),
+                    )
+                    .children((!opt.secondary.is_empty()).then(|| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme::text_secondary(cx))
+                            .child(opt.secondary.clone())
+                    })),
+            )
+            .children((dot.is_some() || !opt.meta.is_empty()).then(|| {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(dot)
+                    .children((!opt.meta.is_empty()).then(|| {
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme::text_secondary(cx))
+                            .child(opt.meta.clone())
+                    }))
+            }));
+        if is_selected {
+            row = row.bg(subtle).child(
+                div()
+                    .absolute()
+                    .inset_s(px(3.), cx)
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(div().w(px(3.)).h(px(16.)).rounded(px(1.5)).bg(accent)),
+            );
+        }
+        items.push(keyboard_focus(key, move |focus| {
+            row.track_focus(focus).into_any_element()
+        }));
+    }
+    if items.is_empty()
+        && let Some((_, _, empty_label)) = search
+    {
+        items.push(
+            div()
+                .px(px(12.))
+                .py(px(10.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(theme::text_secondary(cx))
+                .child(empty_label)
+                .into_any_element(),
+        );
+    }
+    let search_header = search.filter(|_| show_search).map(|(state, label, _)| {
+        div()
+            .px(px(8.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(theme::divider_stroke(cx))
+            .child(crate::kit::search::search_box(
+                "rich-combo-search",
+                label,
+                state,
+            ))
+            .into_any_element()
+    });
+    let menu = flyout_bounded(
+        SharedString::from(format!("{id}-popup")),
+        open,
+        width.max(280.),
+        280.,
+        search_header,
+        items,
+        on_dismiss,
+        cx,
+    );
+    let trigger_content = if let Some(opt) = current {
+        let dot = opt.status.map(|st| {
+            let (color, _) = crate::kit::feedback::status_colors(st, cx);
+            div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .children(dot)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(cx.theme().foreground)
+                    .child(opt.title.clone()),
+            )
+            .children((!opt.secondary.is_empty()).then(|| {
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono)
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(theme::text_secondary(cx))
+                    .child(opt.secondary.clone())
+            }))
+            .into_any_element()
+    } else {
+        body(placeholder.clone())
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(theme::text_secondary(cx))
+            .into_any_element()
+    };
+    let aria_val = current
+        .map(|opt| opt.title.clone())
+        .unwrap_or_else(|| placeholder);
+    div()
+        .flex()
+        .flex_col()
+        .child({
+            let field = div()
+                .id(id.clone())
+                .test_support()
+                .role(Role::ComboBox)
+                .aria_label(aria_label)
+                .aria_value(aria_val)
+                .aria_expanded(open)
+                .min_w(px(width))
+                .max_w_full()
+                .h(px(32.))
+                .ps(px(12.), cx)
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::control_stroke(cx))
+                .bg(fill)
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed))
+                .flex()
+                .flex_row()
+                .items_center()
+                .on_click(on_toggle)
+                .child(trigger_content)
+                .child(div().w(px(34.)).flex().justify_center().child(chevron(cx)));
+            keyboard_focus(id, move |focus| field.track_focus(focus).into_any_element())
+        })
+        .child(menu)
         .into_any_element()
 }
 

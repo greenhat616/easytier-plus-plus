@@ -116,3 +116,114 @@ fn settings_preserves_log_navigation_and_locks_changes_after_a_permission_change
             .any(|cmd| matches!(cmd, UserCommand::PurgeAllData { .. }))
     );
 }
+
+#[gpui_kit::test]
+fn access_and_cores_pages_scroll_to_last_row_in_short_window(cx: &mut TestAppContext) {
+    use etd_app::pro::telemetry::LoadState;
+    use etd_contract::{
+        AllowEntry, HostMode, OsPrincipal,
+        v1::{CoreEntry, CoreSupport, GetAllowListResponse, ListCoresResponse, os_principal::Id},
+    };
+    use gpui_kit::{ScrollDelta, point, px};
+
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::with_size(cx, Box::new(tray), installer, false, 960., 380.);
+    cx.update(|cx| cx.set_reduce_motion(true));
+
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::ADMIN_ALLOW_LIST,
+        capability::ADMIN_CORES,
+    ]);
+    store.negotiated.as_mut().unwrap().host_mode = HostMode::Service;
+    store.negotiated.as_mut().unwrap().role = Role::Admin;
+    store.cursor = Some(EventCursor {
+        stream_id: "stream-1".into(),
+        seq: 1,
+    });
+    store.connection_generation = Some(1);
+    store.allow_list = LoadState::Loaded(GetAllowListResponse {
+        entries: (0..18)
+            .map(|i| AllowEntry {
+                principal: Some(OsPrincipal {
+                    id: Some(Id::WindowsUserSid(format!("S-1-5-21-1000-{i}"))),
+                }),
+                role: Role::Control as i32,
+                display_name: format!("Member {i:02}"),
+            })
+            .collect(),
+        revision: store.revision,
+    });
+    store.cores = LoadState::Loaded(ListCoresResponse {
+        cores: (0..14)
+            .map(|i| CoreEntry {
+                version: format!("2.7.{i}"),
+                support: CoreSupport::Profiled as i32,
+                ..Default::default()
+            })
+            .collect(),
+        default_version: "2.7.0".into(),
+    });
+    h.push_store(store, cx);
+
+    // 1. Access page in a 380px window: bounded scroller reaches the last entry.
+    cx.update(|cx| h.controller.select_section(Section::Access, cx));
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        let viewer = w.find("page-access").bounds();
+        assert!(
+            viewer.bottom() <= px(381.),
+            "page-access must stay bounded inside window: {viewer:?}"
+        );
+        let last_before = w.find("access-row-17").bounds();
+        assert!(
+            last_before.bottom() > viewer.bottom(),
+            "18 allow entries should overflow a 380px window"
+        );
+        for _ in 0..16 {
+            w.scroll(
+                "page-access",
+                ScrollDelta::Pixels(point(px(0.), px(-240.))),
+                cx,
+            );
+            w.render_frame(cx);
+        }
+        let last_after = w.find("access-row-17").bounds();
+        assert!(
+            last_after.bottom() <= viewer.bottom() + px(1.),
+            "last allow-list row must scroll into view: {last_after:?} vs {viewer:?}"
+        );
+    })
+    .unwrap();
+
+    // 2. Cores page in a 380px window: bounded scroller reaches the last core.
+    cx.update(|cx| h.controller.select_section(Section::Cores, cx));
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        let viewer = w.find("admin-cores").bounds();
+        assert!(
+            viewer.bottom() <= px(381.),
+            "admin-cores must stay bounded inside window: {viewer:?}"
+        );
+        let last_before = w.find("core-row-2.7.13").bounds();
+        assert!(
+            last_before.bottom() > viewer.bottom(),
+            "14 cores should overflow a 380px window"
+        );
+        for _ in 0..16 {
+            w.scroll(
+                "admin-cores",
+                ScrollDelta::Pixels(point(px(0.), px(-240.))),
+                cx,
+            );
+            w.render_frame(cx);
+        }
+        let last_after = w.find("core-row-2.7.13").bounds();
+        assert!(
+            last_after.bottom() <= viewer.bottom() + px(1.),
+            "last core row must scroll into view: {last_after:?} vs {viewer:?}"
+        );
+    })
+    .unwrap();
+}

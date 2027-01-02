@@ -164,11 +164,16 @@ fn peer_table(scope: &str, stats: &TrafficStats) -> AnyElement {
         .collect();
     LiveTable {
         on_select: None,
+        selected_id: None,
         id: "traffic-peers",
         scope: scope.to_owned().into(),
         columns,
         rows,
-        height: px(stats.peers.len().clamp(1, 10) as f32 * 42.),
+        height: if stats.peers.len() <= 80 {
+            crate::kit::table::FLOW_HEIGHT
+        } else {
+            px(420.)
+        },
         presentation: Presentation {
             columns: vec!["peer", "received", "sent"],
             rows: styles,

@@ -140,6 +140,20 @@ fn detail_frame(
                 let id = SharedString::from(format!("detail-scroll-{page}"));
                 let handle = scroll_handle(id.clone(), window, cx);
                 let content = render_tab_body(view, tab, &handle, window, cx);
+                if matches!(tab, DetailTab::Timeline | DetailTab::Logs) {
+                    let inset = crate::kit::layout::page_insets(window);
+                    return div()
+                        .id(id)
+                        .test_support()
+                        .size_full()
+                        .min_h_0()
+                        .px(inset.side)
+                        .pb(inset.bottom)
+                        .flex()
+                        .flex_col()
+                        .child(content)
+                        .into_any_element();
+                }
                 scroll_viewer_area(
                     id,
                     ScrollSize::Full,
@@ -180,11 +194,19 @@ fn render_tab_body(
         DetailTab::Traffic => super::traffic::render(view, cx),
         DetailTab::Logs => div()
             .id("page-network-logs")
+            .test_support()
+            .size_full()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap_2()
-            .child(t!("UI3-shell.logs"))
-            .child(super::logs::render(view, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(super::logs::render(view, cx)),
+            )
             .into_any_element(),
         DetailTab::WireGuard => super::wireguard::render(view, window, cx),
         DetailTab::Timeline => super::timeline::render(view, window, cx),

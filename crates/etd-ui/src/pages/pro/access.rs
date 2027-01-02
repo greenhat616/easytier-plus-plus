@@ -342,7 +342,11 @@ impl Target {
 }
 
 pub(crate) fn render(view: &MainView, _: &mut Context<MainView>) -> AnyElement {
-    AccessPanel(view.controller.clone()).into_any_element()
+    div()
+        .size_full()
+        .min_h_0()
+        .child(AccessPanel(view.controller.clone()))
+        .into_any_element()
 }
 
 #[derive(IntoElement)]

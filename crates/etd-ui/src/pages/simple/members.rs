@@ -104,7 +104,7 @@ impl Render for MembersWindow {
             self.title = current_title;
         }
         let content = if pro {
-            crate::pages::pro::nodes::panel(&self.controller, reveal_scroll, cx)
+            crate::pages::pro::nodes::panel_flow(&self.controller, reveal_scroll, cx)
         } else {
             list(&self.controller.model, cx)
         };
@@ -244,6 +244,7 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                     nodes,
                     show_join_hint,
                     reveal_scroll: None,
+                    flow: false,
                 })
                 .into_any_element();
         }
@@ -302,10 +303,11 @@ pub(crate) fn management_reason(access: Option<ManagementAccess>) -> &'static st
     }
 }
 
-pub(crate) fn full_rows(
+pub(crate) fn full_rows_with_flow(
     room: &str,
     nodes: &[Node],
     reveal_scroll: Option<gpui_kit::ScrollHandle>,
+    flow: bool,
     controller: UiController,
 ) -> AnyElement {
     MemberRows {
@@ -315,6 +317,7 @@ pub(crate) fn full_rows(
         nodes: nodes.to_vec(),
         show_join_hint: false,
         reveal_scroll,
+        flow,
     }
     .into_any_element()
 }
@@ -327,6 +330,7 @@ struct MemberRows {
     nodes: Vec<Node>,
     show_join_hint: bool,
     reveal_scroll: Option<gpui_kit::ScrollHandle>,
+    flow: bool,
 }
 
 #[derive(Clone)]
@@ -432,7 +436,8 @@ impl gpui_kit::RenderOnce for MemberRows {
             |_, _| MemberMotion::new(),
         );
         let full = self.columns == Columns::Full;
-        let table = full.then(|| crate::pages::pro::nodes::NodeTable::new(&self.room, window, cx));
+        let table = full
+            .then(|| crate::pages::pro::nodes::NodeTable::new(&self.room, self.flow, window, cx));
         if !full {
             self.nodes
                 .retain(|node| !node.is_self && node.overlay_owner_peer_id.is_none());
@@ -619,6 +624,7 @@ mod tests {
                 nodes,
                 show_join_hint: false,
                 reveal_scroll: None,
+                flow: false,
             }
         }
     }
@@ -763,6 +769,7 @@ mod tests {
                                 nodes,
                                 show_join_hint: false,
                                 reveal_scroll: None,
+                                flow: false,
                             }),
                             cx,
                         )

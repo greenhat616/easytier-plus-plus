@@ -407,6 +407,208 @@ fn stale_sample_remains_visible_when_catalog_fails(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn peer_picker_syncs_upper_node_table_on_switch_sort_and_offline(cx: &mut TestAppContext) {
+    let h = TestHarness::new(
+        cx,
+        Box::new(FakeTray::available().0),
+        FakeInstaller::ok().0,
+        false,
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut store = fixture(Scene::Available);
+    let peer_b = 11u32;
+    store.watched.as_mut().unwrap().nodes = Some(vec![
+        Node {
+            peer_id: PEER,
+            hostname: "Alpha-GW".into(),
+            ipv4_cidr: "10.43.0.7/24".into(),
+            cost: 1,
+            latency_us: 5200,
+            ..Default::default()
+        },
+        Node {
+            peer_id: peer_b,
+            hostname: "Beta-Edge".into(),
+            ipv4_cidr: "10.43.0.11/24".into(),
+            cost: 2,
+            latency_us: 18400,
+            ..Default::default()
+        },
+    ]);
+    h.push_store(store.clone(), cx);
+    cx.update(|cx| {
+        h.controller.select_instance(Some(id()), cx);
+        h.controller.select_detail_tab(DetailTab::Nodes, cx);
+    });
+
+    // 1. Click row A in upper NodeTable -> opens A details and selects A in diagnostic peer.
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("node-row-7", cx);
+        w.render_frame(cx);
+        assert!(w.find("node-row-7-details").visible());
+        assert!(w.try_find("node-row-11-details").is_none());
+        assert!(
+            w.find("cc-peer-picker")
+                .value()
+                .unwrap_or_default()
+                .contains("Alpha-GW")
+        );
+    })
+    .unwrap();
+
+    // 2. Switch to peer B via lower cc-peer-picker -> upper NodeTable syncs to B.
+    cx.update_window(h.window, |_, w, cx| {
+        reveal(w, "detail-scroll-1", "cc-peer-picker", cx);
+        w.click("cc-peer-picker", cx);
+        w.render_frame(cx);
+        w.click("cc-peer-picker-item-1", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("node-row-7-details").is_none());
+        assert!(w.try_find("node-row-11-details").is_some());
+        assert!(
+            w.find("cc-peer-picker")
+                .value()
+                .unwrap_or_default()
+                .contains("Beta-Edge")
+        );
+    })
+    .unwrap();
+
+    // 3. Reorder NodeTable via column sort -> peer B remains selected in both views.
+    cx.update_window(h.window, |_, w, cx| {
+        reveal(w, "detail-scroll-1", "nodes-table-header-name", cx);
+        w.click("nodes-table-header-name", cx);
+        w.render_frame(cx);
+        w.click("nodes-table-header-name", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("node-row-11-details").is_some());
+        assert!(w.try_find("node-row-7-details").is_none());
+        assert!(
+            w.find("cc-peer-picker")
+                .value()
+                .unwrap_or_default()
+                .contains("Beta-Edge")
+        );
+    })
+    .unwrap();
+
+    // 4. Peer B goes offline -> both upper table details and diagnostic selection clear cleanly.
+    store
+        .watched
+        .as_mut()
+        .unwrap()
+        .nodes
+        .as_mut()
+        .unwrap()
+        .retain(|n| n.peer_id != peer_b);
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("node-row-11-details").is_none());
+        assert!(w.try_find("node-row-7-details").is_none());
+        assert!(w.find("cc-peer-unselected").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn peer_picker_search_filters_live_and_clears_across_eight_seven_eight_peers(
+    cx: &mut TestAppContext,
+) {
+    let h = TestHarness::new(
+        cx,
+        Box::new(FakeTray::available().0),
+        FakeInstaller::ok().0,
+        false,
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let make_nodes = |count: u32| -> Vec<Node> {
+        (0..count)
+            .map(|i| Node {
+                peer_id: 100 + i,
+                hostname: if i == 0 {
+                    "alpha-unique".into()
+                } else {
+                    format!("worker-{i:02}")
+                },
+                ipv4_cidr: format!("10.43.1.{}/24", i + 1),
+                cost: 1,
+                latency_us: 3000 + i * 500,
+                ..Default::default()
+            })
+            .collect()
+    };
+
+    let mut store = fixture(Scene::Available);
+    store.watched.as_mut().unwrap().nodes = Some(make_nodes(8));
+    h.push_store(store.clone(), cx);
+    cx.update(|cx| {
+        h.controller.select_instance(Some(id()), cx);
+        h.controller.select_detail_tab(DetailTab::Nodes, cx);
+    });
+
+    // 1. At 8 peers: open picker, type "alpha" -> live-filters to item 0 only.
+    cx.update_window(h.window, |_, w, cx| {
+        reveal(w, "detail-scroll-1", "cc-peer-picker", cx);
+        w.click("cc-peer-picker", cx);
+        w.render_frame(cx);
+        assert!(w.find("rich-combo-search").visible());
+        assert!(w.try_find("cc-peer-picker-item-7").is_some());
+        w.click("rich-combo-search", cx);
+        w.input("alpha", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("cc-peer-picker-item-0").is_some());
+        assert!(
+            w.try_find("cc-peer-picker-item-1").is_none(),
+            "non-matching peers should be filtered out immediately on input"
+        );
+    })
+    .unwrap();
+
+    // 2. Peer 0 ("alpha-unique") goes offline -> 7 peers remain; search hides & clears,
+    //    all 7 remaining peers are visible (not locked out by stale "alpha" query).
+    store.watched.as_mut().unwrap().nodes = Some(make_nodes(8).into_iter().skip(1).collect());
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find("rich-combo-search").is_none(),
+            "search box hides below 8 peers"
+        );
+        assert!(
+            w.try_find("cc-peer-picker-item-0").is_some()
+                && w.try_find("cc-peer-picker-item-6").is_some(),
+            "all 7 remaining peers must be selectable when dropping from 8 to 7"
+        );
+    })
+    .unwrap();
+
+    // 3. Another peer joins -> 7 -> 8 peers; search reappears EMPTY with all 8 peers visible.
+    let mut eight_again: Vec<Node> = make_nodes(8).into_iter().skip(1).collect();
+    eight_again.push(Node {
+        peer_id: 200,
+        hostname: "worker-08".into(),
+        ipv4_cidr: "10.43.1.20/24".into(),
+        cost: 1,
+        latency_us: 7000,
+        ..Default::default()
+    });
+    store.watched.as_mut().unwrap().nodes = Some(eight_again);
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("rich-combo-search").visible());
+        assert!(
+            w.try_find("cc-peer-picker-item-0").is_some()
+                && w.try_find("cc-peer-picker-item-7").is_some(),
+            "stale query must not reactivate when returning from 7 to 8 peers"
+        );
+    })
+    .unwrap();
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn capture(
     app: &mut gpui_kit::HeadlessAppContext,
@@ -476,7 +678,8 @@ pub(super) fn capture(
                 app.update(|cx| controller.select_detail_tab(DetailTab::Nodes, cx));
                 app.update_window(main, |_, w, cx| {
                     reveal(w, "detail-scroll-1", "cc-peer-picker", cx);
-                    w.click(("cc-peer-list", 0usize), cx);
+                    w.click("cc-peer-picker", cx);
+                    w.click("cc-peer-picker-item-0", cx);
                     reveal(w, "detail-scroll-1", "cc-connections", cx);
                     assert!(w.find("cc-connections").visible());
                 })

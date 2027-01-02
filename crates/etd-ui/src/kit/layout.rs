@@ -297,6 +297,7 @@ pub fn scroll_viewer_area(
         .test_support()
         .relative()
         .w_full()
+        .child(vertical_scroll_fence(handle.clone()))
         .child(
             // Only the frame is observed: one level less on deep pages.
             one_axis(
@@ -314,6 +315,35 @@ pub(crate) enum WheelAxis {
     Vertical,
     /// Horizontal, through this handle.
     Horizontal(ScrollHandle),
+}
+
+/// Registered *before* a vertical ScrollViewer's scrolling element so it runs
+/// *after* that element's own scroll listener in GPUI's reverse-paint Bubble
+/// phase, stopping plain vertical wheel propagation to any ancestor vertical
+/// ScrollViewer when this viewer has vertical overflow.
+pub(crate) fn vertical_scroll_fence(handle: ScrollHandle) -> impl IntoElement {
+    use gpui_kit::{DispatchPhase, HitboxBehavior, ScrollEvent, canvas};
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.modifiers.control
+                    || !hitbox.should_handle_scroll(window)
+                {
+                    return;
+                }
+                if handle.max_offset().y > px(0.) {
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    if delta.y != px(0.) && delta.y.abs() >= delta.x.abs() {
+                        cx.stop_propagation();
+                    }
+                }
+            })
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// Makes a scrolling element take only the wheel axis it scrolls: a plain
@@ -888,5 +918,64 @@ mod tests {
             assert!(w.find("ps-content").bounds().top() < content_top);
         })
         .unwrap();
+    }
+
+    struct NestedVerticalScrollView {
+        outer: ScrollHandle,
+        inner: ScrollHandle,
+    }
+
+    impl Render for NestedVerticalScrollView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let inner = scroll_viewer_area(
+                "nested-inner-v",
+                ScrollSize::Height(120.),
+                &self.inner,
+                div().children((0..20).map(|_| div().h(px(30.)).w_full())),
+                cx,
+            );
+            scroll_viewer_area(
+                "nested-outer-v",
+                ScrollSize::Height(240.),
+                &self.outer,
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(inner)
+                    .children((0..20).map(|_| div().h(px(40.)).w_full())),
+                cx,
+            )
+        }
+    }
+
+    /// Plain vertical wheel inside an overflowing inner vertical `ScrollViewer`
+    /// scrolls only the inner viewer and does not also move an outer vertical
+    /// viewer.
+    #[gpui_kit::test]
+    fn nested_vertical_viewer_isolates_plain_wheel(cx: &mut TestAppContext) {
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| NestedVerticalScrollView {
+                    outer: ScrollHandle::new(),
+                    inner: ScrollHandle::new(),
+                })
+            })
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            wheel(w, "nested-inner-v", point(0., -3.), false, cx);
+        })
+        .unwrap();
+        let (outer_y, inner_y) =
+            view.read_with(cx, |v, _| (v.outer.offset().y, v.inner.offset().y));
+        assert!(inner_y < px(0.), "inner viewer should scroll: {inner_y:?}");
+        assert_eq!(
+            outer_y,
+            px(0.),
+            "outer viewer must not scroll when inner viewer handles the wheel"
+        );
     }
 }

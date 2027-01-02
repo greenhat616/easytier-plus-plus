@@ -14,7 +14,6 @@ use etd_contract::{Desired, InstanceId, NetworkSpec, capability};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, TestSupportExt as _, Window,
-    base::LayoutDirection,
     component::{ActiveTheme as _, StyledExt as _},
     div, px,
 };
@@ -377,15 +376,18 @@ fn section_body(
                 .into_any_element()
         }
         Section::HostLogs => {
-            let handle = scroll_handle("pro-host-logs-page", window, cx);
-            let body = scroll_viewer_area(
-                "pro-host-logs-page",
-                ScrollSize::Fill,
-                &handle,
-                crate::kit::layout::page_body(window).child(pro::host_logs::render(view, cx)),
-                cx,
-            )
-            .into_any_element();
+            let inset = crate::kit::layout::page_insets(window);
+            let body = div()
+                .id("pro-host-logs-page")
+                .test_support()
+                .size_full()
+                .min_h_0()
+                .px(inset.side)
+                .pb(inset.bottom)
+                .flex()
+                .flex_col()
+                .child(pro::host_logs::render(view, cx))
+                .into_any_element();
             system_page(t!("UI3-shell.host_logs"), body, window)
         }
         Section::Cores => {
@@ -410,8 +412,11 @@ fn system_page(title: &'static str, inner: AnyElement, window: &Window) -> AnyEl
         .flex()
         .flex_col()
         .size_full()
+        .min_h_0()
+        .min_w_0()
         .child(
             div()
+                .flex_shrink_0()
                 .px(inset.side)
                 .pt(inset.top)
                 .pb_3()
@@ -419,7 +424,15 @@ fn system_page(title: &'static str, inner: AnyElement, window: &Window) -> AnyEl
                 .font_semibold()
                 .child(title),
         )
-        .child(inner)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(inner),
+        )
         .into_any_element()
 }
 
@@ -466,7 +479,10 @@ impl MainView {
                 }
             },
         );
-        let page = div()
+        // Windows 11 Settings pattern: card-based pages sit directly on the
+        // seamless Mica / SolidBackgroundFillColorBase surface without an extra
+        // grey content-layer box, keeping cards as one crisp elevation step.
+        div()
             .id("page-content")
             .test_support()
             .flex_1()
@@ -475,16 +491,9 @@ impl MainView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(crate::theme::content_layer_fill(cx))
-            .border_t_1()
-            .border_color(crate::theme::card_stroke(cx))
             .child(banners::render_banners(self, side, cx))
-            .child(div().flex_1().min_h_0().min_w_0().child(frame));
-        if LayoutDirection::global(cx).is_rtl() {
-            page.rounded_tr(px(8.)).border_r_1().into_any_element()
-        } else {
-            page.rounded_tl(px(8.)).border_l_1().into_any_element()
-        }
+            .child(div().flex_1().min_h_0().min_w_0().child(frame))
+            .into_any_element()
     }
 }
 

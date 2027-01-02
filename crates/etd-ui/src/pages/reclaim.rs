@@ -325,20 +325,19 @@ impl ReportView {
     }
 
     #[inline(never)]
-    fn review_controls(
-        &self,
-        m: &UiModel,
-        total: usize,
-        scroll: &gpui_kit::ScrollHandle,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn review_controls(&self, m: &UiModel, total: usize, cx: &Context<Self>) -> AnyElement {
         let shown = Review {
             guard: ReclaimGuard::capture(&m.store),
             generation: m.reclaim_generation,
             choices: m.candidate_decisions.clone(),
         };
         let open = self.review.as_ref() == Some(&shown) && self.can_review(m, &shown, cx);
-        let mut body = div().flex().flex_col().gap_2();
+        let mut body = div()
+            .id("cleanup-review-items")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2();
         if open {
             for (id, action) in &shown.choices {
                 if let Some(line) = self.review_line(m, id, *action) {
@@ -358,14 +357,7 @@ impl ReportView {
             "cleanup-confirm",
             open,
             t!("UI3-reclaim.reclaim.confirm_title"),
-            scroll_viewer_area(
-                "cleanup-review-items",
-                ScrollSize::Fit(Some(220.)),
-                scroll,
-                body,
-                cx,
-            )
-            .into_any_element(),
+            body.into_any_element(),
             DialogButtons {
                 primary: Some(t!("UI3-reclaim.reclaim.apply")),
                 secondary: None,
@@ -475,7 +467,6 @@ impl Render for ReportView {
             .as_ref()
             .or(page_scroll.as_ref())
             .expect("compact pages inherit the outer scroll handle");
-        let review_scroll = scroll_handle("cleanup-review-items", window, cx);
         let m = self.page.model.read(cx);
         let report = &m.store.reclaim;
         if self
@@ -628,7 +619,7 @@ impl Render for ReportView {
             ));
         }
         if total > 0 {
-            page = page.child(self.review_controls(m, total, &review_scroll, cx));
+            page = page.child(self.review_controls(m, total, cx));
         }
         if !protected.is_empty() || !report.notes.is_empty() {
             page = page.child(self.notes(&protected, &report.notes, cx));

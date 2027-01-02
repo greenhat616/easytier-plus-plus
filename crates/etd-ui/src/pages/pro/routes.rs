@@ -179,11 +179,16 @@ pub(crate) fn render_with_scroll(
         .collect();
     body.child(LiveTable {
         on_select: None,
+        selected_id: None,
         id: "routes-table",
         scope: entry.id.0.clone().into(),
         columns,
         rows,
-        height: px(routes.len().clamp(1, 10) as f32 * 36.),
+        height: if routes.len() <= 80 {
+            crate::kit::table::FLOW_HEIGHT
+        } else {
+            px(420.)
+        },
         presentation: Presentation {
             columns: vec![
                 "destination",

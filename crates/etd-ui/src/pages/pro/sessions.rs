@@ -5,28 +5,34 @@ use crate::{
     UiController, UiModel,
     i18n::t,
     kit::{
-        list::{ListRow, selectable_list},
+        controls::{RichComboOption, combo_box_disabled, dropdown_button, rich_combo_box},
+        feedback::{Status, status_badge},
+        menus::{MenuCheck, MenuEntry, MenuItem, menu_flyout},
+        navigation::InfoBadge,
         progress::{empty_state, loading_state},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::DetailTab,
+    theme,
 };
 use etd_app::{
     StateStore, UserCommand,
     pro::diagnostics::{
-        DiagnosticError, DiagnosticGuard, DiagnosticKind as Kind, DiagnosticState as State,
-        DiagnosticUnavailable as Why, DiagnosticWatch, diagnostic_available,
+        DiagnosticError, DiagnosticGuard, DiagnosticKind as Kind, DiagnosticPayload,
+        DiagnosticState as State, DiagnosticUnavailable as Why, DiagnosticWatch,
+        diagnostic_available,
     },
 };
 use etd_contract::{InstanceId, Role, v1::Node};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ListAlignment, ListState,
+    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
-    component::{Size, button::ButtonVariant},
+    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant, input::InputState},
     div, px,
 };
-use std::rc::Rc;
+use rows::ConnectionColumn;
+use std::{collections::BTreeSet, rc::Rc};
 
 /// Connections availability is a capability-level check, independent of peer ID.
 /// Only a peer explicitly selected from the current node list may enter a watch.
@@ -78,6 +84,39 @@ fn peers<'a>(store: &'a StateStore, id: &InstanceId) -> impl Iterator<Item = &'a
         .filter(|n| !n.is_self)
 }
 
+fn peer_title(node: &Node) -> SharedString {
+    if let Some(owner) = node.overlay_owner_peer_id {
+        t!("UI3-detail.nodes.overlay", id = owner).into()
+    } else if node.hostname.is_empty() {
+        t!("UI3-detail.members.peer", id = node.peer_id).into()
+    } else {
+        node.hostname.clone().into()
+    }
+}
+
+fn peer_path_status(node: &Node) -> (Status, SharedString) {
+    if node.cost == 1 {
+        (Status::Success, t!("UI3-detail.members.direct").into())
+    } else if node.cost > 1 {
+        (
+            Status::Caution,
+            t!("UI3-detail.nodes.relay_cost", cost = node.cost).into(),
+        )
+    } else {
+        (Status::Neutral, t!("UI3-detail.nodes.missing").into())
+    }
+}
+
+fn peer_latency_text(node: &Node) -> Option<SharedString> {
+    (node.latency_us > 0).then(|| {
+        t!(
+            "UI3-detail.members.latency",
+            ms = format!("{:.1}", f64::from(node.latency_us) / 1000.)
+        )
+        .into()
+    })
+}
+
 pub(crate) fn watch(
     m: &UiModel,
     id: &InstanceId,
@@ -115,6 +154,7 @@ fn unavailable(why: Why, id: &'static str, cx: &App) -> AnyElement {
         "reason",
         InfoSeverity::Informational,
         reason(why).into(),
+        None,
         cx,
     )
 }
@@ -124,11 +164,17 @@ fn status_line(
     state: &'static str,
     severity: InfoSeverity,
     text: String,
+    action: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
-    FluentInfoBar::new((gpui_kit::ElementId::from(id), state), severity, text)
-        .status()
-        .render(cx)
+    let mut bar = FluentInfoBar::new((gpui_kit::ElementId::from(id), state), severity, text);
+    if let Some(btn) = action {
+        bar = bar.actions(vec![btn]);
+    }
+    if severity != InfoSeverity::Error {
+        bar = bar.status();
+    }
+    bar.render(cx)
 }
 
 fn failure(error: &DiagnosticError) -> String {
@@ -154,7 +200,15 @@ fn card(
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_base().child(title))
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-heading")))
+                .role(gpui_kit::Role::Heading)
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_semibold()
+                .child(title),
+        )
 }
 
 pub(crate) fn overview(controller: &UiController, cx: &App) -> AnyElement {
@@ -203,29 +257,16 @@ pub(crate) fn overview(controller: &UiController, cx: &App) -> AnyElement {
     body.into_any_element()
 }
 
-fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> AnyElement {
+fn retry_button(
+    controller: &UiController,
+    id: &InstanceId,
+    key: &'static str,
+    kind: Kind,
+    state: Option<&State>,
+    cx: &App,
+) -> Option<AnyElement> {
     let store = &controller.model.read(cx).store;
-    let (key, title) = match kind {
-        Kind::LocalNode => ("cc-local", t!("CC-ui.local")),
-        Kind::Connections(_) => ("cc-connections", t!("CC-ui.connections")),
-        Kind::ProxySessions => ("cc-proxy", t!("CC-ui.sessions")),
-        Kind::AclHits => ("cc-acl", t!("CC-ui.rules")),
-        Kind::PortalDevices => ("cc-devices", t!("CC-ui.devices")),
-    };
-    let mut body = card(key, title, cx);
-    if let Err(why) = diagnostic_available(store, id, kind) {
-        return body.child(unavailable(why, key, cx)).into_any_element();
-    }
-    let epoch = store
-        .instance(id)
-        .and_then(|e| e.status.as_ref())
-        .map(|s| s.epoch);
-    let state = store
-        .diagnostics
-        .as_ref()
-        .filter(|s| &s.instance == id && Some(s.epoch) == epoch)
-        .and_then(|s| s.states.get(&kind));
-    let retry = state.filter(|s| s.can_retry()).and_then(|_| {
+    state.filter(|s| s.can_retry()).and_then(|_| {
         let intent = watch(
             controller.model.read(cx),
             id,
@@ -253,19 +294,43 @@ fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> 
                 }
             },
         ))
-    });
+    })
+}
+
+fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> AnyElement {
+    let store = &controller.model.read(cx).store;
+    let (key, title) = match kind {
+        Kind::LocalNode => ("cc-local", t!("CC-ui.local")),
+        Kind::Connections(_) => ("cc-connections", t!("CC-ui.connections")),
+        Kind::ProxySessions => ("cc-proxy", t!("CC-ui.sessions")),
+        Kind::AclHits => ("cc-acl", t!("CC-ui.rules")),
+        Kind::PortalDevices => ("cc-devices", t!("CC-ui.devices")),
+    };
+    let mut body = card(key, title, cx);
+    if let Err(why) = diagnostic_available(store, id, kind) {
+        return body.child(unavailable(why, key, cx)).into_any_element();
+    }
+    let epoch = store
+        .instance(id)
+        .and_then(|e| e.status.as_ref())
+        .map(|s| s.epoch);
+    let state = store
+        .diagnostics
+        .as_ref()
+        .filter(|s| &s.instance == id && Some(s.epoch) == epoch)
+        .and_then(|s| s.states.get(&kind));
+    let retry = retry_button(controller, id, key, kind, state, cx);
     let sample = match state {
         Some(State::Ready(sample)) if Some(sample.epoch) == epoch => sample,
         Some(State::Stale { sample, error }) if Some(sample.epoch) == epoch => {
-            body = body
-                .child(status_line(
-                    key,
-                    "stale",
-                    InfoSeverity::Warning,
-                    t!("CC-ui.stale", reason = failure(error)),
-                    cx,
-                ))
-                .children(retry);
+            body = body.child(status_line(
+                key,
+                "stale",
+                InfoSeverity::Warning,
+                t!("CC-ui.stale", reason = failure(error)),
+                retry,
+                cx,
+            ));
             sample
         }
         Some(State::Failed(error)) => {
@@ -275,9 +340,9 @@ fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> 
                     "failed",
                     InfoSeverity::Error,
                     failure(error),
+                    retry,
                     cx,
                 ))
-                .children(retry)
                 .into_any_element();
         }
         _ => {
@@ -291,7 +356,15 @@ fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> 
         }
     };
     if sample.truncated {
-        body = body.child(t!("CC-ui.truncated"));
+        body = body.child(
+            FluentInfoBar::new(
+                (gpui_kit::ElementId::from(key), "truncated"),
+                InfoSeverity::Warning,
+                t!("CC-ui.truncated"),
+            )
+            .status()
+            .render(cx),
+        );
     }
     let viewer = store
         .negotiated
@@ -314,7 +387,6 @@ pub(super) fn node_details(
     peer: u32,
     cx: &App,
 ) -> Vec<(SharedString, SharedString)> {
-    use etd_app::pro::diagnostics::DiagnosticPayload;
     let m = controller.model.read(cx);
     let Some(choice) = controller
         .diagnostic_peer()
@@ -388,6 +460,15 @@ pub(super) fn node_selection(
     }))
 }
 
+/// Stable row ID (`node-row-{peer_id}`) matching the currently selected
+/// diagnostic peer so `NodeTable` stays synchronized when the user switches
+/// peers via `cc-peer-picker`.
+pub(super) fn selected_node_row_id(controller: &UiController, cx: &App) -> Option<SharedString> {
+    let m = controller.model.read(cx);
+    let sel = controller.diagnostic_peer().filter(|s| s.current(m))?;
+    Some(SharedString::from(format!("node-row-{}", sel.peer)))
+}
+
 pub(crate) fn connections(controller: &UiController, cx: &App) -> AnyElement {
     let m = controller.model.read(cx);
     let Some(id) = m.selected_instance.as_ref() else {
@@ -400,81 +481,421 @@ pub(crate) fn connections(controller: &UiController, cx: &App) -> AnyElement {
     if diagnostic_available(&m.store, id, kind).is_err() {
         return section(controller, id, kind, cx);
     }
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(PeerPicker(controller.clone()));
-    if peer.is_some() {
-        body = body.child(section(controller, id, kind, cx));
+    ConnectionsCard {
+        controller: controller.clone(),
+        instance: id.clone(),
     }
-    body.into_any_element()
+    .into_any_element()
 }
 
+struct ConnectionsUiState {
+    combo_open: bool,
+    columns_open: bool,
+    visible_columns: BTreeSet<ConnectionColumn>,
+    search: Entity<InputState>,
+}
+
+/// Unified Fluent card merging the peer selector `ComboBox`, selected peer
+/// context strip, column picker, and connections `TableView`.
 #[derive(IntoElement)]
-struct PeerPicker(UiController);
-impl RenderOnce for PeerPicker {
-    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let m = self.0.model.read(cx);
-        let Some(id) = m.selected_instance.as_ref() else {
-            return div().into_any_element();
-        };
-        if diagnostic_available(&m.store, id, CONNECTIONS_PROBE).is_err() {
-            return div().into_any_element();
-        }
-        let mut choices = Vec::new();
-        let mut rows = Vec::new();
-        for node in peers(&m.store, id) {
-            if let Some(choice) = PeerSelection::capture(m, id, node.peer_id) {
-                choices.push(choice);
-                rows.push(ListRow {
-                    title: if let Some(owner) = node.overlay_owner_peer_id {
-                        t!("UI3-detail.nodes.overlay", id = owner).into()
-                    } else if node.hostname.is_empty() {
-                        node.peer_id.to_string().into()
-                    } else {
-                        node.hostname.clone().into()
+struct ConnectionsCard {
+    controller: UiController,
+    instance: InstanceId,
+}
+
+impl RenderOnce for ConnectionsCard {
+    #[inline(never)]
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ui_state = window.use_keyed_state(
+            SharedString::from(format!("cc-connections-ui-{}", self.instance.0)),
+            cx,
+            |window, cx| {
+                let search =
+                    cx.new(|cx| InputState::new(window, cx).placeholder(t!("kit.search_hint")));
+                cx.subscribe_in(
+                    &search,
+                    window,
+                    |_, _, event: &gpui_kit::component::input::InputEvent, window, _| {
+                        if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                            window.refresh();
+                        }
                     },
+                )
+                .detach();
+                ConnectionsUiState {
+                    combo_open: false,
+                    columns_open: false,
+                    visible_columns: ConnectionColumn::defaults(),
+                    search,
+                }
+            },
+        );
+
+        let search = ui_state.read(cx).search.clone();
+        let peer_count = peers(&self.controller.model.read(cx).store, &self.instance)
+            .filter(|n| {
+                PeerSelection::capture(self.controller.model.read(cx), &self.instance, n.peer_id)
+                    .is_some()
+            })
+            .count();
+        if peer_count < 8 && !search.read(cx).value().is_empty() {
+            search.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
+
+        let m = self.controller.model.read(cx);
+        let id = &self.instance;
+        let store = &m.store;
+        let mut peer_nodes: Vec<Node> = Vec::new();
+        let mut choices: Vec<PeerSelection> = Vec::new();
+        let mut options: Vec<RichComboOption> = Vec::new();
+        for node in peers(store, id) {
+            if let Some(choice) = PeerSelection::capture(m, id, node.peer_id) {
+                let (status, path_label) = peer_path_status(node);
+                let meta = match peer_latency_text(node) {
+                    Some(ms) => SharedString::from(format!("{path_label} · {ms}")),
+                    None => path_label,
+                };
+                options.push(RichComboOption {
+                    title: peer_title(node),
                     secondary: node.ipv4_cidr.clone().into(),
+                    status: Some(status),
+                    meta,
                 });
+                choices.push(choice);
+                peer_nodes.push(node.clone());
             }
         }
-        let selected = self
-            .0
-            .diagnostic_peer()
-            .and_then(|s| choices.iter().position(|c| *c == s));
-        let mut body = card("cc-peer-picker", t!("CC-ui.choose_peer"), cx);
-        if rows.is_empty() {
-            return body
+
+        let current_peer = self.controller.diagnostic_peer().filter(|s| s.current(m));
+        let selected_ix = current_peer
+            .as_ref()
+            .and_then(|sel| choices.iter().position(|c| c == sel));
+        let selected_node = selected_ix.and_then(|ix| peer_nodes.get(ix));
+
+        let epoch = store
+            .instance(id)
+            .and_then(|e| e.status.as_ref())
+            .map(|s| s.epoch);
+        let diag_kind = current_peer.as_ref().map(|s| Kind::Connections(s.peer));
+        let diag_state = diag_kind.and_then(|kind| {
+            store
+                .diagnostics
+                .as_ref()
+                .filter(|s| &s.instance == id && Some(s.epoch) == epoch)
+                .and_then(|s| s.states.get(&kind))
+        });
+
+        let conn_count = match (current_peer.as_ref(), diag_state) {
+            (Some(sel), Some(State::Ready(sample) | State::Stale { sample, .. }))
+                if Some(sample.epoch) == epoch =>
+            {
+                match &sample.payload {
+                    DiagnosticPayload::Connections(list) => {
+                        Some(rows::connection_count(sel.peer, list))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+
+        let combo_open = ui_state.read(cx).combo_open;
+        let columns_open = ui_state.read(cx).columns_open;
+        let visible_columns = ui_state.read(cx).visible_columns.clone();
+
+        let picker = if options.is_empty() {
+            combo_box_disabled("cc-peer-picker", None, t!("CC-ui.no_peers"), 240., cx)
+        } else {
+            let toggle_state = ui_state.clone();
+            let select_state = ui_state.clone();
+            let dismiss_state = ui_state.clone();
+            let ctrl = self.controller.clone();
+            rich_combo_box(
+                "cc-peer-picker",
+                t!("CC-ui.choose_peer"),
+                t!("CC-ui.choose_peer"),
+                &options,
+                selected_ix,
+                combo_open,
+                260.,
+                Some((&search, t!("kit.search_hint"), t!("kit.no_matches"))),
+                move |_, window, cx| {
+                    toggle_state.update(cx, |s, _| {
+                        s.combo_open = !s.combo_open;
+                        s.columns_open = false;
+                    });
+                    window.refresh();
+                },
+                move |ix, window, cx| {
+                    if let Some(choice) = choices.get(ix) {
+                        ctrl.select_diagnostic_peer(choice.clone(), cx);
+                    }
+                    select_state.update(cx, |s, cx| {
+                        s.combo_open = false;
+                        s.search
+                            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+                    });
+                    window.refresh();
+                },
+                move |window, cx| {
+                    dismiss_state.update(cx, |s, _| s.combo_open = false);
+                    window.refresh();
+                },
+                cx,
+            )
+        };
+
+        let title_group = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id("cc-connections-heading")
+                    .role(gpui_kit::Role::Heading)
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .font_semibold()
+                    .child(t!("CC-ui.connections")),
+            )
+            .children(conn_count.map(|n| {
+                InfoBadge::Count(n).render(
+                    "cc-connections-count",
+                    t!("CC-ui.peer_count_badge", count = n).into(),
+                    cx,
+                )
+            }));
+
+        let header = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(title_group)
+            .child(picker);
+
+        let mut card = crate::kit::layout::card("cc-connections", cx)
+            .aria_label(t!("CC-ui.connections"))
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(header);
+
+        if options.is_empty() {
+            return card
                 .child(empty_state(
                     "cc-peer-picker-empty",
                     "fluent/people-community.svg",
                     t!("CC-ui.no_peers"),
-                    "",
+                    t!("CC-ui.no_peers_hint"),
                     None,
                     cx,
                 ))
                 .into_any_element();
         }
-        let height = px(rows.len().min(3) as f32 * 50.);
-        let list = w
-            .use_keyed_state("cc-peer-list-state", cx, |_, _| {
-                ListState::new(rows.len(), ListAlignment::Top, px(48.))
-            })
-            .read(cx)
-            .clone();
-        body = body.child(selectable_list(
-            "cc-peer-list",
-            rows.into(),
-            selected,
-            &list,
-            height,
-            Rc::new(move |i, _, cx| {
-                if let Some(choice) = choices.get(i) {
-                    self.0.select_diagnostic_peer(choice.clone(), cx);
-                }
-            }),
+
+        let (Some(sel), Some(node)) = (current_peer, selected_node) else {
+            return card
+                .child(empty_state(
+                    "cc-peer-unselected",
+                    "fluent/link.svg",
+                    t!("CC-ui.select_peer_title"),
+                    t!("CC-ui.select_peer_hint"),
+                    None,
+                    cx,
+                ))
+                .into_any_element();
+        };
+
+        // Context strip tying the table directly to the selected peer + column picker.
+        let mono = cx.theme().mono_font_family.clone();
+        let (path_status, path_text) = peer_path_status(node);
+        let mut meta_row = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(theme::text_secondary(cx))
+            .child(
+                div()
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .child(peer_title(node)),
+            );
+        if !node.ipv4_cidr.is_empty() {
+            meta_row = meta_row.child(
+                div()
+                    .font_family(mono.clone())
+                    .child(node.ipv4_cidr.clone()),
+            );
+        }
+        if !node.ipv6_cidr.is_empty() {
+            meta_row = meta_row.child(
+                div()
+                    .font_family(mono.clone())
+                    .child(node.ipv6_cidr.clone()),
+            );
+        }
+        meta_row = meta_row.child(status_badge(
+            "cc-peer-path-badge",
+            path_status,
+            path_text,
+            cx,
         ));
-        body.into_any_element()
+        if let Some(ms) = peer_latency_text(node) {
+            meta_row = meta_row.child(div().font_family(mono).child(ms));
+        }
+        if !node.nat_type.is_empty() {
+            meta_row = meta_row.child(node.nat_type.clone());
+        }
+
+        let mut col_entries = Vec::new();
+        for col in ConnectionColumn::ALL
+            .into_iter()
+            .filter(|c| *c != ConnectionColumn::Protocol)
+        {
+            let (slug, label, _) = col.metadata();
+            let shown = visible_columns.contains(&col);
+            let st = ui_state.clone();
+            col_entries.push(MenuEntry::Item(
+                MenuItem::new(SharedString::from(format!("cc-conn-col-{slug}")), label)
+                    .check(MenuCheck::Toggle(shown))
+                    .on_click(move |_, window, cx| {
+                        st.update(cx, |s, _| {
+                            if !s.visible_columns.remove(&col) {
+                                s.visible_columns.insert(col);
+                            }
+                        });
+                        window.refresh();
+                    }),
+            ));
+        }
+        let dismiss_cols = ui_state.clone();
+        let col_menu = menu_flyout(
+            "cc-conn-column-options",
+            columns_open,
+            col_entries,
+            None,
+            move |window, cx| {
+                dismiss_cols.update(cx, |s, _| s.columns_open = false);
+                window.refresh();
+            },
+            cx,
+        );
+        let toggle_cols = ui_state.clone();
+        let col_btn = dropdown_button(
+            "cc-conn-columns",
+            t!("UI3-detail.nodes.columns"),
+            columns_open,
+            move |_, window, cx| {
+                toggle_cols.update(cx, |s, _| {
+                    s.columns_open = !s.columns_open;
+                    s.combo_open = false;
+                });
+                window.refresh();
+            },
+            Some(col_menu),
+            cx,
+        );
+
+        let context_strip = div()
+            .w_full()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme::divider_stroke(cx))
+            .bg(theme::card_fill_secondary(cx))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(meta_row)
+            .child(col_btn);
+        card = card.child(context_strip);
+
+        let kind = Kind::Connections(sel.peer);
+        let retry = retry_button(&self.controller, id, "cc-connections", kind, diag_state, cx);
+        let sample = match diag_state {
+            Some(State::Ready(sample)) if Some(sample.epoch) == epoch => sample,
+            Some(State::Stale { sample, error }) if Some(sample.epoch) == epoch => {
+                card = card.child(status_line(
+                    "cc-connections",
+                    "stale",
+                    InfoSeverity::Warning,
+                    t!("CC-ui.stale", reason = failure(error)),
+                    retry,
+                    cx,
+                ));
+                sample
+            }
+            Some(State::Failed(error)) => {
+                return card
+                    .child(status_line(
+                        "cc-connections",
+                        "failed",
+                        InfoSeverity::Error,
+                        failure(error),
+                        retry,
+                        cx,
+                    ))
+                    .into_any_element();
+            }
+            _ => {
+                return card
+                    .child(loading_state(
+                        "cc-connections-loading",
+                        t!("CC-ui.loading"),
+                        cx,
+                    ))
+                    .into_any_element();
+            }
+        };
+
+        if sample.truncated {
+            card = card.child(
+                FluentInfoBar::new(
+                    "cc-connections-truncated",
+                    InfoSeverity::Warning,
+                    t!("CC-ui.truncated"),
+                )
+                .status()
+                .render(cx),
+            );
+        }
+
+        let viewer = store
+            .negotiated
+            .as_ref()
+            .is_none_or(|n| n.role == Role::Viewer);
+        let scope = format!(
+            "{}-{}-{}-{:?}-{:?}",
+            id.as_str(),
+            sample.epoch,
+            store.connection_generation.unwrap_or_default(),
+            kind,
+            store.negotiated.as_ref().map(|n| n.role)
+        );
+        let table = match &sample.payload {
+            DiagnosticPayload::Connections(list) if !viewer => {
+                rows::connections_table(sel.peer, list, &visible_columns, scope.into(), cx)
+            }
+            _ => div().child(t!("CC-ui.invalid")).into_any_element(),
+        };
+        card.child(table).into_any_element()
     }
 }

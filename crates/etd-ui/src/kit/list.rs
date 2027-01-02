@@ -9,7 +9,9 @@ use gpui_kit::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
     KeyDownEvent, ListState, ParentElement as _, Pixels, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
-    Window, base::ObservedElement, div, list, px, uniform_list,
+    Window,
+    base::{LogicalStyledExt as _, ObservedElement},
+    div, list, px, transparent_black, uniform_list,
 };
 use std::rc::Rc;
 
@@ -58,14 +60,23 @@ pub fn selectable_list(
                 on_select(index, window, cx);
                 cx.stop_propagation();
             })
-            .child(
+            .child(crate::kit::layout::one_axis(
                 list(virtual_state, move |ix, _, cx: &mut App| {
                     let row = &rows[ix];
                     let selected = selected == Some(ix);
                     let on_select = select.clone();
                     let focus = list_focus.clone();
-                    let (fill, _) = crate::kit::ui::list_selection_surface(selected, cx);
-                    let hover = theme::subtle_fill_secondary(cx);
+                    let fill = if selected {
+                        theme::subtle_fill_secondary(cx)
+                    } else {
+                        transparent_black()
+                    };
+                    let hover = if selected {
+                        theme::subtle_fill_tertiary(cx)
+                    } else {
+                        theme::subtle_fill_secondary(cx)
+                    };
+                    let pressed = theme::subtle_fill_tertiary(cx);
                     div()
                         .id((id, ix))
                         .test_support()
@@ -73,29 +84,50 @@ pub fn selectable_list(
                         .aria_label(row.title.clone())
                         .aria_selected(selected)
                         .relative()
+                        .w_full()
+                        .min_h(px(40.))
+                        .my(px(2.))
                         .rounded(px(4.))
                         .bg(fill)
                         .hover(move |s| s.bg(hover))
+                        .active(move |s| s.bg(pressed))
                         .px(px(16.))
                         .py(px(6.))
                         .flex()
                         .flex_col()
-                        .child(row.title.clone())
+                        .justify_center()
                         .child(
                             div()
-                                .text_sm()
-                                .text_color(theme::text_secondary(cx))
-                                .child(row.secondary.clone()),
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(14.))
+                                .line_height(px(20.))
+                                .child(row.title.clone()),
                         )
+                        .children((!row.secondary.is_empty()).then(|| {
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(theme::text_secondary(cx))
+                                .child(row.secondary.clone())
+                        }))
                         .children(selected.then(|| {
                             div()
                                 .absolute()
-                                .left(px(3.))
-                                .top(px(10.))
-                                .w(px(3.))
-                                .h(px(16.))
-                                .rounded(px(2.))
-                                .bg(theme::accent_fill(theme::ControlState::Rest, cx))
+                                .inset_s(px(3.), cx)
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w(px(3.))
+                                        .h(px(16.))
+                                        .rounded(px(2.))
+                                        .bg(theme::accent_fill(theme::ControlState::Rest, cx)),
+                                )
                         }))
                         .on_click(move |_, window, cx| {
                             focus.focus(window, cx);
@@ -105,7 +137,7 @@ pub fn selectable_list(
                 })
                 .w_full()
                 .h(height),
-            )
+            ))
             .child(crate::kit::layout::wheel_rule(
                 crate::kit::layout::WheelAxis::Vertical,
             ))
@@ -414,6 +446,7 @@ pub fn virtual_list_view(
 ) -> AnyElement {
     let id: SharedString = id.into();
     let height = (count as f32 * item_height).min(max_height);
+    let base = handle.0.borrow().base_handle.clone();
     div()
         .id(id.clone())
         .test_support()
@@ -422,6 +455,48 @@ pub fn virtual_list_view(
         .relative()
         .w_full()
         .h(px(height))
+        .child(crate::kit::layout::vertical_scroll_fence(base))
+        .child(crate::kit::layout::one_axis(
+            uniform_list(
+                SharedString::from(format!("{id}-area")),
+                count,
+                move |range, _, cx| range.map(|index| item(index, cx)).collect::<Vec<_>>(),
+            )
+            .track_scroll(handle)
+            .size_full(),
+        ))
+        .child(crate::kit::layout::wheel_rule(
+            crate::kit::layout::WheelAxis::Vertical,
+        ))
+        .child(crate::kit::scroll_bar::vertical_uniform(&id, handle))
+        .into_any_element()
+}
+
+/// A [`virtual_list_view`] that fills the remaining height of a flex column
+/// (`flex_1().min_h_0()`), so full-height list tabs (Timeline, Events) own
+/// the pane's single right-edge vertical scrollbar without an outer page
+/// scroller.
+#[inline(never)]
+pub fn virtual_list_view_fill(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    count: usize,
+    handle: &UniformListScrollHandle,
+    item: impl Fn(usize, &mut App) -> AnyElement + 'static,
+    _cx: &App,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let base = handle.0.borrow().base_handle.clone();
+    div()
+        .id(id.clone())
+        .test_support()
+        .role(Role::List)
+        .aria_label(label)
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(crate::kit::layout::vertical_scroll_fence(base))
         .child(crate::kit::layout::one_axis(
             uniform_list(
                 SharedString::from(format!("{id}-area")),

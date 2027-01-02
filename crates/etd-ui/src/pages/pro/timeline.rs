@@ -3,7 +3,7 @@ use crate::{
     MainView, UiModel,
     i18n::t,
     kit::feedback::{Status, status_badge},
-    kit::list::{virtual_list_handle, virtual_list_item, virtual_list_view},
+    kit::list::{virtual_list_handle, virtual_list_item, virtual_list_view_fill},
     kit::progress::{empty_state, loading_state},
     kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     model::{DetailTab, Section},
@@ -204,11 +204,15 @@ pub(crate) fn render(
     let mut page = div()
         .id("page-timeline")
         .test_support()
+        .size_full()
+        .min_h_0()
+        .w_full()
         .flex()
         .flex_col()
         .gap_2()
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -278,14 +282,16 @@ pub(crate) fn render(
         );
     }
     if timeline.entries.is_empty() {
-        page = page.child(empty_state(
-            "timeline-empty",
-            "fluent/document-text.svg",
-            t!("CE-ui.timeline_empty"),
-            "",
-            None,
-            cx,
-        ));
+        return page
+            .child(empty_state(
+                "timeline-empty",
+                "fluent/document-text.svg",
+                t!("CE-ui.timeline_empty"),
+                "",
+                None,
+                cx,
+            ))
+            .into_any_element();
     }
     let Some(scroll) = scroll else {
         return page.into_any_element();
@@ -297,12 +303,10 @@ pub(crate) fn render(
         .take(TIMELINE_LIMIT)
         .cloned()
         .collect();
-    page.child(virtual_list_view(
+    page.child(virtual_list_view_fill(
         "timeline-events",
         t!("CE-ui.timeline"),
         entries.len(),
-        ROW_HEIGHT,
-        480.,
         &scroll,
         move |index, cx| row(index, &entries[index], cx),
         cx,
