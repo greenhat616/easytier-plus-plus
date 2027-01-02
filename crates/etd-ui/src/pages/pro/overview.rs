@@ -22,7 +22,8 @@ use etd_contract::{
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::StyledExt as _, div, px,
+    component::{ActiveTheme as _, StyledExt as _},
+    div, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -124,6 +125,40 @@ fn statistic(id: &'static str, order: usize, min_width: f32, card: AnyElement) -
             card,
         ))
         .into_any_element()
+}
+
+fn address_card(primary: SharedString, note: Option<SharedString>, cx: &App) -> AnyElement {
+    let title = t!("UI3-detail.network.addresses");
+    let summary = match &note {
+        Some(note) => format!("{title} · {primary} · {note}"),
+        None => format!("{title} · {primary}"),
+    };
+    let mut value = div()
+        .id("overview-address-value")
+        .test_support()
+        .min_w_0()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(18.))
+        .line_height(px(24.))
+        .font_semibold();
+    if !primary.contains(':') {
+        // Keep IPv4/CIDR tokens (e.g. 10.126.126.232/24) intact on a single line.
+        value = value.whitespace_nowrap();
+    }
+    let content = div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(value.child(primary))
+        .children(note.map(|note| {
+            div()
+                .min_w_0()
+                .text_xs()
+                .text_color(crate::theme::text_secondary(cx))
+                .child(note)
+        }));
+    stat_card_content("overview-address", title.into(), summary, content, cx)
 }
 
 fn traffic_card(
@@ -256,10 +291,8 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .child(statistic(
             "overview-address",
             1,
-            155.,
-            stat_card_with_note(
-                "overview-address",
-                t!("UI3-detail.network.addresses").into(),
+            228.,
+            address_card(
                 addresses
                     .first()
                     .cloned()
@@ -510,5 +543,56 @@ mod tests {
         );
         assert_eq!(state_time(0, now, true), None);
         assert_eq!(state_time(now + 1000, now, true), None);
+    }
+
+    #[gpui_kit::test]
+    fn address_card_keeps_ipv4_cidr_on_single_line(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            AppContext as _, Bounds, Render, WindowBounds, WindowOptions, size,
+            test::TestWindowExt as _,
+        };
+
+        struct AddressCardDemo;
+        impl Render for AddressCardDemo {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                cx: &mut Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                div().w(px(228.)).child(address_card(
+                    "10.126.126.232/24".into(),
+                    Some("etd-10794ec2".into()),
+                    cx,
+                ))
+            }
+        }
+
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(320.), px(200.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| AddressCardDemo),
+            )
+        });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let card = window.find("overview-address");
+            assert!(card.label().unwrap().contains("10.126.126.232/24"));
+            let value_bounds = window.find("overview-address-value").bounds();
+            assert!(
+                value_bounds.size.height <= px(28.),
+                "IPv4/CIDR wrapped onto multiple lines: {value_bounds:?}"
+            );
+        })
+        .unwrap();
     }
 }

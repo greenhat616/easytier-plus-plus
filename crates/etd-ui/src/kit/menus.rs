@@ -481,7 +481,9 @@ pub fn command_bar(
                     .children(label.filter(|_| labels)),
             );
         if !labels {
-            el = el.tooltip(crate::kit::feedback::fluent_tooltip(name));
+            el = el
+                .tooltip(crate::kit::feedback::fluent_tooltip(name))
+                .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY);
         }
         if let Some(t) = toggled {
             el = el.aria_toggled(if t { Toggled::True } else { Toggled::False });

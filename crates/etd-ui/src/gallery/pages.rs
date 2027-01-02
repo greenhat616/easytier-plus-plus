@@ -780,19 +780,29 @@ pub(super) fn basic_input_page(
             title: "atlas".into(),
             secondary: "192.0.2.10".into(),
             status: Some(Status::Success),
-            meta: "Direct · 12 ms".into(),
+            meta: format!(
+                "{} · {}",
+                t!("UI3-detail.members.direct"),
+                t!("UI3-detail.members.latency", ms = "12")
+            )
+            .into(),
         },
         RichComboOption {
             title: "birch".into(),
             secondary: "192.0.2.11".into(),
             status: Some(Status::Informational),
-            meta: "Relayed · 48 ms".into(),
+            meta: format!(
+                "{} · {}",
+                t!("UI3-detail.members.relay"),
+                t!("UI3-detail.members.latency", ms = "48")
+            )
+            .into(),
         },
         RichComboOption {
             title: "cedar".into(),
             secondary: "192.0.2.12".into(),
             status: Some(Status::Neutral),
-            meta: "Offline".into(),
+            meta: t!("CC-ui.offline").into(),
         },
     ];
     let rich_combo = rich_combo_box(

@@ -149,8 +149,9 @@ pub fn title_bar(
                 .min_w_0()
                 .h_full()
                 .flex()
-                .flex_row()
+                .flex_row_dir(cx)
                 .items_center()
+                .gap(px(16.))
                 .ps(px(16.), cx)
                 .opacity(opacity)
                 .child(
@@ -162,7 +163,6 @@ pub fn title_bar(
                 )
                 .child(
                     div()
-                        .ms(px(16.), cx)
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.))

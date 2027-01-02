@@ -1733,6 +1733,7 @@ pub(crate) fn rich_combo_box(
             .children(dot)
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(14.))
@@ -1762,6 +1763,9 @@ pub(crate) fn rich_combo_box(
         .map(|opt| opt.title.clone())
         .unwrap_or_else(|| placeholder);
     div()
+        .w(px(width))
+        .max_w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .child({
@@ -1772,8 +1776,8 @@ pub(crate) fn rich_combo_box(
                 .aria_label(aria_label)
                 .aria_value(aria_val)
                 .aria_expanded(open)
-                .min_w(px(width))
-                .max_w_full()
+                .w_full()
+                .min_w_0()
                 .h(px(32.))
                 .ps(px(12.), cx)
                 .rounded(px(4.))
@@ -1787,7 +1791,14 @@ pub(crate) fn rich_combo_box(
                 .items_center()
                 .on_click(on_toggle)
                 .child(trigger_content)
-                .child(div().w(px(34.)).flex().justify_center().child(chevron(cx)));
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(34.))
+                        .flex()
+                        .justify_center()
+                        .child(chevron(cx)),
+                );
             keyboard_focus(id, move |focus| field.track_focus(focus).into_any_element())
         })
         .child(menu)
@@ -1810,6 +1821,9 @@ pub fn combo_box_disabled(
     let value = value.into();
     let text = theme::text_disabled(cx);
     div()
+        .w(px(width))
+        .max_w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .items_start()
@@ -1822,7 +1836,8 @@ pub fn combo_box_disabled(
                 .role(Role::ComboBox)
                 .aria_label(header.map(SharedString::from).unwrap_or_else(|| id.clone()))
                 .aria_value(value.clone())
-                .w(px(width))
+                .w_full()
+                .min_w_0()
                 .h(px(32.))
                 .ps(px(12.), cx)
                 .rounded(px(4.))
@@ -1833,11 +1848,14 @@ pub fn combo_box_disabled(
                 .flex_row()
                 .items_center()
                 .child(body(value).flex_1().min_w_0().truncate().text_color(text))
-                .child(div().w(px(38.)).flex().justify_center().child(icon(
-                    "fluent/chevron-down.svg",
-                    12.,
-                    text,
-                ))),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(38.))
+                        .flex()
+                        .justify_center()
+                        .child(icon("fluent/chevron-down.svg", 12., text)),
+                ),
         )
         .into_any_element()
 }
@@ -2031,5 +2049,81 @@ pub(crate) fn step_keys(
         };
         on_step(dir, window, cx);
         cx.stop_propagation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Render, TestAppContext, WindowBounds, WindowOptions,
+        size, test::TestWindowExt as _,
+    };
+
+    #[gpui_kit::test]
+    fn rich_combo_box_truncates_within_narrow_card_header(cx: &mut TestAppContext) {
+        struct NarrowPicker;
+        impl Render for NarrowPicker {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let options = [RichComboOption {
+                    title: "PublicServer_A632079_TENCENT_CLOUD_SUPER_LONG_HOSTNAME_123456".into(),
+                    secondary: "10.126.126.232/24".into(),
+                    status: Some(crate::kit::feedback::Status::Success),
+                    meta: "Direct · 17.6 ms".into(),
+                }];
+                div()
+                    .id("narrow-card")
+                    .test_support()
+                    .w(px(220.))
+                    .p(px(12.))
+                    .flex()
+                    .flex_col()
+                    .child(rich_combo_box(
+                        "narrow-rich-combo",
+                        "Peer",
+                        "Select peer",
+                        &options,
+                        Some(0),
+                        false,
+                        260.,
+                        None,
+                        |_, _, _| {},
+                        |_, _, _| {},
+                        |_, _| {},
+                        cx,
+                    ))
+            }
+        }
+
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(320.), px(160.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| NarrowPicker),
+            )
+        });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let card = window.find("narrow-card").bounds();
+            let picker = window.find("narrow-rich-combo").bounds();
+            assert!(
+                picker.right() <= card.right(),
+                "RichComboBox overflowed card bounds: picker={picker:?} card={card:?}"
+            );
+            assert!(
+                picker.size.width <= px(220.),
+                "RichComboBox exceeded narrow container width: {picker:?}"
+            );
+        })
+        .unwrap();
     }
 }

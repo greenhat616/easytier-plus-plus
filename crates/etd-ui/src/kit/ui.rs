@@ -211,7 +211,7 @@ impl RenderOnce for KeyboardFocus {
             .read(cx)
             .clone();
         let focused = focus.is_focused(window);
-        let base = div().relative();
+        let base = div().relative().max_w_full().min_w_0();
         let base = if self.fill {
             base.size_full().min_h_0()
         } else {
@@ -937,30 +937,19 @@ impl FluentInput {
         cx: &App,
     ) -> AnyElement {
         let id = self.id;
+        let has_edge = edge.is_some();
         let mut input = Input::new(&self.state)
             .id(id.clone())
             .aria_label(self.aria_label)
             .disabled(self.disabled)
+            .appearance(false)
+            .bordered(false)
+            .focus_bordered(false)
             .focus_ring(false)
-            .rounded(px(4.))
-            .border_color(if self.disabled {
-                crate::theme::control_stroke(cx)
-            } else {
-                crate::theme::text_control_frame(cx)
-            })
+            .h(px(if has_edge { 31. } else { 30. }))
             .bg(gpui_kit::transparent_black());
         if let Some(role) = self.role {
             input = input.role(role);
-        }
-        if let Some((height, color)) = edge {
-            // The bottom edge replaces the frame's bottom side.
-            input = input.border_b_0().shadow(vec![BoxShadow {
-                color,
-                offset: point(px(0.), -height),
-                blur_radius: px(0.),
-                spread_radius: px(0.),
-                inset: true,
-            }]);
         }
         if self.readonly {
             input = input.readonly(true);
@@ -985,13 +974,51 @@ impl FluentInput {
         if let Some(suffix) = self.suffix {
             input = input.suffix(suffix);
         }
-        // The fill sits on a frame around the input so that pointer-over can
-        // restyle it without state; the input paints its frame on top.
-        let mut frame = div().w_full().rounded(px(4.)).bg(fill);
+        // WinUI TextBox uses `BackgroundSizing="InnerBorderEdge"`: the 1 px
+        // top/left/right stroke lives on the outer frame so it composites over
+        // the card behind it rather than stacking on top of the input fill.
+        let mut fill_box = div().w_full().bg(fill);
+        fill_box = if has_edge {
+            fill_box.rounded_t(px(3.)).rounded_b(px(4.))
+        } else {
+            fill_box.rounded(px(3.))
+        };
         if let Some(hover) = hover {
-            frame = frame.hover(move |s| s.bg(hover));
+            fill_box = fill_box.hover(move |s| s.bg(hover));
         }
-        frame.child(input).into_any_element()
+        let mut frame = div()
+            .relative()
+            .w_full()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if self.disabled {
+                crate::theme::control_stroke(cx)
+            } else {
+                crate::theme::text_control_frame(cx)
+            });
+        if has_edge {
+            frame = frame.border_b_0();
+        }
+        let bottom_edge = edge.map(|(height, color)| {
+            div()
+                .absolute()
+                .top(px(-1.))
+                .left(px(-1.))
+                .right(px(-1.))
+                .bottom_0()
+                .rounded(px(4.))
+                .shadow(vec![BoxShadow {
+                    color,
+                    offset: point(px(0.), -height),
+                    blur_radius: px(0.),
+                    spread_radius: px(0.),
+                    inset: true,
+                }])
+        });
+        frame
+            .child(fill_box.child(input))
+            .children(bottom_edge)
+            .into_any_element()
     }
 }
 
@@ -1722,5 +1749,90 @@ mod tests {
                 assert!(contrast(outer, t.background) >= 3.);
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn fluent_input_uses_inner_border_edge_and_accent_bottom_on_focus(cx: &mut TestAppContext) {
+        struct InputDemo {
+            state: Entity<InputState>,
+        }
+        impl Render for InputDemo {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(320.))
+                    .p_4()
+                    .bg(crate::theme::card_fill(cx))
+                    .child(FluentInput::new(
+                        "demo-textbox",
+                        "Display name",
+                        &self.state,
+                    ))
+            }
+        }
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init_gallery(crate::preferences::ThemePreference::Dark, cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+                cx.new(|_| InputDemo { state })
+            })
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let frame_color = crate::theme::text_control_frame(cx);
+            let rest_fill = crate::theme::text_control_fill(false, false, false, cx);
+            let quads = window.painted_quads();
+            let zero = gpui_kit::ScaledPixels::from(0.0);
+            // Outer border quad paints 3 sides with transparent fill (InnerBorderEdge),
+            // never stacking over the fill quad.
+            assert!(
+                quads.iter().any(|q| {
+                    q.border_color == frame_color
+                        && q.border_widths.top > zero
+                        && q.border_widths.left > zero
+                        && q.border_widths.right > zero
+                        && q.border_widths.bottom == zero
+                }),
+                "resting FluentInput should paint 3-sided ControlStrokeColorDefault frame"
+            );
+            assert!(
+                quads
+                    .iter()
+                    .any(|q| q.background == rest_fill.into() && q.border_widths.top == zero),
+                "resting FluentInput fill should sit inside the frame without its own border"
+            );
+            assert!(
+                !quads.iter().any(|q| q.border_color == cx.theme().ring),
+                "resting FluentInput must not paint gpui-component's ring border"
+            );
+
+            // Click and focus: input switches to ControlFillColorInputActive and
+            // keeps gpui-component's 4-sided focus ring suppressed.
+            window.click("demo-textbox", cx);
+            window.render_frame(cx);
+            let focused = view
+                .read(cx)
+                .state
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            assert!(focused, "clicking FluentInput should focus the editor");
+            let focused_fill = crate::theme::text_control_fill(true, false, false, cx);
+            let focused_quads = window.painted_quads();
+            assert!(
+                focused_quads
+                    .iter()
+                    .any(|q| q.background == focused_fill.into()),
+                "focused FluentInput should paint ControlFillColorInputActive fill"
+            );
+            assert!(
+                !focused_quads
+                    .iter()
+                    .any(|q| q.border_color == cx.theme().ring),
+                "focused FluentInput must not paint a 4-sided ring border"
+            );
+        })
+        .unwrap();
     }
 }
