@@ -171,10 +171,42 @@ impl UiController {
         }
     }
 
-    fn show_pro_detail(&self, cx: &mut App) {
+    fn show_pro_detail(&self, request: crate::shell::ProNavRequest, cx: &mut App) {
         self.handle_window_input(WindowInput::Tray(TrayEvent::Activated), cx);
         self.model
-            .update(cx, |_, cx| cx.emit(crate::shell::ShowProDetail));
+            .update(cx, |_, cx| cx.emit(crate::shell::ShowProDetail(request)));
+    }
+
+    fn navigate_pro_section(&self, section: Section, cx: &mut App) {
+        let in_editor = {
+            let m = self.model.read(cx);
+            m.mode == Some(UiMode::Pro)
+                && !m.choosing_privilege
+                && !m.simple_settings
+                && m.active_section == Section::Editor
+        };
+        if in_editor {
+            self.show_pro_detail(crate::shell::ProNavRequest::Section(section), cx);
+        } else {
+            self.select_section(section, cx);
+            self.show_pro_detail(crate::shell::ProNavRequest::ShowOnly, cx);
+        }
+    }
+
+    fn navigate_pro_instance(&self, instance: etd_contract::InstanceId, cx: &mut App) {
+        let in_editor = {
+            let m = self.model.read(cx);
+            m.mode == Some(UiMode::Pro)
+                && !m.choosing_privilege
+                && !m.simple_settings
+                && m.active_section == Section::Editor
+        };
+        if in_editor {
+            self.show_pro_detail(crate::shell::ProNavRequest::Instance(instance), cx);
+        } else {
+            self.select_instance(Some(instance), cx);
+            self.show_pro_detail(crate::shell::ProNavRequest::ShowOnly, cx);
+        }
     }
 
     pub(super) fn handle_pro_tray(&self, id: &str, cx: &mut App) -> bool {
@@ -189,8 +221,7 @@ impl UiController {
             if m.store.has_capability(capability::RECLAIM)
                 && etd_app::pro::vm::cleanup_count(&m.store) > 0
             {
-                self.select_section(Section::Reclaim, cx);
-                self.show_pro_detail(cx);
+                self.navigate_pro_section(Section::Reclaim, cx);
             }
         } else if id.starts_with(PRO_NETWORK_PREFIX) || id.starts_with(INSPECT_PREFIX) {
             let tray = ProTrayModel::derive(&m.store);
@@ -199,14 +230,13 @@ impl UiController {
                 .iter()
                 .find(|row| network_id(m.store.connection_generation, row) == id)
             {
+                let target = row.id.clone();
                 if opens_network(row) {
-                    self.select_instance(Some(row.id.clone()), cx);
-                    self.show_pro_detail(cx);
+                    self.navigate_pro_instance(target, cx);
                 } else if let Some(command) = ProTrayModel::toggle(&m.store, &row.id)
                     && !self.queue_command(command)
                 {
-                    self.select_instance(Some(row.id.clone()), cx);
-                    self.show_pro_detail(cx);
+                    self.navigate_pro_instance(target, cx);
                 }
             }
             // Native check items toggle on click, even when dispatch fails.

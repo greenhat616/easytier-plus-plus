@@ -50,7 +50,7 @@ struct Scope {
 impl Scope {
     fn capture(view: &MainView, operation: TomlOperation, cx: &App) -> Option<Self> {
         if !view.controller.pro_page_visible(Section::Editor, cx)
-            || (operation == TomlOperation::Import && view.editor.has_unsaved_changes(cx))
+            || (operation == TomlOperation::Import && view.editor.has_unsaved_leave_changes(cx))
         {
             return None;
         }
@@ -726,7 +726,7 @@ pub(super) fn toolbar(
 ) -> AnyElement {
     let import = availability(view, TomlOperation::Import, cx);
     let export = availability(view, TomlOperation::Export, cx);
-    let unsaved = import.is_ok() && view.editor.has_unsaved_changes(cx);
+    let unsaved = import.is_ok() && view.editor.has_unsaved_leave_changes(cx);
     let border = cx.theme().border;
     let mut commands = Vec::with_capacity(4);
     if let Some(check) = check_command {
@@ -1108,7 +1108,8 @@ pub(super) fn dialog(
             }),
             secondary: (!importing && primary.is_some()).then(|| t!("CE-ui.copy")),
             close: t!("control.close"),
-            default: DialogResult::None,
+            default: (!importing && primary.is_some()).then_some(DialogResult::Primary),
+            primary_danger: false,
         },
         Rc::new(move |result, window, cx| {
             let _ = weak.update(cx, |view, cx| {

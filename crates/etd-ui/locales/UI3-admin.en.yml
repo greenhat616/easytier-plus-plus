@@ -60,3 +60,4 @@ UI3-admin.access.broad_view_only: "Groups covering all users can only have view-
 UI3-admin.access.invalid_list: "The background service rejected this access list. Review the accounts, groups and roles before trying again."
 UI3-admin.review_again: "%{outcome} Check the current settings first. If the change is still needed, open the action again to review and confirm it."
 UI3-admin.access.no_group_admin: "This group can view or control networks but cannot administer the service."
+UI3-admin.settings.data_group: "Data"

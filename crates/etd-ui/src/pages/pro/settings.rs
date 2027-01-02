@@ -2,7 +2,7 @@
 use crate::{
     i18n::t,
     kit::{
-        controls::settings_card,
+        controls::{settings_card, settings_card_surface},
         description::description_list,
         dialogs::{DialogButtons, DialogResult, content_dialog},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
@@ -81,7 +81,11 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         cx,
     ))
     .child(group(t!("host.system_service"), service(view, cx), cx))
-    .child(purge(view, cx))
+    .child(group(
+        t!("UI3-admin.settings.data_group"),
+        purge(view, cx),
+        cx,
+    ))
     .child(about(view, cx))
     .into_any_element()
 }
@@ -90,7 +94,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
 fn service(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let m = view.controller.model.read(cx);
     let store = &m.store;
-    let mut body = div().flex().flex_col().gap_2();
+    let mut body = div().flex().flex_col().gap_1();
     if let Some(host) = store.negotiated.as_ref().filter(|_| {
         store.link == HostLink::Connected
             && store.unverified_host.is_none()
@@ -121,26 +125,39 @@ fn service(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
             (t!("UI3-admin.settings.default_core"), default.as_str()),
             (t!("UI3-admin.settings.adapter"), support.as_ref()),
         ];
-        body = body.child(description_list(
-            "pro-settings-host-details",
-            fields.into_iter().map(|(label, value)| {
-                (
-                    label.into(),
-                    if value.is_empty() { "—" } else { value }.to_owned().into(),
-                )
-            }),
+        body = body.child(settings_card_surface(
+            "pro-settings-host-details-card",
+            description_list(
+                "pro-settings-host-details",
+                fields.into_iter().map(|(label, value)| {
+                    (
+                        label.into(),
+                        if value.is_empty() { "—" } else { value }.to_owned().into(),
+                    )
+                }),
+                cx,
+            ),
             cx,
         ));
     }
     let logs = Section::HostLogs.available(&m.pro_vm());
-    body.child(action_button(
-        "pro-settings-host-logs",
+    let logs_card = settings_card(
+        "pro-settings-host-logs-card",
+        None,
         t!("UI3-shell.host_logs"),
-        BtnStyle::new(ButtonVariant::Default, Size::Small).disabled(!logs),
-        cx.listener(|this, _, _, cx| this.controller.select_section(Section::HostLogs, cx)),
-    ))
-    .child(settings_service::render(view, cx))
-    .into_any_element()
+        None,
+        Some(action_button(
+            "pro-settings-host-logs",
+            t!("UI2-settings.open"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small).disabled(!logs),
+            cx.listener(|this, _, _, cx| this.controller.select_section(Section::HostLogs, cx)),
+        )),
+        None,
+        cx,
+    );
+    body.child(logs_card)
+        .child(settings_service::render(view, cx))
+        .into_any_element()
 }
 
 fn purge_guard(model: &UiModel) -> Option<AdminGuard> {
@@ -238,7 +255,8 @@ fn purge(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
             primary: valid.then(|| t!("UI3-admin.settings.confirm_button")),
             secondary: None,
             close: t!("UI2-settings.cancel"),
-            default: DialogResult::None,
+            default: None,
+            primary_danger: true,
         },
         Rc::new(move |result, _, cx| {
             let _ = weak.update(cx, |this, cx| {

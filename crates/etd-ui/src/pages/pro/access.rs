@@ -582,7 +582,8 @@ impl AccessPage {
                 primary: Some(t!("UI3-admin.access.review")),
                 secondary: None,
                 close: t!("control.close"),
-                default: DialogResult::None,
+                default: Some(DialogResult::Primary),
+                primary_danger: false,
             },
             Rc::new(move |result, _, cx| {
                 let _ = page.update(cx, |this, cx| {
@@ -689,7 +690,8 @@ impl AccessPage {
                 primary: (BOUND_WRITES && blocked.is_none()).then(|| t!("UI3-admin.access.apply")),
                 secondary: None,
                 close: t!("control.close"),
-                default: DialogResult::None,
+                default: None,
+                primary_danger: false,
             },
             Rc::new(move |result, _, cx| {
                 let _ = page.update(cx, |this, cx| {

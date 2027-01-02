@@ -210,6 +210,7 @@ impl ExtendedEditor {
         scan.scalar(self.source);
         for field in &self.keys {
             scan.scalar(field.mode());
+            scan.secret_input(field.replacement(), cx);
         }
         scan.scalar(self.managed.len());
         for row in &self.managed {
@@ -220,6 +221,7 @@ impl ExtendedEditor {
             scan.scalar(row.reusable);
             scan.scalar(row.relay);
             scan.scalar(row.secret.mode());
+            scan.secret_input(row.secret.replacement(), cx);
             scan.scalar(&row.original_id);
             scan.scalar(row.original_reusable);
             scan.scalar(row.original_expiry);

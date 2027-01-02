@@ -358,7 +358,8 @@ pub(crate) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             }),
             secondary: None,
             close: t!("UI2-settings.cancel"),
-            default: DialogResult::Primary,
+            default: Some(DialogResult::Primary),
+            primary_danger: false,
         },
         Rc::new(move |result, _, cx| {
             let _ = weak.update(cx, |view, cx| {

@@ -3,7 +3,7 @@ use super::{settings_appearance, settings_connection, settings_identity, setting
 use crate::{
     i18n::t,
     kit::{
-        controls::settings_card,
+        controls::{settings_card, settings_card_surface},
         description::description_list,
         ui::{FluentInfoBar, InfoSeverity},
     },
@@ -69,11 +69,15 @@ pub(crate) fn about(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     ];
     group(
         t!("UI2-settings.about"),
-        description_list(
-            "settings-about-build",
-            fields
-                .into_iter()
-                .map(|(label, value)| (label.into(), value.to_owned().into())),
+        settings_card_surface(
+            "settings-about-card",
+            description_list(
+                "settings-about-build",
+                fields
+                    .into_iter()
+                    .map(|(label, value)| (label.into(), value.to_owned().into())),
+                cx,
+            ),
             cx,
         ),
         cx,

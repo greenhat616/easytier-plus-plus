@@ -292,6 +292,7 @@ pub(in super::super) struct AclEditor {
     pub(super) members: Entity<TokenInput>,
     pub(super) selected: usize,
     pub(super) motion: ListMotion,
+    pub(super) confirm_remove_chain: Option<i32>,
 }
 impl AclEditor {
     pub(in super::super) fn scan_draft(&self, scan: &mut super::super::dirty::DraftScan, cx: &App) {
@@ -304,6 +305,7 @@ impl AclEditor {
             scan.scalar(&group.original);
             scan.scalar(group.replacing);
             scan.scalar(group.secret.is_some());
+            scan.secret_input(group.secret.as_ref(), cx);
         }
         scan.scalar(self.chains.len());
         for chain in &self.chains {
@@ -357,6 +359,7 @@ impl AclEditor {
             members: tokens("acl-members", &p.members, w, cx),
             selected: 0,
             motion: ListMotion::new(),
+            confirm_remove_chain: None,
         }
     }
     pub(in super::super) fn clear_secrets(&mut self) {

@@ -232,7 +232,8 @@ fn review(
             primary: valid.then(|| t!("UI3-admin.core.choose")),
             secondary: None,
             close: t!("UI2-settings.cancel"),
-            default: DialogResult::None,
+            default: None,
+            primary_danger: false,
         },
         Rc::new(move |result, _, cx| {
             let _ = weak.update(cx, |view, cx| {

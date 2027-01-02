@@ -4,7 +4,8 @@ use crate::{
     i18n::t,
     kit::{
         code_box::{TextStyle, code_box},
-        ui::{BtnStyle, action_button},
+        progress::loading_state,
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     shell::MainView,
 };
@@ -135,14 +136,26 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                     }),
                 ));
             }
-            Err(error) => content = content.child(message(error)),
+            Err(error) => {
+                content = content.child(
+                    FluentInfoBar::new("derp-map-error", InfoSeverity::Error, message(error))
+                        .render(cx),
+                )
+            }
         },
         _ => {
             if let Some(Err(error)) = panel.result {
-                content = content.child(message(error));
+                content = content.child(
+                    FluentInfoBar::new("derp-map-error", InfoSeverity::Error, message(error))
+                        .render(cx),
+                );
             }
             if panel.task.is_some() {
-                content = content.child(t!("UI3-editor.map_loading"));
+                content = content.child(loading_state(
+                    "derp-map-loading",
+                    t!("UI3-editor.map_loading"),
+                    cx,
+                ));
             } else {
                 content = content
                     .child(t!("UI3-editor.map_source"))

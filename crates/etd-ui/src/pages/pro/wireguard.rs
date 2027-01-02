@@ -97,7 +97,7 @@ pub(crate) struct WireGuardPageState {
     task: Option<Task<()>>,
     export: Option<Task<()>>,
     busy: bool,
-    notice: Option<&'static str>,
+    notice: Option<(InfoSeverity, &'static str)>,
 }
 
 fn active(model: &UiModel, visible: bool) -> bool {
@@ -155,14 +155,14 @@ impl WireGuardPageState {
             self.clear();
         } else if self.scope.as_ref().is_some_and(|s| !s.current(model)) {
             self.clear();
-            self.notice = Some(t!("CB-wg-ui.authorization_changed"));
+            self.notice = Some((InfoSeverity::Warning, t!("CB-wg-ui.authorization_changed")));
         } else if self
             .confirmation
             .as_ref()
             .is_some_and(|c| !c.current(model))
         {
             self.confirmation = None;
-            self.notice = Some(t!("UI3-admin.session_changed"));
+            self.notice = Some((InfoSeverity::Warning, t!("UI3-admin.session_changed")));
         }
         self.selected = model.selected_instance.clone();
     }
@@ -203,7 +203,7 @@ fn confirm(
         return;
     }
     if !currently_visible(view, cx) || !choice.current(view.controller.model.read(cx)) {
-        view.wireguard.notice = Some(t!("UI3-admin.session_changed"));
+        view.wireguard.notice = Some((InfoSeverity::Warning, t!("UI3-admin.session_changed")));
     } else {
         match choice {
             Confirmation::Rotate(guard) => {
@@ -211,7 +211,7 @@ fn confirm(
                     .controller
                     .try_send_command(UserCommand::RegeneratePortalServerKey { guard })
                 {
-                    view.wireguard.notice = Some(t!("CB-wg-ui.unavailable"));
+                    view.wireguard.notice = Some((InfoSeverity::Error, t!("CB-wg-ui.unavailable")));
                 }
             }
             Confirmation::Claim(guard) => {
@@ -241,17 +241,22 @@ fn confirm(
                                         view.wireguard.config = Some(Arc::new(config));
                                         None
                                     } else {
-                                        Some(t!("CB-wg-ui.receipt_only"))
+                                        Some((
+                                            InfoSeverity::Informational,
+                                            t!("CB-wg-ui.receipt_only"),
+                                        ))
                                     }
                                 }
-                                Ok(Err(error)) => Some(claim_failure(&error)),
-                                Err(_) => Some(t!("CB-wg-ui.unavailable")),
+                                Ok(Err(error)) => {
+                                    Some((InfoSeverity::Error, claim_failure(&error)))
+                                }
+                                Err(_) => Some((InfoSeverity::Error, t!("CB-wg-ui.unavailable"))),
                             };
                             cx.notify();
                         });
                     }));
                 } else {
-                    view.wireguard.notice = Some(t!("CB-wg-ui.unavailable"));
+                    view.wireguard.notice = Some((InfoSeverity::Error, t!("CB-wg-ui.unavailable")));
                 }
             }
         }
@@ -298,7 +303,7 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
         .map(|dirs| dirs.document_dir().unwrap_or(dirs.home_dir()).to_owned())
         .or_else(|| std::env::current_dir().ok());
     let Some(directory) = directory else {
-        view.wireguard.notice = Some(t!("CB-wg-ui.picker_failed"));
+        view.wireguard.notice = Some((InfoSeverity::Error, t!("CB-wg-ui.picker_failed")));
         cx.notify();
         return;
     };
@@ -319,7 +324,8 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
             }
             if view.controller.model.read(cx).store.sync != SyncState::Synced {
                 view.wireguard.busy = false;
-                view.wireguard.notice = Some(t!("CB-wg-ui.export_refreshing"));
+                view.wireguard.notice =
+                    Some((InfoSeverity::Warning, t!("CB-wg-ui.export_refreshing")));
                 cx.notify();
                 return;
             }
@@ -344,17 +350,18 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
                             {
                                 view.wireguard.busy = false;
                                 view.wireguard.notice = Some(match result.map_err(|e| e.kind()) {
-                                    Ok(()) => t!("CB-wg-ui.exported"),
-                                    Err(ErrorKind::Unsupported) => {
-                                        t!("CB-wg-ui.export_private_permissions")
-                                    }
+                                    Ok(()) => (InfoSeverity::Success, t!("CB-wg-ui.exported")),
+                                    Err(ErrorKind::Unsupported) => (
+                                        InfoSeverity::Error,
+                                        t!("CB-wg-ui.export_private_permissions"),
+                                    ),
                                     Err(ErrorKind::PermissionDenied) => {
-                                        t!("CB-wg-ui.export_permission")
+                                        (InfoSeverity::Error, t!("CB-wg-ui.export_permission"))
                                     }
                                     Err(ErrorKind::NotFound) => {
-                                        t!("CB-wg-ui.export_missing_folder")
+                                        (InfoSeverity::Error, t!("CB-wg-ui.export_missing_folder"))
                                     }
-                                    Err(_) => t!("CB-wg-ui.export_failed"),
+                                    Err(_) => (InfoSeverity::Error, t!("CB-wg-ui.export_failed")),
                                 });
                                 cx.notify();
                             }
@@ -365,7 +372,8 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
                 other => {
                     view.wireguard.busy = false;
                     if !matches!(other, Ok(Ok(None))) {
-                        view.wireguard.notice = Some(t!("CB-wg-ui.picker_failed"));
+                        view.wireguard.notice =
+                            Some((InfoSeverity::Error, t!("CB-wg-ui.picker_failed")));
                     }
                 }
             }
@@ -417,7 +425,11 @@ pub(super) fn render(
         return div()
             .id("page-wireguard")
             .test_support()
-            .child(t!("CB-wg-ui.refreshing"))
+            .child(loading_state(
+                "wireguard-refreshing",
+                t!("CB-wg-ui.refreshing"),
+                cx,
+            ))
             .into_any_element();
     }
     let Some(id) = &model.selected_instance else {
@@ -526,14 +538,64 @@ pub(super) fn render(
             cx,
         ));
     }
-    if let Some(text) = state.notice {
-        body = body.child(
-            FluentInfoBar::new("wireguard-notice", InfoSeverity::Warning, text)
-                .status()
-                .render(cx),
-        );
+    if let Some((severity, text)) = state.notice {
+        let mut bar = FluentInfoBar::new("wireguard-notice", severity, text);
+        if severity != InfoSeverity::Error {
+            bar = bar.status();
+        }
+        body = body.child(bar.render(cx));
     }
     if has_config {
+        let actions = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .child(action_button(
+                "wireguard-export",
+                t!("CB-wg-ui.export"),
+                BtnStyle::new(ButtonVariant::Primary, Size::Small).disabled(state.busy),
+                cx.listener(|view, _, _, cx| export(view, cx)),
+            ))
+            .child(action_button(
+                "wireguard-copy",
+                t!("CB-wg-ui.copy"),
+                BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                cx.listener(|view, _, _, cx| {
+                    let model = view.controller.model.read(cx);
+                    if currently_visible(view, cx)
+                        && model.store.sync == SyncState::Synced
+                        && view
+                            .wireguard
+                            .scope
+                            .as_ref()
+                            .is_some_and(|s| s.current(model))
+                        && let Some(text) = view
+                            .wireguard
+                            .config
+                            .as_ref()
+                            .and_then(|c| std::str::from_utf8(c.as_bytes()).ok())
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                        view.wireguard.notice =
+                            Some((InfoSeverity::Success, t!("CB-wg-ui.copied")));
+                        cx.notify();
+                    }
+                }),
+            ))
+            .child(action_button(
+                "wireguard-discard",
+                t!("CB-wg-ui.discard"),
+                BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                cx.listener(|view, _, _, cx| {
+                    let selected = view.wireguard.selected.clone();
+                    view.wireguard.clear();
+                    view.wireguard.selected = selected;
+                    view.wireguard.notice =
+                        Some((InfoSeverity::Informational, t!("CB-wg-ui.discarded")));
+                    cx.notify();
+                }),
+            ));
         body = body.child(
             card("wireguard-config", cx)
                 .flex()
@@ -542,49 +604,7 @@ pub(super) fn render(
                 .child(div().font_semibold().child(t!("CB-wg-ui.config_preview")))
                 .child(div().text_sm().child(t!("CB-wg-ui.one_time")))
                 .child(preview(state, window, cx))
-                .child(action_button(
-                    "wireguard-copy",
-                    t!("CB-wg-ui.copy"),
-                    BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-                    cx.listener(|view, _, _, cx| {
-                        let model = view.controller.model.read(cx);
-                        if currently_visible(view, cx)
-                            && model.store.sync == SyncState::Synced
-                            && view
-                                .wireguard
-                                .scope
-                                .as_ref()
-                                .is_some_and(|s| s.current(model))
-                            && let Some(text) = view
-                                .wireguard
-                                .config
-                                .as_ref()
-                                .and_then(|c| std::str::from_utf8(c.as_bytes()).ok())
-                        {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                            view.wireguard.notice = Some(t!("CB-wg-ui.copied"));
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .child(action_button(
-                    "wireguard-export",
-                    t!("CB-wg-ui.export"),
-                    BtnStyle::new(ButtonVariant::Primary, Size::Small).disabled(state.busy),
-                    cx.listener(|view, _, _, cx| export(view, cx)),
-                ))
-                .child(action_button(
-                    "wireguard-discard",
-                    t!("CB-wg-ui.discard"),
-                    BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-                    cx.listener(|view, _, _, cx| {
-                        let selected = view.wireguard.selected.clone();
-                        view.wireguard.clear();
-                        view.wireguard.selected = selected;
-                        view.wireguard.notice = Some(t!("CB-wg-ui.discarded"));
-                        cx.notify();
-                    }),
-                )),
+                .child(actions),
         );
     }
     if let Some(choice) = &state.confirmation {
@@ -606,6 +626,7 @@ pub(super) fn render(
             }
             Confirmation::Rotate(_) => None,
         };
+        let primary_danger = matches!(choice, Confirmation::Rotate(_));
         let choice = choice.clone();
         let weak = cx.entity().downgrade();
         body = body.child(content_dialog(
@@ -623,7 +644,8 @@ pub(super) fn render(
                 primary: Some(primary),
                 secondary: None,
                 close: t!("control.close"),
-                default: DialogResult::None,
+                default: None,
+                primary_danger,
             },
             Rc::new(move |result, _, cx| {
                 let _ = weak.update(cx, |view, cx| confirm(view, choice.clone(), result, cx));

@@ -175,6 +175,7 @@ pub fn run_if_requested() -> bool {
                 ..Default::default()
             };
             let open = gpui_kit::open_window(options, cx, move |window, cx| {
+                crate::theme::bind_window(window, cx);
                 window.on_window_should_close(cx, |_, cx| {
                     cx.quit();
                     true
@@ -258,19 +259,37 @@ impl Render for Cleanup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let store = &m.store;
-        let mut root = crate::i18n::root().size_full().flex().flex_col();
+        let bg = crate::theme::chrome_fill(
+            cx,
+            gpui_kit::component::ActiveTheme::theme(&**cx).background,
+        );
+        let mut root = crate::i18n::root().size_full().flex().flex_col().bg(bg);
         if !authorized(m, self.mode, &self.stream) {
-            let message = if store.negotiated.is_none()
+            if store.negotiated.is_none()
                 && matches!(
                     store.link,
                     etd_app::HostLink::Connecting | etd_app::HostLink::Idle
-                ) {
-                t!("UI3-reclaim.reclaim.waiting")
-            } else {
-                t!("UI3-reclaim.reclaim.host_changed")
-            };
+                )
+            {
+                return root
+                    .p_4()
+                    .child(crate::kit::progress::loading_state(
+                        "admin-state",
+                        t!("UI3-reclaim.reclaim.waiting"),
+                        cx,
+                    ))
+                    .into_any_element();
+            }
             return root
-                .child(FluentInfoBar::new("admin-state", InfoSeverity::Warning, message).render(cx))
+                .p_4()
+                .child(
+                    FluentInfoBar::new(
+                        "admin-state",
+                        InfoSeverity::Error,
+                        t!("UI3-reclaim.reclaim.host_changed"),
+                    )
+                    .render(cx),
+                )
                 .into_any_element();
         }
         if let Some(op) = store
@@ -284,16 +303,23 @@ impl Render for Cleanup {
                 OperationStatus::Queued | OperationStatus::Sending
             ) {
                 return root
-                    .child(t!("UI3-reclaim.reclaim.submitting"))
+                    .p_4()
+                    .child(crate::kit::progress::loading_state(
+                        "admin-submitting",
+                        t!("UI3-reclaim.reclaim.submitting"),
+                        cx,
+                    ))
                     .into_any_element();
             }
             root = root.child(
-                FluentInfoBar::new(
-                    "admin-failed",
-                    InfoSeverity::Warning,
-                    t!("UI3-reclaim.reclaim.submit_failed"),
-                )
-                .render(cx),
+                gpui_kit::div().px_4().pt_4().child(
+                    FluentInfoBar::new(
+                        "admin-failed",
+                        InfoSeverity::Error,
+                        t!("UI3-reclaim.reclaim.submit_failed"),
+                    )
+                    .render(cx),
+                ),
             );
         }
         let tx = self.commands.clone();

@@ -196,13 +196,28 @@ fn endpoints(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> Opt
             .iter()
             .any(|row| etd_app::simple::derp::is_derp(&row.value.read(cx).value()))
     {
-        content = content.child(t!("UI3-editor.derp_hint"));
+        content = content.child(
+            crate::kit::ui::FluentInfoBar::new(
+                "editor-derp-hint",
+                crate::kit::ui::InfoSeverity::Informational,
+                t!("UI3-editor.derp_hint"),
+            )
+            .status()
+            .render(cx),
+        );
         if view.editor.peers.iter().any(|row| {
             let uri = row.value.read(cx).value();
             etd_app::simple::derp::is_derp(&uri)
                 && etd_app::simple::derp::endpoint(uri.trim()).is_none()
         }) {
-            content = content.child(t!("UI3-editor.derp_address"));
+            content = content.child(
+                crate::kit::ui::FluentInfoBar::new(
+                    "editor-derp-address-error",
+                    crate::kit::ui::InfoSeverity::Error,
+                    t!("UI3-editor.derp_address"),
+                )
+                .render(cx),
+            );
         }
     }
     if can_edit(view, cx) {

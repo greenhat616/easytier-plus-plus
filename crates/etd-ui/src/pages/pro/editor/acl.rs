@@ -8,9 +8,10 @@ use crate::{
     i18n::t,
     kit::{
         controls::{Segment, segmented_control, segmented_header},
+        dialogs::{DialogButtons, DialogResult, content_dialog},
         list::{list_view, list_view_item},
         theme_transition::reposition_scrolled,
-        ui::{BtnStyle, action_button, fluent_input, fluent_switch},
+        ui::{BtnStyle, FluentInput, action_button, fluent_input, fluent_switch},
     },
     shell::MainView,
 };
@@ -133,6 +134,12 @@ impl Controls<'_> {
                 {
                     return;
                 }
+                if matches!(action, Action::RemoveChain) {
+                    v.editor.acl.confirm_remove_chain =
+                        selected_chain(&v.editor.acl).map(|c| c.direction);
+                    cx.notify();
+                    return;
+                }
                 v.editor.validation_error = action.execute(&mut v.editor, w, cx).err();
                 cx.notify();
             });
@@ -197,6 +204,23 @@ fn field_input(
         .flex_grow(1.)
         .child(label)
         .child(fluent_input(id, label, f, !writable))
+        .into_any_element()
+}
+fn password_field_input(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    f: &Text,
+    writable: bool,
+) -> AnyElement {
+    column()
+        .min_w(gpui_kit::px(152.))
+        .flex_grow(1.)
+        .child(label)
+        .child(
+            FluentInput::new(id, label, f)
+                .readonly(!writable)
+                .password(),
+        )
         .into_any_element()
 }
 fn group_tokens(
@@ -659,7 +683,7 @@ fn groups(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
                 ));
             row = row.child(choices);
             if let Some(f) = &g.secret {
-                row = row.child(field_input(
+                row = row.child(password_field_input(
                     ("acl-group-secret", id),
                     t!("CB-acl.group_secret"),
                     f,
@@ -680,4 +704,70 @@ fn groups(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
         cx,
     ))
     .into_any_element()
+}
+
+#[inline(never)]
+pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    let dir = view.editor.acl.confirm_remove_chain?;
+    let count = view
+        .editor
+        .acl
+        .chains
+        .iter()
+        .find(|c| c.direction == dir)
+        .map_or(0, |c| c.rules.len());
+    let direction = direction_label(dir);
+    let body_text = if count == 1 {
+        t!(
+            "CB-acl.remove_chain_confirm_body_one",
+            direction = direction
+        )
+    } else {
+        t!(
+            "CB-acl.remove_chain_confirm_body",
+            direction = direction,
+            count = count
+        )
+    };
+    let weak = cx.entity().downgrade();
+    Some(content_dialog(
+        "editor-acl-remove-chain-confirm",
+        true,
+        t!("CB-acl.remove_chain_confirm_title"),
+        div()
+            .whitespace_normal()
+            .child(body_text)
+            .into_any_element(),
+        DialogButtons {
+            primary: Some(t!("CB-acl.remove_chain")),
+            secondary: None,
+            close: t!("UI2-settings.cancel"),
+            default: None,
+            primary_danger: true,
+        },
+        Rc::new(move |result, _, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                let confirmed = this.editor.acl.confirm_remove_chain.take();
+                if result == DialogResult::Primary
+                    && confirmed == Some(dir)
+                    && this.editor_is_current(cx)
+                    && authorized(Action::RemoveChain, this, enabled(this, cx), cx)
+                    && let Some(pos) = this
+                        .editor
+                        .acl
+                        .chains
+                        .iter()
+                        .position(|c| c.direction == dir)
+                {
+                    this.editor.acl.chains.remove(pos);
+                    this.editor.acl.selected = this
+                        .editor
+                        .acl
+                        .selected
+                        .min(this.editor.acl.chains.len().saturating_sub(1));
+                }
+                cx.notify();
+            });
+        }),
+    ))
 }

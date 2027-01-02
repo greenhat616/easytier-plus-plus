@@ -1,9 +1,13 @@
 //! Capability-gated typed DNS editor. The host remains the authoritative DNS validator.
-use super::{ListMotion, can_edit, field_label, input, is_local, locked_reason, locked_row, rows};
+use super::{
+    ListMotion, can_edit, field_label, input, is_local, locked_reason, locked_row,
+    rows_with_rejection,
+};
 use crate::{
     i18n::t,
     kit::{
         controls::{combo_box, combo_box_disabled},
+        dialogs::{DialogButtons, DialogResult, content_dialog},
         field::{FieldState, field, number_field},
         layout::card,
         theme_transition::{Move, reposition_scrolled},
@@ -44,6 +48,7 @@ pub(super) struct DnsEditor {
     motion: ListMotion,
     type_open: Option<EntityId>,
     problem: Option<Problem>,
+    confirm_remove_zone: Option<EntityId>,
 }
 
 struct ZoneDraft {
@@ -148,6 +153,7 @@ impl DnsEditor {
             motion: ListMotion::new(),
             type_open: None,
             problem: None,
+            confirm_remove_zone: None,
         }
     }
 
@@ -540,13 +546,90 @@ fn status(view: &MainView, cx: &App, location: Location) -> FieldState {
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
-    rows(FieldGroup::MagicDns, view, cx, |row, view, cx| {
-        match row.id {
-            "magic_dns_domain" => Some(render_domain(row, view, cx)),
-            "magic_dns_records" => Some(render_zones(row, view, cx)),
+    let has_dns_problem = current_dns_problem(view, cx).is_some();
+    rows_with_rejection(
+        FieldGroup::MagicDns,
+        view,
+        cx,
+        |row, view, rejected, cx| match row.id {
+            "magic_dns_domain" => {
+                if has_dns_problem {
+                    let _ = rejected.take();
+                }
+                Some(render_domain(row, view, cx))
+            }
+            "magic_dns_records" => {
+                if has_dns_problem {
+                    let _ = rejected.take();
+                }
+                Some(render_zones(row, view, cx))
+            }
             _ => None,
-        }
-    })
+        },
+    )
+}
+
+#[inline(never)]
+pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    let key = view.editor.dns.confirm_remove_zone?;
+    let (index, zone) = view
+        .editor
+        .dns
+        .zones
+        .iter()
+        .enumerate()
+        .find(|(_, zone)| zone.origin.entity_id() == key)?;
+    let origin = value(&zone.origin, cx);
+    let label = if origin.is_empty() {
+        t!("CB-dns-ui.zone", zone = index + 1)
+    } else {
+        origin
+    };
+    let count = zone.records.len();
+    let body_text = if count == 1 {
+        t!("CB-dns-ui.remove_zone_confirm_body_one", zone = label)
+    } else {
+        t!(
+            "CB-dns-ui.remove_zone_confirm_body",
+            zone = label,
+            count = count
+        )
+    };
+    let weak = cx.entity().downgrade();
+    Some(content_dialog(
+        "editor-dns-remove-zone-confirm",
+        true,
+        t!("CB-dns-ui.remove_zone_confirm_title"),
+        div()
+            .whitespace_normal()
+            .child(body_text)
+            .into_any_element(),
+        DialogButtons {
+            primary: Some(t!("CB-dns-ui.remove_zone")),
+            secondary: None,
+            close: t!("UI2-settings.cancel"),
+            default: None,
+            primary_danger: true,
+        },
+        std::rc::Rc::new(move |result, _, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                let confirmed = this.editor.dns.confirm_remove_zone.take();
+                if result == DialogResult::Primary
+                    && confirmed == Some(key)
+                    && this.editor_is_current(cx)
+                    && can_write(this, cx)
+                {
+                    this.editor
+                        .dns
+                        .zones
+                        .retain(|zone| zone.origin.entity_id() != key);
+                    this.editor.dns.motion.change(Move::close_gap());
+                    this.editor.dns.problem = None;
+                }
+                cx.notify();
+            });
+        }),
+    ))
 }
 
 #[inline(never)]
@@ -777,12 +860,7 @@ fn render_zone(
             BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/delete.svg"),
             cx.listener(move |this, _, _, cx| {
                 if can_write(this, cx) {
-                    this.editor
-                        .dns
-                        .zones
-                        .retain(|zone| zone.origin.entity_id() != key);
-                    this.editor.dns.motion.change(Move::close_gap());
-                    this.editor.dns.problem = None;
+                    this.editor.dns.confirm_remove_zone = Some(key);
                     cx.notify();
                 }
             }),

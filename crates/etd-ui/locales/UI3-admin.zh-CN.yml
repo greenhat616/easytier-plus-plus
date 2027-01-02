@@ -60,3 +60,4 @@ UI3-admin.access.broad_view_only: "涵盖全体用户的组只能查看。请选
 UI3-admin.access.invalid_list: "后台服务拒绝了此访问名单。请检查账户、组及其角色后重试。"
 UI3-admin.review_again: "%{outcome} 请先核对当前设置。如仍需更改，请重新打开此操作并确认。"
 UI3-admin.access.no_group_admin: "该组可以查看或控制网络，不能管理后台服务。"
+UI3-admin.settings.data_group: "数据"

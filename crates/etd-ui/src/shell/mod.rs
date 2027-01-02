@@ -32,9 +32,27 @@ use crate::{
 // state publications. The real actor still consults only its fixed SOURCE.
 struct PublicNodesFixture;
 impl Global for PublicNodesFixture {}
+/// Navigation originating outside the main view (for example, from the tray).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ProNavRequest {
+    ShowOnly,
+    Section(Section),
+    Instance(InstanceId),
+}
+
 /// Reveal the selected page when navigation originates outside the window.
-struct ShowProDetail;
+pub(crate) struct ShowProDetail(pub(crate) ProNavRequest);
 impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
+
+/// Destination queued behind the unsaved-changes confirmation dialog while
+/// the network editor holds unapplied edits.
+#[derive(Clone, PartialEq)]
+pub(crate) enum EditorLeaveTarget {
+    Cancel,
+    Section(Section),
+    Instance(InstanceId),
+    NewNetwork,
+}
 
 /// Main desktop window view.
 pub struct MainView {
@@ -49,6 +67,8 @@ pub struct MainView {
     pub(crate) purge_review: Option<pro::settings::PurgeReview>,
     pub(crate) agents_cli_expanded: Option<bool>,
     pub(crate) agents_confirm_replace: Option<crate::pages::agents::ForeignLinkConfirm>,
+    pub(crate) network_confirm: Option<pro::network::ConfirmAction>,
+    pub(crate) editor_leave_confirm: Option<EditorLeaveTarget>,
     /// The pro shell's NavigationView: its pane state and open overlay.
     nav: Entity<crate::kit::navigation_view::NavigationState>,
     pub(crate) host_status_open: bool,
@@ -87,6 +107,13 @@ impl MainView {
             if let Some(review) = &mut view.purge_review {
                 review.observe(model);
             }
+            if view
+                .network_confirm
+                .as_ref()
+                .is_some_and(|pending| !pending.matches_current(model))
+            {
+                view.network_confirm = None;
+            }
             view.wireguard.reconcile(
                 model,
                 view.controller.pro_page_visible(Section::Instances, cx),
@@ -95,10 +122,27 @@ impl MainView {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&controller.model, |view, _, _: &ShowProDetail, cx| {
-            view.close_nav_overlay(cx);
-            cx.notify();
-        })
+        cx.subscribe_in(
+            &controller.model,
+            window,
+            |view, _, req: &ShowProDetail, window, cx| {
+                view.close_nav_overlay(cx);
+                match &req.0 {
+                    ProNavRequest::ShowOnly => {}
+                    ProNavRequest::Section(section) => {
+                        view.request_leave_editor(EditorLeaveTarget::Section(*section), window, cx);
+                    }
+                    ProNavRequest::Instance(id) => {
+                        view.request_leave_editor(
+                            EditorLeaveTarget::Instance(id.clone()),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
@@ -146,6 +190,8 @@ impl MainView {
             purge_review: None,
             agents_cli_expanded: None,
             agents_confirm_replace: None,
+            network_confirm: None,
+            editor_leave_confirm: None,
             wireguard: Default::default(),
             nav: cx.new(|_| Default::default()),
             host_status_open: false,
@@ -222,11 +268,78 @@ impl MainView {
     }
 
     pub fn cancel_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_leave_confirm = None;
         self.cancel_live_review();
         self.editor.clear_secret(window, cx);
         self.editor.validation_error = None;
         self.controller.select_section(Section::Instances, cx);
         cx.notify();
+    }
+
+    /// Leave the network editor immediately when clean, or ask for confirmation
+    /// via a ContentDialog when the draft has unsaved changes.
+    pub(crate) fn request_leave_editor(
+        &mut self,
+        target: EditorLeaveTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor_is_current(cx) && self.editor.has_unsaved_leave_changes(cx) {
+            self.editor_leave_confirm = Some(target);
+            cx.notify();
+        } else {
+            self.perform_leave_editor(target, window, cx);
+        }
+    }
+
+    pub(crate) fn leave_target_valid(
+        &self,
+        target: &EditorLeaveTarget,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        let model = self.controller.model.read(cx);
+        match target {
+            EditorLeaveTarget::Cancel => true,
+            EditorLeaveTarget::Section(section) => section.available(&model.pro_vm()),
+            EditorLeaveTarget::Instance(id) => model.has_network(id),
+            EditorLeaveTarget::NewNetwork => self.can_open_editor(cx),
+        }
+    }
+
+    pub(crate) fn perform_leave_editor(
+        &mut self,
+        target: EditorLeaveTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_leave_confirm = None;
+        if !self.leave_target_valid(&target, cx) {
+            cx.notify();
+            return;
+        }
+        match target {
+            EditorLeaveTarget::Cancel => self.cancel_editor(window, cx),
+            EditorLeaveTarget::Section(section) => {
+                self.cancel_live_review();
+                self.editor.clear_secret(window, cx);
+                self.editor.validation_error = None;
+                self.controller.select_section(section, cx);
+                cx.notify();
+            }
+            EditorLeaveTarget::Instance(id) => {
+                self.cancel_live_review();
+                self.editor.clear_secret(window, cx);
+                self.editor.validation_error = None;
+                self.controller.select_instance(Some(id), cx);
+                cx.notify();
+            }
+            EditorLeaveTarget::NewNetwork => {
+                self.cancel_live_review();
+                self.editor.clear_secret(window, cx);
+                self.editor.validation_error = None;
+                self.open_new_editor(window, cx);
+            }
+        }
     }
 
     pub(crate) fn editor_is_current(&self, cx: &gpui_kit::App) -> bool {
@@ -501,8 +614,16 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.editor_is_current(cx) {
             self.transfer.clear();
+            self.editor_leave_confirm = None;
             self.editor.stop_observing_draft();
         } else {
+            if self
+                .editor_leave_confirm
+                .as_ref()
+                .is_some_and(|target| !self.leave_target_valid(target, cx))
+            {
+                self.editor_leave_confirm = None;
+            }
             self.editor.observe_draft_changes(cx);
             pro::editor::wireguard::observe_host_issue(self, cx);
             pro::editor::transfer::reconcile(self, cx);
@@ -563,6 +684,14 @@ impl Render for MainView {
         }
         if !self.controller.pro_page_visible(Section::Agents, cx) {
             self.agents_confirm_replace = None;
+        }
+        if !self.controller.pro_page_visible(Section::Instances, cx)
+            || self
+                .network_confirm
+                .as_ref()
+                .is_some_and(|pending| !pending.matches_current(self.controller.model.read(cx)))
+        {
+            self.network_confirm = None;
         }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;

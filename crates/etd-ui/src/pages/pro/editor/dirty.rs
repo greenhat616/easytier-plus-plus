@@ -1,6 +1,7 @@
-//! Compare the whole draft to its loaded baseline before a portable import can
-//! discard the editor. Only public controls and secret choice metadata enter
-//! the comparison; replacement input entities are never read or retained.
+//! Compare the whole draft to its loaded baseline before a portable import or
+//! navigation can discard the editor. Public controls and secret choice metadata
+//! enter `draft_baseline`; write-only replacement input entities are observed
+//! and checked only for non-emptiness without copying or retaining their values.
 use super::NetworkEditorState;
 use crate::{
     kit::{date_picker::DatePicker, token_input::TokenInput},
@@ -17,6 +18,9 @@ pub(super) struct DraftScan {
     inputs: Vec<Entity<InputState>>,
     tokens: Vec<Entity<TokenInput>>,
     dates: Vec<Entity<DatePicker>>,
+    /// True if any write-only secret replacement input currently contains
+    /// unsubmitted text. Never copies or stores secret text into baselines.
+    has_secret_input: bool,
 }
 
 impl DraftScan {
@@ -28,6 +32,15 @@ impl DraftScan {
     pub(super) fn input(&mut self, entity: &Entity<InputState>, cx: &App) {
         self.values.push(entity.read(cx).value());
         self.inputs.push(entity.clone());
+    }
+
+    pub(super) fn secret_input(&mut self, entity: Option<&Entity<InputState>>, cx: &App) {
+        if let Some(entity) = entity {
+            if !entity.read(cx).value().is_empty() {
+                self.has_secret_input = true;
+            }
+            self.inputs.push(entity.clone());
+        }
     }
 
     pub(super) fn tokens(&mut self, entity: &Entity<TokenInput>, cx: &App) {
@@ -109,6 +122,7 @@ impl NetworkEditorState {
     fn scan_draft(&self, cx: &App) -> DraftScan {
         let mut scan = DraftScan::default();
         scan.scalar(self.secret.mode());
+        scan.secret_input(self.secret.replacement(), cx);
         scan.scalar(self.text.len());
         for (key, input) in &self.text {
             scan.scalar(key);
@@ -150,6 +164,14 @@ impl NetworkEditorState {
 
     pub(super) fn has_unsaved_changes(&self, cx: &App) -> bool {
         self.scan_draft(cx).values != self.draft_baseline
+    }
+
+    /// True when leaving the editor would discard either unsaved public edits
+    /// or unsubmitted write-only secret input (including after a local save,
+    /// which omits secrets).
+    pub(crate) fn has_unsaved_leave_changes(&self, cx: &App) -> bool {
+        let scan = self.scan_draft(cx);
+        scan.has_secret_input || scan.values != self.draft_baseline
     }
 
     pub(crate) fn observe_draft_changes(&mut self, cx: &mut Context<MainView>) {

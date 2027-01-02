@@ -1,5 +1,5 @@
 //! Professional-mode destinations from the current host snapshot and local profiles.
-use super::MainView;
+use super::{EditorLeaveTarget, MainView};
 use crate::{
     i18n::t,
     kit::{
@@ -168,8 +168,16 @@ fn network_item(
     );
     let muted = theme::text_secondary(cx);
     let tip: SharedString = accessible.into();
-    let on_click = move |_: &mut Window, cx: &mut App| {
+    let on_click = move |window: &mut Window, cx: &mut App| {
         target.invoke(cx, |view, cx| {
+            if view.editor_is_current(cx) {
+                view.request_leave_editor(
+                    EditorLeaveTarget::Instance(network.id.clone()),
+                    window,
+                    cx,
+                );
+                return;
+            }
             if source {
                 connected::prepare(origin.clone(), ConnectedConfig::Direct, cx);
             }
@@ -263,8 +271,14 @@ fn system_item(
     };
     let section = Section::from(page);
     let selected = active == section;
-    let on_click = move |_: &mut Window, cx: &mut App| {
-        target.invoke(cx, |view, cx| view.controller.select_section(section, cx))
+    let on_click = move |window: &mut Window, cx: &mut App| {
+        target.invoke(cx, |view, cx| {
+            if view.editor_is_current(cx) {
+                view.request_leave_editor(EditorLeaveTarget::Section(section), window, cx);
+            } else {
+                view.controller.select_section(section, cx);
+            }
+        })
     };
     // The cleanup count is an InfoBadge at the item's end; the compact
     // pane shows it on the icon.
@@ -378,7 +392,15 @@ pub(super) fn pane(
             indicator.as_ref().map(|(_, to)| to) == Some(&Pick::NewNetwork),
             can_open,
             compact,
-            move |window, cx| open.invoke(cx, |view, cx| view.open_new_editor(window, cx)),
+            move |window, cx| {
+                open.invoke(cx, |view, cx| {
+                    if view.editor_is_current(cx) {
+                        view.request_leave_editor(EditorLeaveTarget::NewNetwork, window, cx);
+                    } else {
+                        view.open_new_editor(window, cx);
+                    }
+                })
+            },
             cx,
         ));
         if !layout.pages.is_empty() {

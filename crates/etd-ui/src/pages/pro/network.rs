@@ -3,6 +3,7 @@
 use crate::{
     i18n::{Diagnostic, t},
     kit::connected::connected,
+    kit::dialogs::{DialogButtons, DialogResult, content_dialog},
     kit::feedback::{Status, status_badge},
     kit::layout::{ScrollSize, page_body, page_header_layout, scroll_handle, scroll_viewer_area},
     kit::menus::{BarCommand, BarOverflow, MenuEntry, MenuItem, command_bar, menu_flyout},
@@ -25,6 +26,92 @@ use gpui_kit::{
     div,
 };
 use std::rc::Rc;
+
+/// Pending destructive confirmation on the selected network or saved profile.
+#[derive(Clone, PartialEq)]
+pub(crate) enum ConfirmAction {
+    RemoveNetwork {
+        id: InstanceId,
+        name: String,
+        connection_generation: Option<u64>,
+        stream_id: Option<String>,
+        desired_spec: Option<Box<etd_contract::NetworkSpec>>,
+        profile_updated_at: Option<jiff::Timestamp>,
+    },
+    DeleteProfile {
+        id: InstanceId,
+        name: String,
+        local: bool,
+        updated_at: jiff::Timestamp,
+    },
+}
+
+impl ConfirmAction {
+    fn capture_remove(model: &UiModel, entry: &InstanceEntry) -> Self {
+        Self::RemoveNetwork {
+            id: entry.id.clone(),
+            name: entry.display_name().to_owned(),
+            connection_generation: model.store.connection_generation,
+            stream_id: model.store.negotiated.as_ref().map(|n| n.stream_id.clone()),
+            desired_spec: entry
+                .desired
+                .as_ref()
+                .and_then(|d| d.spec.clone())
+                .map(Box::new),
+            profile_updated_at: model
+                .store
+                .profiles
+                .iter()
+                .find(|p| p.instance_id == entry.id)
+                .map(|p| p.updated_at),
+        }
+    }
+
+    pub(crate) fn matches_current(&self, model: &UiModel) -> bool {
+        match self {
+            Self::RemoveNetwork {
+                id,
+                name,
+                connection_generation,
+                stream_id,
+                desired_spec,
+                profile_updated_at,
+            } => {
+                model.selected_instance.as_ref() == Some(id)
+                    && can_change(model, id)
+                    && model.store.connection_generation == *connection_generation
+                    && model
+                        .store
+                        .negotiated
+                        .as_ref()
+                        .map(|n| n.stream_id.as_str())
+                        == stream_id.as_deref()
+                    && model.store.instance(id).is_some_and(|entry| {
+                        entry.display_name() == name.as_str()
+                            && entry.desired.as_ref().and_then(|d| d.spec.as_ref())
+                                == desired_spec.as_deref()
+                    })
+                    && model
+                        .store
+                        .profiles
+                        .iter()
+                        .find(|p| &p.instance_id == id)
+                        .map(|p| p.updated_at)
+                        == *profile_updated_at
+            }
+            Self::DeleteProfile {
+                id,
+                local,
+                updated_at,
+                ..
+            } => {
+                model.selected_instance.as_ref() == Some(id)
+                    && editable_profile(model, id, *local)
+                        .is_some_and(|p| p.updated_at == *updated_at)
+            }
+        }
+    }
+}
 
 pub(super) fn selected_entry(model: &UiModel) -> Option<&InstanceEntry> {
     model.store.instance(model.selected_instance.as_ref()?)
@@ -62,22 +149,29 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
     let back = (active as usize) < std::mem::replace(&mut view.last_detail_tab, active) as usize;
     let frame = detail_frame(id.clone(), &vm.tabs, active, back, cx);
     let Some(entry) = selected_entry(model).cloned() else {
-        return if let Some(profile) = model
+        let profile = model
             .store
             .profiles
             .iter()
             .find(|p| &p.instance_id == id)
-            .cloned()
-        {
-            render_profile(
+            .cloned();
+        let local = model.can_save_local_profile(Some(id));
+        let host_writable = can_change(model, id);
+        return if let Some(profile) = profile {
+            let rendered = render_profile(
                 &profile,
-                model.can_save_local_profile(Some(id)),
-                can_change(model, id),
+                local,
+                host_writable,
                 render_tabs(active, &vm.tabs, cx),
                 frame,
                 window,
                 cx,
-            )
+            );
+            div()
+                .size_full()
+                .child(rendered)
+                .children(render_confirm_dialog(view, cx))
+                .into_any_element()
         } else {
             crate::kit::layout::page_column(window)
                 .id("detail-missing")
@@ -93,7 +187,16 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
     let reclaim = model.store.has_capability(capability::RECLAIM);
     let show_nodes = vm.tabs.contains(&NetworkTab::Nodes);
     let status_detail = render_card_status_detail(&entry, &model.store, cx);
-    let actions = render_actions(&entry, row, mutable, reclaim, view.network_more_open, cx);
+    let offered_remove = ConfirmAction::capture_remove(model, &entry);
+    let actions = render_actions(
+        &entry,
+        row,
+        mutable,
+        reclaim,
+        view.network_more_open,
+        offered_remove,
+        cx,
+    );
     let header = render_header(&entry, row, actions, show_nodes, status_detail, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
     let top = div()
@@ -104,7 +207,73 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
         .child(header)
         .child(tabs)
         .into_any_element();
-    page_header_layout("instance-detail-pane", top, frame, window).into_any_element()
+    div()
+        .size_full()
+        .child(page_header_layout(
+            "instance-detail-pane",
+            top,
+            frame,
+            window,
+        ))
+        .children(render_confirm_dialog(view, cx))
+        .into_any_element()
+}
+
+#[inline(never)]
+fn render_confirm_dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    let pending = view
+        .network_confirm
+        .clone()
+        .filter(|p| p.matches_current(view.controller.model.read(cx)))?;
+    let (title, body, primary_label) = match &pending {
+        ConfirmAction::RemoveNetwork { name, .. } => (
+            t!("UI3-detail.network.remove_confirm_title"),
+            t!("UI3-detail.network.remove_confirm_body", name = name),
+            t!("UI3-detail.network.remove"),
+        ),
+        ConfirmAction::DeleteProfile { name, .. } => (
+            t!("UI3-detail.network.delete_confirm_title"),
+            t!("UI3-detail.network.delete_confirm_body", name = name),
+            t!("UI3-detail.network.delete"),
+        ),
+    };
+    let weak = cx.entity().downgrade();
+    Some(content_dialog(
+        "network-delete-confirm",
+        true,
+        title,
+        div().whitespace_normal().child(body).into_any_element(),
+        DialogButtons {
+            primary: Some(primary_label),
+            secondary: None,
+            close: t!("UI2-settings.cancel"),
+            default: None,
+            primary_danger: true,
+        },
+        Rc::new(move |result, _, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                let confirmed = this.network_confirm.take();
+                if result == DialogResult::Primary && confirmed.as_ref() == Some(&pending) {
+                    let model = this.controller.model.read(cx);
+                    if pending.matches_current(model) {
+                        match &pending {
+                            ConfirmAction::RemoveNetwork { id, .. } => {
+                                this.controller.send_command(UserCommand::Remove {
+                                    instance: id.clone(),
+                                    forget_profile: true,
+                                });
+                            }
+                            ConfirmAction::DeleteProfile { id, .. } => {
+                                this.controller
+                                    .send_command(UserCommand::DeleteProfile(id.clone()));
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }),
+    ))
 }
 
 fn detail_frame(
@@ -411,6 +580,7 @@ fn render_actions(
     mutable: bool,
     reclaim: bool,
     open: bool,
+    offered_remove: ConfirmAction,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let mut primary = Vec::new();
@@ -535,7 +705,6 @@ fn render_actions(
             })),
         });
     }
-    let remove = id.clone();
     secondary.push(MenuEntry::Item(
         MenuItem::new(
             format!("btn-remove-{}", id.0),
@@ -545,20 +714,10 @@ fn render_actions(
         .disabled(!mutable)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.network_more_open = false;
-            if can_change(this.controller.model.read(cx), &remove)
-                && this
-                    .controller
-                    .model
-                    .read(cx)
-                    .store
-                    .instance(&remove)
-                    .is_some()
-            {
-                this.controller.send_command(UserCommand::Remove {
-                    instance: remove.clone(),
-                    forget_profile: true,
-                });
+            if offered_remove.matches_current(this.controller.model.read(cx)) {
+                this.network_confirm = Some(offered_remove.clone());
             }
+            cx.notify();
         })),
     ));
     let menu = menu_flyout(
@@ -626,7 +785,13 @@ fn render_profile(
             }
         }),
     );
+    let name = [&profile.spec.display_name, &profile.spec.network_name]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or(&id.0)
+        .clone();
     let target = id.clone();
+    let delete_name = name.clone();
     let delete = action_button(
         SharedString::from(format!("btn-delete-profile-{}", id.0)),
         t!("UI3-detail.network.delete"),
@@ -635,16 +800,16 @@ fn render_profile(
             if editable_profile(this.controller.model.read(cx), &target, local)
                 .is_some_and(|p| p.updated_at == updated_at)
             {
-                this.controller
-                    .send_command(UserCommand::DeleteProfile(target.clone()));
+                this.network_confirm = Some(ConfirmAction::DeleteProfile {
+                    id: target.clone(),
+                    name: delete_name.clone(),
+                    local,
+                    updated_at,
+                });
+                cx.notify();
             }
         }),
     );
-    let name = [&profile.spec.display_name, &profile.spec.network_name]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .unwrap_or(&id.0)
-        .clone();
     let top = div()
         .flex()
         .flex_col()
