@@ -16,6 +16,7 @@ and restates only the rules that are broken most often.
 | Building, checks, worktrees, frozen interfaces, commits | [Development workflow](workflow.md) |
 | Test tiers, CI jobs, privileged runners | [Testing](../testing/README.md) |
 | One crate's surface, boundaries and tests | That crate's `README.md` under `crates/` |
+| Desktop UI copy style and WinUI 3 kit rules | [etd-ui UI copy and component style](../../crates/etd-ui/README.md#ui-copy-and-component-style) |
 
 Start with the [root README](../../README.md#build-from-source) for building and
 [CONTRIBUTING.md](../../CONTRIBUTING.md) for the contribution flow.
@@ -32,6 +33,7 @@ Start with the [root README](../../README.md#build-from-source) for building and
 - Every Windows child process starts with `CREATE_NO_WINDOW`.
 - Privileged tests run in CI or disposable VMs, never on a developer desktop.
 - One commit does one thing; Conventional Commits with the crate name as scope.
+- Desktop UI copy stays Linear/GitHub-style — minimal and restrained, without redundant sentences; prefer compact Fluent controls or badges (`crate::kit`) over verbose status prose.
 
 ## Maintaining these rules
 

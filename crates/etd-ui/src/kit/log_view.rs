@@ -520,9 +520,10 @@ impl Render for LogView {
         let fill = theme::card_fill(cx);
         let stroke = theme::card_stroke(cx);
         let h_handle = base_handle.clone();
-        let v_bar =
-            crate::kit::scroll_bar::vertical_uniform(&SharedString::from("log-v"), &self.scroll);
-        let h_bar = crate::kit::scroll_bar::horizontal(&SharedString::from("log-h"), &base_handle);
+        let v_id = SharedString::from("log-v");
+        let h_id = SharedString::from("log-h");
+        let v_bar = crate::kit::scroll_bar::vertical_uniform_paired(&v_id, &h_id, &self.scroll);
+        let h_bar = crate::kit::scroll_bar::horizontal_paired(&h_id, &v_id, &base_handle);
         let fill_height = self.fill_height;
         let fixed_height = self.fixed_height;
         let build_viewport = move |focus: &gpui_kit::FocusHandle| {
@@ -843,5 +844,126 @@ mod tests {
         .unwrap();
         let after = view.read_with(cx, |v, _| v.scroll.0.borrow().base_handle.offset());
         assert_eq!(after, before.0, "Ctrl+wheel must not move vertical offset");
+    }
+
+    #[gpui_kit::test]
+    fn search_clear_button_resets_matches_and_keeps_focus(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            Bounds, ElementId, WindowBounds, WindowOptions, size, test::TestWindowExt as _,
+        };
+
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(true);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(800.), px(520.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        let mut logs = LogView::new(window, cx);
+                        logs.append(
+                            ["alpha-1", "beta-1", "alpha-2", "beta-2"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, text)| {
+                                    (
+                                        LogLevel::Info,
+                                        LogLine {
+                                            instance_id: "net".into(),
+                                            epoch: 1,
+                                            at_unix_ms: 1_700_000_000_000 + i as i64 * 1000,
+                                            source: LogSource::Host as i32,
+                                            text: text.into(),
+                                        },
+                                    )
+                                }),
+                            cx,
+                        );
+                        logs
+                    })
+                },
+            )
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("log-query", cx);
+            w.input("alpha", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(
+                w.try_find("log-matches").is_some(),
+                "match count should appear after typing query"
+            );
+            assert_ne!(w.find("log-next").disabled(), Some(true));
+        })
+        .unwrap();
+        assert_eq!(view.read_with(cx, |v, _| v.hits.len()), 2);
+
+        // Click the Fluent clear button directly: matches vanish, Next disables,
+        // and the input retains focus so typing continues without re-clicking.
+        cx.update_window(handle, |_, w, cx| {
+            w.click((ElementId::from("log-query"), "clear"), cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(
+                w.try_find("log-matches").is_none(),
+                "match count must disappear after clicking clear"
+            );
+            assert_eq!(
+                w.find("log-next").disabled(),
+                Some(true),
+                "Next match button must disable after clearing query"
+            );
+        })
+        .unwrap();
+        let cleared = view.read_with(cx, |v, cx| {
+            (
+                v.query.clone(),
+                v.hits.len(),
+                v.current_hit,
+                v.search.read(cx).value(),
+            )
+        });
+        assert_eq!(cleared, (String::new(), 0, None, SharedString::default()));
+
+        cx.update_window(handle, |_, w, cx| {
+            w.input("beta", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(
+                w.try_find("log-matches").is_some(),
+                "typing immediately after clear should still reach the focused input"
+            );
+            assert_ne!(w.find("log-next").disabled(), Some(true));
+        })
+        .unwrap();
+        assert_eq!(
+            view.read_with(cx, |v, _| (v.query.clone(), v.hits.len())),
+            (String::from("beta"), 2)
+        );
     }
 }

@@ -1,18 +1,20 @@
 //! A local civil date field. Bounds are inclusive. Choosing a day emits DateSelected.
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    anchored,
-    component::{ActiveTheme as _, Icon, Sizable as _, Size, button::ButtonVariant},
-    deferred, div, px,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathBuilder, Render,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, anchored,
+    base::Button as BaseButton,
+    canvas,
+    component::{ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _},
+    deferred, div, point, px,
 };
 use jiff::{Span, civil::Date};
 
 use super::{
     controls::{flyout_surface, light_dismiss_layer, popup_focus},
     motion::{PopupKind, PopupMotion},
-    ui::{BtnStyle, action_button},
+    ui::keyboard_focus,
 };
 use crate::{
     i18n::t,
@@ -174,13 +176,15 @@ impl DatePicker {
         let selected = self.selected == Some(date);
         let today = self.today == date;
         let accent = theme::accent_fill(ControlState::Rest, cx);
+        let accent_hover = theme::accent_fill(ControlState::Hover, cx);
         let hover = theme::subtle_fill_secondary(cx);
+        let pressed = theme::subtle_fill_tertiary(cx);
         let label = if today {
             t!("K4.today", date = date)
         } else {
             date.to_string()
         };
-        let mut day = gpui_kit::base::Button::new((self.id, date.day() as usize))
+        let mut day = BaseButton::new((self.id, date.day() as usize))
             .focusable(false)
             .accessibility_label(label)
             .disabled(!enabled)
@@ -190,35 +194,44 @@ impl DatePicker {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded_full()
+            .text_size(px(14.))
             .child(date.day().to_string());
         if selected && enabled {
-            day = day.bg(accent).text_color(theme::text_on_accent(cx));
+            day = day
+                .bg(accent)
+                .text_color(theme::text_on_accent(cx))
+                .hover(move |s| s.bg(accent_hover));
+            if today {
+                day = day.font_semibold().child(
+                    div()
+                        .absolute()
+                        .inset(px(2.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme::text_on_accent(cx)),
+                );
+            }
+        } else if today && enabled {
+            day = day
+                .font_semibold()
+                .text_color(accent)
+                .border_1()
+                .border_color(accent)
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed));
         } else if enabled {
-            day = day.hover(move |s| s.bg(hover));
+            day = day
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed));
         } else {
             day = day.text_color(theme::text_disabled(cx));
         }
         if self.cursor == date {
             day = day
                 .aria_active_descendant()
-                .border_1()
+                .border_2()
                 .border_color(cx.theme().foreground);
-        }
-        if today {
-            day = day.child(
-                div()
-                    .absolute()
-                    .bottom(px(3.))
-                    .w(px(10.))
-                    .h(px(2.))
-                    .rounded(px(1.))
-                    .bg(if selected && enabled {
-                        theme::text_on_accent(cx)
-                    } else {
-                        accent
-                    }),
-            );
         }
         if enabled {
             day = day
@@ -241,10 +254,14 @@ impl DatePicker {
             .flex()
             .items_center()
             .justify_between()
-            .child(title)
+            .pb(px(8.))
+            .border_b_1()
+            .border_color(theme::divider_stroke(cx))
+            .child(div().font_semibold().child(title))
             .child(
                 div()
                     .flex()
+                    .gap(px(2.))
                     .child(self.month_button(false, focus, cx))
                     .child(self.month_button(true, focus, cx)),
             );
@@ -386,25 +403,122 @@ fn month_name(month: i8) -> &'static str {
     }
 }
 
+/// Crisp 14×14 Fluent outline calendar glyph for `CalendarDatePicker`.
+fn calendar_glyph(color: Hsla) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let x = f32::from(bounds.origin.x);
+            let y = f32::from(bounds.origin.y);
+            let mut path = PathBuilder::stroke(px(1.2));
+            // Outer rounded frame (12×10 starting at y+2.5)
+            path.move_to(point(px(x + 1.5), px(y + 3.)));
+            path.line_to(point(px(x + 12.5), px(y + 3.)));
+            path.line_to(point(px(x + 12.5), px(y + 12.5)));
+            path.line_to(point(px(x + 1.5), px(y + 12.5)));
+            path.line_to(point(px(x + 1.5), px(y + 3.)));
+            // Header divider
+            path.move_to(point(px(x + 1.5), px(y + 6.)));
+            path.line_to(point(px(x + 12.5), px(y + 6.)));
+            // Top rings
+            path.move_to(point(px(x + 4.5), px(y + 1.5)));
+            path.line_to(point(px(x + 4.5), px(y + 4.)));
+            path.move_to(point(px(x + 9.5), px(y + 1.5)));
+            path.line_to(point(px(x + 9.5), px(y + 4.)));
+            if let Ok(built) = path.build() {
+                window.paint_path(built, color);
+            }
+        },
+    )
+    .size(px(14.))
+    .flex_shrink_0()
+    .into_any_element()
+}
+
 impl Render for DatePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let disabled = self.min > self.max;
+        let has_value = self.selected.is_some();
         let value = self
             .selected
             .map(|d| d.to_string())
             .unwrap_or_else(|| t!("K4.choose").to_owned());
-        let trigger = action_button(
-            self.id,
-            t!("K4.field", label = &self.label, value = value),
-            BtnStyle::new(ButtonVariant::Secondary, Size::Medium).disabled(self.min > self.max),
-            cx.listener(|this, _, _, cx| {
-                this.show(jiff::ZonedDateTime::now().date());
-                cx.notify();
-            }),
+        let aria_label = t!("K4.field", label = &self.label, value = &value);
+        let fill = theme::control_fill(
+            if disabled {
+                ControlState::Disabled
+            } else {
+                ControlState::Rest
+            },
+            cx,
         );
+        let hover = theme::control_fill(ControlState::Hover, cx);
+        let pressed = theme::control_fill(ControlState::Pressed, cx);
+        let ink = if disabled {
+            theme::text_disabled(cx)
+        } else if has_value {
+            cx.theme().foreground
+        } else {
+            theme::text_secondary(cx)
+        };
+        let glyph_color = if disabled {
+            theme::text_disabled(cx)
+        } else {
+            theme::text_secondary(cx)
+        };
+        let id = self.id;
+        let stroke = theme::control_stroke(cx);
+        let open_cb = cx.listener(|this, _, _, cx| {
+            this.show(jiff::ZonedDateTime::now().date());
+            cx.notify();
+        });
+        let trigger = keyboard_focus(id, move |focus| {
+            let mut field = BaseButton::new(id)
+                .accessibility_label(aria_label)
+                .disabled(disabled)
+                .track_focus(focus)
+                .min_w(px(164.))
+                .h(px(32.))
+                .px(px(12.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(stroke)
+                .bg(fill)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .text_color(ink)
+                .child(div().min_w_0().truncate().child(value))
+                .child(calendar_glyph(glyph_color));
+            if !disabled {
+                field = field
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(pressed))
+                    .on_click(open_cb);
+            }
+            field.into_any_element()
+        });
         div()
             .flex()
             .flex_col()
             .items_start()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(if disabled {
+                        theme::text_disabled(cx)
+                    } else {
+                        cx.theme().foreground
+                    })
+                    .child(self.label.clone()),
+            )
             .child(trigger)
             .child(self.popup(cx))
     }

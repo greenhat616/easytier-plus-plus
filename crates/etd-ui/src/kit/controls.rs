@@ -1377,12 +1377,12 @@ pub fn split_button(
                 .border_1()
                 .border_color(theme::control_stroke(cx))
                 .bg(fill)
-                .overflow_hidden()
                 .flex()
                 .flex_row()
                 .child({
                     let primary = part(SharedString::from(id))
                         .aria_label(SharedString::from(label))
+                        .rounded_l(px(3.))
                         .ps(px(11.), cx)
                         .pe(px(11.), cx)
                         .on_click(on_primary)
@@ -1400,6 +1400,7 @@ pub fn split_button(
                             label = label
                         )))
                         .aria_expanded(open)
+                        .rounded_r(px(3.))
                         .w(px(35.))
                         .on_click(on_secondary)
                         .child(chevron(cx));

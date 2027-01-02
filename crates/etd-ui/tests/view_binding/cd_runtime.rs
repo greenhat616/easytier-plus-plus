@@ -440,7 +440,7 @@ fn shows_saved_and_effective_levels_independently(cx: &mut TestAppContext) {
             w.find("logs-console-levels")
                 .label()
                 .unwrap()
-                .contains("next time")
+                .contains("Next start")
         );
     })
     .unwrap();
@@ -467,7 +467,7 @@ fn shows_saved_and_effective_levels_independently(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
-    h.push_store(s, cx);
+    h.push_store(s.clone(), cx);
     cx.update_window(h.window, |_, w, _| {
         assert!(
             w.find("logs-console-levels")
@@ -475,6 +475,24 @@ fn shows_saved_and_effective_levels_independently(cx: &mut TestAppContext) {
                 .unwrap()
                 .contains("Unknown")
         )
+    })
+    .unwrap();
+    // When saved and active levels match, render a single compact level chip
+    // without the redundant "Next start" badge.
+    s.instances
+        .get_mut(&id())
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap()
+        .effective_console_log_level = Some(KernelLogLevel::Debug as i32);
+    h.push_store(s, cx);
+    cx.update_window(h.window, |_, w, _| {
+        let levels = w.find("logs-console-levels");
+        let label = levels.label().unwrap();
+        assert!(label.contains("Log level") && label.contains("Debug"));
+        assert!(!label.contains("Next start"));
+        assert!(w.try_find("logs-level-next").is_none());
     })
     .unwrap();
 }

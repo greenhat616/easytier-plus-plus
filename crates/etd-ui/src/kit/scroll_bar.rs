@@ -91,6 +91,7 @@ struct DragState {
     offset_origin: f32,
     track_span: f32,
     max_offset: f32,
+    locked_corner: f32,
 }
 
 /// Visual state of the scrollbar at a given instant.
@@ -301,22 +302,41 @@ impl ScrollBarState {
     }
 }
 
-/// Vertical Fluent ScrollBar bound to a [`ScrollHandle`].
+/// Vertical Fluent ScrollBar bound to a [`ScrollHandle`] in a single-axis viewer.
 pub(crate) fn vertical(id: &SharedString, handle: &ScrollHandle) -> AnyElement {
     FluentScrollBar {
         id: SharedString::from(format!("{id}-bar")),
         axis: Axis::Vertical,
         handle: handle.clone(),
+        pair: None,
     }
     .into_any_element()
 }
 
-/// Horizontal Fluent ScrollBar bound to a [`ScrollHandle`].
+/// Horizontal Fluent ScrollBar bound to a [`ScrollHandle`] in a single-axis viewer.
 pub(crate) fn horizontal(id: &SharedString, handle: &ScrollHandle) -> AnyElement {
     FluentScrollBar {
         id: SharedString::from(format!("{id}-bar")),
         axis: Axis::Horizontal,
         handle: handle.clone(),
+        pair: None,
+    }
+    .into_any_element()
+}
+
+/// Horizontal Fluent ScrollBar paired with a perpendicular vertical bar in a 2D
+/// viewer (such as `LogView`); reserves the bottom-right corner only while the
+/// vertical bar is actually overflowing and expanded.
+pub(crate) fn horizontal_paired(
+    id: &SharedString,
+    other_id: &SharedString,
+    handle: &ScrollHandle,
+) -> AnyElement {
+    FluentScrollBar {
+        id: SharedString::from(format!("{id}-bar")),
+        axis: Axis::Horizontal,
+        handle: handle.clone(),
+        pair: Some(SharedString::from(format!("{other_id}-bar-state"))),
     }
     .into_any_element()
 }
@@ -327,11 +347,30 @@ pub(crate) fn vertical_uniform(id: &SharedString, handle: &UniformListScrollHand
     vertical(id, &base)
 }
 
+/// Vertical Fluent ScrollBar for a 2D `uniform_list` paired with a horizontal bar.
+pub(crate) fn vertical_uniform_paired(
+    id: &SharedString,
+    other_id: &SharedString,
+    handle: &UniformListScrollHandle,
+) -> AnyElement {
+    let base = handle.0.borrow().base_handle.clone();
+    FluentScrollBar {
+        id: SharedString::from(format!("{id}-bar")),
+        axis: Axis::Vertical,
+        handle: base,
+        pair: Some(SharedString::from(format!("{other_id}-bar-state"))),
+    }
+    .into_any_element()
+}
+
 #[derive(IntoElement)]
 struct FluentScrollBar {
     id: SharedString,
     axis: Axis,
     handle: ScrollHandle,
+    /// Keyed state ID of the perpendicular scrollbar when both axes are mounted
+    /// in the same viewport (`None` for single-axis viewers).
+    pair: Option<SharedString>,
 }
 
 fn axis_coord(p: Point<Pixels>, axis: Axis) -> f32 {
@@ -504,7 +543,12 @@ fn start_arrow_repeat(
 
 impl RenderOnce for FluentScrollBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, axis, handle } = self;
+        let Self {
+            id,
+            axis,
+            handle,
+            pair,
+        } = self;
         let max_offset = match axis {
             Axis::Vertical => f32::from(handle.max_offset().y),
             Axis::Horizontal => f32::from(handle.max_offset().x),
@@ -512,20 +556,40 @@ impl RenderOnce for FluentScrollBar {
         if max_offset <= 0.5 {
             return div().into_any_element();
         }
-        let both = f32::from(handle.max_offset().x) > 0.5 && f32::from(handle.max_offset().y) > 0.5;
-        let corner = if both { SCROLL_BAR_SIZE } else { 0. };
+        let now = cx.background_executor().now();
+        let reduce_motion = cx.reduce_motion();
+        let state =
+            window.use_keyed_state(SharedString::from(format!("{id}-state")), cx, |_, _| {
+                ScrollBarState::default()
+            });
+        // Lock the junction corner while dragging so a contracting perpendicular
+        // scrollbar cannot shift `track_span` mid-drag.
+        let corner = if let Some(drag) = state.read(cx).dragging {
+            drag.locked_corner
+        } else {
+            let other_overflow = match axis {
+                Axis::Vertical => f32::from(handle.max_offset().x) > 0.5,
+                Axis::Horizontal => f32::from(handle.max_offset().y) > 0.5,
+            };
+            // Only yield the 12 px junction corner when a perpendicular bar is
+            // mounted, actually overflows, and is currently expanded; single-axis
+            // viewers and auto-hidden/collapsed perpendicular bars take 0 px.
+            let other_expanded = pair
+                .as_ref()
+                .filter(|_| other_overflow)
+                .is_some_and(|pair_key| {
+                    let other = window
+                        .use_keyed_state(pair_key.clone(), cx, |_, _| ScrollBarState::default());
+                    other.read(cx).current_visuals(now, reduce_motion).0 > 0.01
+                });
+            if other_expanded { SCROLL_BAR_SIZE } else { 0. }
+        };
         let bounds = handle.bounds();
         let viewport = (axis_extent(bounds, axis) - corner).max(0.);
         if viewport <= 0. {
             return div().into_any_element();
         }
         let offset = axis_coord(handle.offset(), axis);
-        let state =
-            window.use_keyed_state(SharedString::from(format!("{id}-state")), cx, |_, _| {
-                ScrollBarState::default()
-            });
-        let now = cx.background_executor().now();
-        let reduce_motion = cx.reduce_motion();
         let metrics = state.update(cx, |s, _| {
             s.observe_offset(px(offset), now);
             s.snapshot(now, reduce_motion)
@@ -569,29 +633,35 @@ impl RenderOnce for FluentScrollBar {
             base.opacity(base.a * track_alpha)
         };
 
+        let track_interactive = metrics.track_opacity > 0.01 && metrics.bar_opacity > 0.001;
+        let thumb_interactive = metrics.bar_opacity > 0.001;
+
         let make_arrow = |dir: ArrowDir, suffix: &'static str| {
             let st_down = state.clone();
             let st_hover = state.clone();
             let h_down = handle.clone();
-            let el = div()
+            let mut el = div()
                 .id(SharedString::from(format!("{id}-{suffix}")))
                 .test_support()
                 .flex_shrink_0()
-                .on_hover(move |over: &bool, window, cx| {
-                    st_hover.update(cx, |s, _| {
-                        if *over {
-                            s.hovered_arrow = Some(dir);
-                        } else if s.hovered_arrow == Some(dir) {
-                            s.hovered_arrow = None;
-                        }
-                    });
-                    window.refresh();
-                })
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    start_arrow_repeat(st_down.clone(), h_down.clone(), axis, dir, window, cx);
-                })
                 .child(arrow_triangle(axis, dir, arrow_color(dir)));
+            if track_interactive {
+                el = el
+                    .on_hover(move |over: &bool, window, cx| {
+                        st_hover.update(cx, |s, _| {
+                            if *over {
+                                s.hovered_arrow = Some(dir);
+                            } else if s.hovered_arrow == Some(dir) {
+                                s.hovered_arrow = None;
+                            }
+                        });
+                        window.refresh();
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        start_arrow_repeat(st_down.clone(), h_down.clone(), axis, dir, window, cx);
+                    });
+            }
             match axis {
                 Axis::Vertical => el.w(px(SCROLL_BAR_SIZE)).h(px(ARROW_EXTENT)),
                 Axis::Horizontal => el.w(px(ARROW_EXTENT)).h(px(SCROLL_BAR_SIZE)),
@@ -606,15 +676,26 @@ impl RenderOnce for FluentScrollBar {
         let st_global = state.clone();
         let h_global = handle.clone();
 
-        // Global mouse move / up listener for thumb drag and arrow hold release.
+        // Non-blocking hitbox (`HitboxBehavior::Normal`): tracks hover entry/exit
+        // while respecting occluding dialogs/menus above the scrollbar, without
+        // blocking clicks on underlying controls while auto-hidden/collapsed.
         let drag_listener = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, _, window, _| {
+            move |_, hitbox, window, _| {
                 let st_move = st_global.clone();
+                let st_hover_move = st_hover.clone();
                 let h_move = h_global.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
+                    }
+                    let over = hitbox.is_hovered(window);
+                    let was_hovered = st_hover_move.read(cx).hovered;
+                    if over != was_hovered {
+                        let now = cx.background_executor().now();
+                        let rm = cx.reduce_motion();
+                        st_hover_move.update(cx, |s, _| s.set_hovered(over, now, rm));
+                        window.refresh();
                     }
                     let Some(drag) = st_move.read(cx).dragging else {
                         return;
@@ -650,29 +731,37 @@ impl RenderOnce for FluentScrollBar {
         .absolute()
         .inset_0();
 
-        // Thumb element positioned inside the 12 px bar.
+        // Thumb element positioned inside the 12 px bar. When auto-hidden
+        // (`bar_opacity == 0`) it does not intercept `MouseDown`, allowing
+        // clicks on underlying edge controls to pass through cleanly.
         let thumb_el = {
-            let base = div()
+            let mut base = div()
                 .id(SharedString::from(format!("{id}-thumb")))
                 .test_support()
                 .absolute()
                 .rounded(px(thumb_radius))
-                .bg(thumb_color)
-                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    let cur_off = axis_coord(h_drag.offset(), axis);
-                    let now = cx.background_executor().now();
-                    st_drag.update(cx, |s, _| {
-                        s.last_activity = Some(now);
-                        s.dragging = Some(DragState {
-                            pointer_origin: axis_coord(ev.position, axis),
-                            offset_origin: cur_off,
-                            track_span: travel,
-                            max_offset,
+                .bg(thumb_color);
+            if thumb_interactive {
+                base = base.on_mouse_down(
+                    MouseButton::Left,
+                    move |ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let cur_off = axis_coord(h_drag.offset(), axis);
+                        let now = cx.background_executor().now();
+                        st_drag.update(cx, |s, _| {
+                            s.last_activity = Some(now);
+                            s.dragging = Some(DragState {
+                                pointer_origin: axis_coord(ev.position, axis),
+                                offset_origin: cur_off,
+                                track_span: travel,
+                                max_offset,
+                                locked_corner: corner,
+                            });
                         });
-                    });
-                    window.refresh();
-                });
+                        window.refresh();
+                    },
+                );
+            }
             match axis {
                 Axis::Vertical => base
                     .right(px(thumb_inset))
@@ -687,22 +776,26 @@ impl RenderOnce for FluentScrollBar {
             }
         };
 
-        // Track click area between the two arrows: page up/down when clicking
-        // outside the thumb.
+        // Track click area between the two arrows: page up/down only while the
+        // expanded track is visible, so auto-hidden/collapsed strips never
+        // swallow clicks meant for controls near the 12 px edge.
         let bar_origin = axis_coord(bounds.origin, axis);
-        let track_el = div()
-            .id(SharedString::from(format!("{id}-track")))
-            .flex_1()
-            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                let local = axis_coord(ev.position, axis) - bar_origin;
-                let page = (viewport * 0.9).max(LINE_STEP);
-                let delta = if local < thumb_start { page } else { -page };
-                scroll_by(&h_track, axis, delta);
-                let now = cx.background_executor().now();
-                st_track.update(cx, |s, _| s.last_activity = Some(now));
-                window.refresh();
-            });
+        let mut track_el = div().id(SharedString::from(format!("{id}-track"))).flex_1();
+        if track_interactive {
+            track_el = track_el.on_mouse_down(
+                MouseButton::Left,
+                move |ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let local = axis_coord(ev.position, axis) - bar_origin;
+                    let page = (viewport * 0.9).max(LINE_STEP);
+                    let delta = if local < thumb_start { page } else { -page };
+                    scroll_by(&h_track, axis, delta);
+                    let now = cx.background_executor().now();
+                    st_track.update(cx, |s, _| s.last_activity = Some(now));
+                    window.refresh();
+                },
+            );
+        }
 
         let bar = div()
             .id(ElementId::Name(id.clone()))
@@ -711,12 +804,6 @@ impl RenderOnce for FluentScrollBar {
             .rounded(px(SCROLL_BAR_SIZE / 2.))
             .bg(bg_color)
             .flex()
-            .on_hover(move |over: &bool, window, cx| {
-                let now = cx.background_executor().now();
-                let rm = cx.reduce_motion();
-                st_hover.update(cx, |s, _| s.set_hovered(*over, now, rm));
-                window.refresh();
-            })
             .child(drag_listener)
             .child(make_arrow(ArrowDir::Dec, "dec"))
             .child(track_el)
@@ -906,11 +993,223 @@ mod tests {
         cx.update_window(handle, |_, w, cx| {
             w.click("v-box-bar-dec", cx);
             w.render_frame(cx);
+            w.hover("h-box-bar", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
             w.click("h-box-bar-inc", cx);
             w.render_frame(cx);
         })
         .unwrap();
         assert_eq!(view.read_with(cx, |v, _| v.v.offset().y), px(0.));
         assert_eq!(view.read_with(cx, |v, _| v.h.offset().x), px(-LINE_STEP));
+    }
+
+    #[gpui_kit::test]
+    fn auto_hidden_scrollbar_does_not_swallow_edge_clicks(cx: &mut TestAppContext) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        struct EdgeButtonView {
+            scroll: ScrollHandle,
+            clicks: Arc<AtomicUsize>,
+        }
+
+        impl Render for EdgeButtonView {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                scroll_viewer_area(
+                    "edge-scroll",
+                    ScrollSize::Height(180.),
+                    &self.scroll,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id("edge-target")
+                                .test_support()
+                                .flex_shrink_0()
+                                .w_full()
+                                .h(px(48.))
+                                .on_click(move |_, _, _| {
+                                    clicks.fetch_add(1, Ordering::SeqCst);
+                                }),
+                        )
+                        .children((0..20).map(|_| div().flex_shrink_0().h(px(30.)).w_full())),
+                    cx,
+                )
+                .w(px(240.))
+            }
+        }
+
+        let clicks = Arc::new(AtomicUsize::new(0));
+        let clicks_clone = clicks.clone();
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(false);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(300.), px(240.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| EdgeButtonView {
+                        scroll: ScrollHandle::new(),
+                        clicks: clicks_clone,
+                    })
+                },
+            )
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let bar = w.find("edge-scroll-bar").bounds();
+            let target = w.find("edge-target").bounds();
+            // Move to and click directly inside the 12 px right-edge strip
+            // covered by the auto-hidden/unexpanded scrollbar over `edge-target`.
+            let edge_pt = point(bar.center().x, target.center().y);
+            use gpui_kit::test::TestEventExt as _;
+            w.pointer_move(edge_pt, None, cx);
+            w.render_frame(cx);
+            w.pointer_down(edge_pt, MouseButton::Left, cx);
+            w.pointer_up(edge_pt, MouseButton::Left, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(
+            clicks.load(Ordering::SeqCst),
+            1,
+            "auto-hidden scrollbar must not swallow MouseDown on edge controls"
+        );
+        assert_eq!(
+            view.read_with(cx, |v, _| v.scroll.offset().y),
+            px(0.),
+            "auto-hidden scrollbar must not page-scroll on edge click"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn paired_scrollbars_only_reserve_corner_when_perpendicular_bar_is_expanded(
+        cx: &mut TestAppContext,
+    ) {
+        struct TwoAxisView {
+            handle: ScrollHandle,
+        }
+
+        impl Render for TwoAxisView {
+            fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let v_id = SharedString::from("pair-v");
+                let h_id = SharedString::from("pair-h");
+                div()
+                    .id("pair-box")
+                    .test_support()
+                    .relative()
+                    .w(px(240.))
+                    .h(px(180.))
+                    .child(
+                        div()
+                            .id("pair-area")
+                            .size_full()
+                            .overflow_scroll()
+                            .track_scroll(&self.handle)
+                            .child(div().w(px(600.)).h(px(600.))),
+                    )
+                    .child(FluentScrollBar {
+                        id: SharedString::from("pair-v-bar"),
+                        axis: Axis::Vertical,
+                        handle: self.handle.clone(),
+                        pair: Some(SharedString::from("pair-h-bar-state")),
+                    })
+                    .child(horizontal_paired(&h_id, &v_id, &self.handle))
+            }
+        }
+
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(false);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(300.), px(240.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| TwoAxisView {
+                        handle: ScrollHandle::new(),
+                    })
+                },
+            )
+        });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
+        // 1. Hover only horizontal bar -> spans full width (no 12 px right notch).
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.hover("pair-h-bar", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let box_bounds = w.find("pair-box").bounds();
+            let h_bounds = w.find("pair-h-bar").bounds();
+            assert_eq!(
+                h_bounds.right(),
+                box_bounds.right(),
+                "horizontal bar should reach right edge when vertical bar is not expanded"
+            );
+            // Move pointer directly to vertical bar while horizontal is still in 500 ms hold.
+            w.hover("pair-v-bar", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        // 2. After 600 ms on vertical bar, horizontal has contracted? Wait 450 ms first:
+        //    vertical just started expanding while horizontal is still holding -> both yield 12 px.
+        cx.executor().advance_clock(Duration::from_millis(450));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let box_bounds = w.find("pair-box").bounds();
+            let v_bounds = w.find("pair-v-bar").bounds();
+            let h_bounds = w.find("pair-h-bar").bounds();
+            assert_eq!(
+                v_bounds.bottom(),
+                box_bounds.bottom() - px(SCROLL_BAR_SIZE),
+                "vertical bar yields 12 px while horizontal bar is still expanded"
+            );
+            assert_eq!(
+                h_bounds.right(),
+                box_bounds.right() - px(SCROLL_BAR_SIZE),
+                "horizontal bar yields 12 px while vertical bar is expanding"
+            );
+        })
+        .unwrap();
+        // 3. After horizontal finishes contracting (+300 ms), vertical spans full height.
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let box_bounds = w.find("pair-box").bounds();
+            let v_bounds = w.find("pair-v-bar").bounds();
+            assert_eq!(
+                v_bounds.bottom(),
+                box_bounds.bottom(),
+                "vertical bar should reach bottom edge once horizontal bar contracts"
+            );
+        })
+        .unwrap();
     }
 }
