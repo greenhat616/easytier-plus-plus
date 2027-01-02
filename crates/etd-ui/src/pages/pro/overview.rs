@@ -181,9 +181,16 @@ fn address_card(primary: SharedString, note: Option<SharedString>, cx: &App) -> 
                 .children(copy),
         )
         .children(note.map(|note| {
+            // Keep secondary dual-stack addresses (e.g. IPv6 beside primary IPv4)
+            // readable without hard truncation, and expose the full note on hover.
             div()
+                .id("overview-address-note")
+                .test_support()
+                .aria_label(note.clone())
+                .tooltip(crate::kit::feedback::fluent_tooltip(note.clone()))
+                .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY)
+                .w_full()
                 .min_w_0()
-                .truncate()
                 .text_xs()
                 .text_color(crate::theme::text_secondary(cx))
                 .child(note)
@@ -586,6 +593,7 @@ mod tests {
 
         struct AddressCardDemo {
             primary: SharedString,
+            note: SharedString,
             container_width: f32,
         }
         impl Render for AddressCardDemo {
@@ -604,20 +612,26 @@ mod tests {
                         "overview-address",
                         1,
                         252.,
-                        address_card(self.primary.clone(), Some("etd-10794ec2".into()), cx),
+                        address_card(self.primary.clone(), Some(self.note.clone()), cx),
                     ))
             }
         }
 
-        let cases = [
-            ("10.126.126.232/24", 252.0_f32),
-            ("255.255.255.255/32", 252.0_f32),
-            ("2001:1234:5678:9012:1111:2222:33:444/64", 252.0_f32),
-            ("2001:1234:5678:9012:1111:2222:33:444/64", 160.0_f32),
-            ("255.255.255.255/32", 160.0_f32),
+        let long_ipv6 = "2001:1234:5678:9012:1111:2222:33:444/64";
+        let dual_stack_note = format!("etd-10794ec2 · {long_ipv6}");
+        let cases: [(&str, &str, f32); 7] = [
+            ("10.126.126.232/24", "etd-10794ec2", 252.0),
+            ("255.255.255.255/32", "etd-10794ec2", 252.0),
+            (long_ipv6, "etd-10794ec2", 252.0),
+            (long_ipv6, "etd-10794ec2", 160.0),
+            ("255.255.255.255/32", "etd-10794ec2", 160.0),
+            ("10.126.126.232/24", dual_stack_note.as_str(), 252.0),
+            ("10.126.126.232/24", dual_stack_note.as_str(), 160.0),
         ];
 
-        for (addr, width) in cases {
+        for (addr, note_text, width) in cases {
+            let note_owned: SharedString = note_text.to_owned().into();
+            let note_for_window = note_owned.clone();
             let open = cx.update(|cx| {
                 gpui_kit::init(cx);
                 cx.set_reduce_motion(true);
@@ -626,7 +640,7 @@ mod tests {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Default::default(),
-                            size: size(px(360.), px(200.)),
+                            size: size(px(360.), px(240.)),
                         })),
                         ..Default::default()
                     },
@@ -634,6 +648,7 @@ mod tests {
                     move |_, cx| {
                         cx.new(|_| AddressCardDemo {
                             primary: addr.into(),
+                            note: note_for_window,
                             container_width: width,
                         })
                     },
@@ -669,6 +684,19 @@ mod tests {
                     copy_bounds.right() <= card_bounds.right() + px(0.5),
                     "copy button overflowed card at width={width}: copy={copy_bounds:?} card={card_bounds:?}"
                 );
+                let note = window.find("overview-address-note");
+                let note_bounds = note.bounds();
+                assert_eq!(note.label(), Some(note_owned.as_ref()));
+                assert!(
+                    note_bounds.right() <= card_bounds.right() + px(0.5),
+                    "address note overflowed card at width={width}: note={note_bounds:?} card={card_bounds:?}"
+                );
+                if note_owned.contains(long_ipv6) {
+                    assert!(
+                        note_bounds.size.height > px(20.),
+                        "dual-stack note should wrap to keep the secondary IPv6 visible rather than truncating to one line: {note_bounds:?}"
+                    );
+                }
                 window.click("overview-address-copy", cx);
                 window.render_frame(cx);
                 assert_eq!(
