@@ -258,6 +258,12 @@ running professional room does not assume ownership; the lobby explains this
 once. If the app command channel closes, a single persistent shell banner explains
 that new requests cannot be sent and the app must be reopened.
 
+### UI copy and component style
+
+- **Minimal, restrained copy (Linear / GitHub style):** keep labels, headers, and status text concise and direct. Avoid redundant explanatory sentences, filler prose, or repeating the page context in every row.
+- **Controls and badges over verbose prose:** when state can be communicated cleanly by a compact UI control, chip, or badge (for example, showing active vs saved console log levels as compact chips rather than stacked sentences), prefer the UI component over multi-line text.
+- **Kit-only WinUI 3 controls:** build every page and control from `crate::kit` (never instantiate raw `gpui-component` widgets or Lucide icons directly in product UI) and preserve the single-axis wheel rule across all scroll viewers.
+
 ### Languages and the component gallery
 
 The desktop and gallery use the same `rust-i18n` locale as `gpui-component`.

@@ -520,9 +520,10 @@ impl Render for LogView {
         let fill = theme::card_fill(cx);
         let stroke = theme::card_stroke(cx);
         let h_handle = base_handle.clone();
-        let v_bar =
-            crate::kit::scroll_bar::vertical_uniform(&SharedString::from("log-v"), &self.scroll);
-        let h_bar = crate::kit::scroll_bar::horizontal(&SharedString::from("log-h"), &base_handle);
+        let v_id = SharedString::from("log-v");
+        let h_id = SharedString::from("log-h");
+        let v_bar = crate::kit::scroll_bar::vertical_uniform_paired(&v_id, &h_id, &self.scroll);
+        let h_bar = crate::kit::scroll_bar::horizontal_paired(&h_id, &v_id, &base_handle);
         let fill_height = self.fill_height;
         let fixed_height = self.fixed_height;
         let build_viewport = move |focus: &gpui_kit::FocusHandle| {

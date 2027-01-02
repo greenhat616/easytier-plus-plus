@@ -796,6 +796,7 @@ pub fn fluent_input(
 pub(crate) struct FluentInput {
     id: ElementId,
     aria_label: SharedString,
+    role: Option<gpui_kit::Role>,
     state: Entity<InputState>,
     disabled: bool,
     readonly: bool,
@@ -817,6 +818,7 @@ impl FluentInput {
         Self {
             id: id.into(),
             aria_label: aria_label.into(),
+            role: None,
             state: state.clone(),
             disabled: false,
             readonly: false,
@@ -826,6 +828,11 @@ impl FluentInput {
             prefix: None,
             suffix: None,
         }
+    }
+
+    pub(crate) fn role(mut self, role: gpui_kit::Role) -> Self {
+        self.role = Some(role);
+        self
     }
 
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
@@ -879,8 +886,9 @@ impl FluentInput {
         focused: bool,
         cx: &App,
     ) -> AnyElement {
+        let id = self.id;
         let mut input = Input::new(&self.state)
-            .id(self.id)
+            .id(id.clone())
             .aria_label(self.aria_label)
             .disabled(self.disabled)
             .focus_ring(false)
@@ -891,6 +899,9 @@ impl FluentInput {
                 crate::theme::text_control_frame(cx)
             })
             .bg(gpui_kit::transparent_black());
+        if let Some(role) = self.role {
+            input = input.role(role);
+        }
         if let Some((height, color)) = edge {
             // The bottom edge replaces the frame's bottom side.
             input = input.border_b_0().shadow(vec![BoxShadow {
@@ -904,9 +915,6 @@ impl FluentInput {
         if self.readonly {
             input = input.readonly(true);
         }
-        if self.cleanable {
-            input = input.cleanable(true);
-        }
         if self.password {
             input = input.content_type(InputContentType::Password);
             // WinUI shows the RevealButton only while the box has focus and
@@ -914,6 +922,12 @@ impl FluentInput {
             if focused && !self.state.read(cx).value().is_empty() {
                 input = input.suffix(reveal_button(&self.state, self.disabled, cx));
             }
+        } else if self.cleanable
+            && !self.disabled
+            && !self.readonly
+            && !self.state.read(cx).value().is_empty()
+        {
+            input = input.suffix(clear_button(id, &self.state, cx));
         }
         if let Some(prefix) = self.prefix {
             input = input.prefix(prefix);
@@ -929,6 +943,39 @@ impl FluentInput {
         }
         frame.child(input).into_any_element()
     }
+}
+
+/// WinUI TextBox's DeleteButton (`TextBox_themeresources.xaml`): a subtle
+/// 30×24 button with a 12 px `fluent/dismiss.svg` glyph shown when the input
+/// has text. Replaces `gpui-component`'s raw Lucide clear button.
+#[inline(never)]
+fn clear_button(id: ElementId, state: &Entity<InputState>, cx: &App) -> AnyElement {
+    let ink = crate::theme::text_secondary(cx);
+    let hover = crate::theme::subtle_fill_secondary(cx);
+    let pressed = crate::theme::subtle_fill_tertiary(cx);
+    let clear = state.clone();
+    div()
+        .id((id, "clear"))
+        .test_support()
+        .role(gpui_kit::Role::Button)
+        .aria_label(t!("kit.clear"))
+        .w(px(28.))
+        .h(px(24.))
+        .rounded(px(4.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(pressed))
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(move |_, window, cx| {
+            clear.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+            cx.stop_propagation();
+        })
+        .child(super::navigation::glyph("fluent/dismiss.svg", 12., ink))
+        .into_any_element()
 }
 
 /// WinUI PasswordBox's RevealButton (PasswordRevealMode Peek): an eye glyph
@@ -1136,33 +1183,70 @@ struct FluentSwitch {
     on_change: SwitchHandler,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct SwitchPaint {
     track: Hsla,
+    track_hover: Hsla,
+    track_pressed: Hsla,
     border: Hsla,
+    border_hover: Hsla,
+    border_pressed: Hsla,
     thumb: Hsla,
 }
 
+/// WinUI 3 `ToggleSwitch_themeresources.xaml` state ramp: distinct hover and
+/// pressed track colors when enabled, and distinct filled-vs-outlined disabled
+/// treatments for On vs Off.
 fn switch_paint(checked: bool, disabled: bool, cx: &App) -> SwitchPaint {
+    use crate::theme::{self, ControlState};
     let t = cx.theme();
     if disabled {
+        if checked {
+            let track = theme::accent_fill(ControlState::Disabled, cx);
+            return SwitchPaint {
+                track,
+                track_hover: track,
+                track_pressed: track,
+                border: t.transparent,
+                border_hover: t.transparent,
+                border_pressed: t.transparent,
+                thumb: theme::text_on_accent_disabled(cx),
+            };
+        }
+        let border = theme::control_strong_stroke_disabled(cx);
         return SwitchPaint {
-            track: t.secondary,
-            border: t.border,
-            thumb: t.muted_foreground,
+            track: t.transparent,
+            track_hover: t.transparent,
+            track_pressed: t.transparent,
+            border,
+            border_hover: border,
+            border_pressed: border,
+            thumb: theme::text_disabled(cx),
         };
     }
     if checked {
+        let rest = theme::accent_fill(ControlState::Rest, cx);
+        let hover = theme::accent_fill(ControlState::Hover, cx);
+        let pressed = theme::accent_fill(ControlState::Pressed, cx);
         SwitchPaint {
-            track: t.primary,
-            border: t.primary,
+            track: rest,
+            track_hover: hover,
+            track_pressed: pressed,
+            border: rest,
+            border_hover: hover,
+            border_pressed: pressed,
             thumb: t.primary_foreground,
         }
     } else {
+        let border = theme::control_strong_stroke(cx);
         SwitchPaint {
-            track: t.transparent,
-            border: t.muted_foreground,
-            thumb: t.muted_foreground,
+            track: theme::control_alt_fill(ControlState::Rest, cx),
+            track_hover: theme::control_alt_fill(ControlState::Hover, cx),
+            track_pressed: theme::control_alt_fill(ControlState::Pressed, cx),
+            border,
+            border_hover: border,
+            border_pressed: border,
+            thumb: theme::text_secondary(cx),
         }
     }
 }
@@ -1224,7 +1308,7 @@ impl RenderOnce for FluentSwitch {
                     }
                 });
         }
-        let track = SwitchTrack::new((id.clone(), "track"))
+        let mut track = SwitchTrack::new((id.clone(), "track"))
             .checked(checked)
             .disabled(disabled)
             .w(px(40.))
@@ -1243,6 +1327,15 @@ impl RenderOnce for FluentSwitch {
                     .inset_s(thumb_x, cx)
                     .child(thumb),
             );
+        if !disabled {
+            track = track
+                .group_hover(group.clone(), move |s| {
+                    s.bg(paint.track_hover).border_color(paint.border_hover)
+                })
+                .group_active(group.clone(), move |s| {
+                    s.bg(paint.track_pressed).border_color(paint.border_pressed)
+                });
+        }
         let label = self.label;
         let mut switch = BaseSwitch::new(id)
             .track_focus(&focus)
@@ -1547,7 +1640,20 @@ mod tests {
                         contrast(if checked { paint.track } else { t.popover }, paint.thumb) >= 3.,
                         "switch thumb {mode:?} {checked}"
                     );
+                    assert_ne!(
+                        paint.track, paint.track_hover,
+                        "enabled switch hover track should differ from rest ({mode:?} {checked})"
+                    );
+                    assert_ne!(
+                        paint.track_hover, paint.track_pressed,
+                        "enabled switch pressed track should differ from hover ({mode:?} {checked})"
+                    );
                 }
+                assert_ne!(
+                    switch_paint(true, true, cx),
+                    switch_paint(false, true, cx),
+                    "disabled switch must distinguish On vs Off ({mode:?})"
+                );
                 for outline in [false, true] {
                     let mut style =
                         BtnStyle::new(ButtonVariant::Primary, Size::Small).loading(true);

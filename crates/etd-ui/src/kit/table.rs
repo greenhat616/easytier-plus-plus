@@ -944,9 +944,12 @@ impl RenderOnce for LiveTable {
                 let mut scroll_to_external = false;
                 if external_changed {
                     if let Some(target) = &external_selection {
-                        t.selected = ids.iter().position(|id| id == target);
-                        t.reveal_pending.set(false);
-                        scroll_to_external = t.selected.is_some();
+                        let next = ids.iter().position(|id| id == target);
+                        if next != t.selected {
+                            t.selected = next;
+                            t.reveal_pending.set(false);
+                            scroll_to_external = t.selected.is_some();
+                        }
                     } else if let Some(Some(prev)) = &t.last_external_selection
                         && t.selected.and_then(|i| ids.get(i)) == Some(prev)
                     {
@@ -1211,14 +1214,15 @@ impl Render for DataTable {
         let table = scroll_viewer_horizontal(
             format!("{id}-scroll"),
             &self.columns_scroll,
-            div().child(header.min_w(total_width)).child(body),
+            div()
+                .child(header.rounded_t(px(4.)).min_w(total_width))
+                .child(body),
             cx,
         )
         .role(Role::Table)
         .rounded(px(4.))
         .border_1()
-        .border_color(theme::divider_stroke(cx))
-        .overflow_hidden();
+        .border_color(theme::divider_stroke(cx));
         let details = self.selected.and_then(|row| {
             let data = self.rows.get(row)?;
             if data.details.is_empty() {

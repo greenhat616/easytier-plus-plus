@@ -4,12 +4,14 @@ use crate::{
     i18n::{host, t},
     kit::{
         controls::combo_box,
+        feedback::{Status, status_badge},
         layout::{ScrollSize, scroll_handle, scroll_viewer_area},
         log_view::LogView,
         navigation::keyed_selector_bar,
         progress::{empty_state, loading_state},
         ui::{FluentInfoBar, InfoSeverity},
     },
+    theme,
 };
 use etd_app::{
     HostLink,
@@ -19,7 +21,7 @@ use etd_contract::{capability, v1::LogSource};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, RenderOnce, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div,
+    TestSupportExt as _, Window, component::ActiveTheme as _, div, px,
 };
 use std::rc::Rc;
 
@@ -55,41 +57,72 @@ pub(super) fn level_label(raw: Option<i32>) -> &'static str {
         .copied()
         .unwrap_or(t!("CD-ui.unknown"))
 }
-fn levels(target: &LogTarget, store: &etd_app::StateStore) -> Option<AnyElement> {
+fn level_chip(label: &'static str, value: &'static str, cx: &App) -> AnyElement {
+    div()
+        .h(px(24.))
+        .px(px(8.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme::divider_stroke(cx))
+        .bg(theme::card_fill_secondary(cx))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .child(div().text_color(theme::text_secondary(cx)).child(label))
+        .child(div().text_color(cx.theme().foreground).child(value))
+        .into_any_element()
+}
+
+fn levels(target: &LogTarget, store: &etd_app::StateStore, cx: &App) -> Option<AnyElement> {
     let LogTarget::Instance(id) = target else {
         return None;
     };
     let state = etd_app::pro::runtime::console_log_levels(store, id)?;
-    let saved = t!(
-        "CD-ui.saved",
-        level = level_label(state.saved.map(|v| v as i32))
-    );
-    let current = state
+    let saved_value = level_label(state.saved.map(|v| v as i32));
+    let current_value = state
         .effective
         .map_or(t!("CD-ui.unknown"), |v| level_label(Some(v as i32)));
-    let effective = t!("CD-ui.effective", level = current);
-    let note = state.next_start_differs.then(|| t!("CD-ui.next"));
-    Some(
-        div()
-            .id("logs-console-levels")
-            .test_support()
-            .role(Role::Note)
-            .aria_label(
-                [Some(saved.as_str()), Some(effective.as_str()), note]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(". "),
-            )
-            .flex()
-            .flex_col()
-            .gap_1()
-            .text_sm()
-            .child(saved)
-            .child(effective)
-            .children(note)
-            .into_any_element(),
-    )
+    let (aria_label, mut chips) = if !state.next_start_differs && state.effective.is_some() {
+        let aria = format!("{}: {current_value}", t!("CD-ui.log_level"));
+        let chips = vec![level_chip(t!("CD-ui.log_level"), current_value, cx)];
+        (aria, chips)
+    } else {
+        let mut parts = vec![
+            format!("{}: {current_value}", t!("CD-ui.effective")),
+            format!("{}: {saved_value}", t!("CD-ui.saved")),
+        ];
+        let mut chips = vec![
+            level_chip(t!("CD-ui.effective"), current_value, cx),
+            level_chip(t!("CD-ui.saved"), saved_value, cx),
+        ];
+        if state.next_start_differs {
+            parts.push(t!("CD-ui.next").to_owned());
+            chips.push(status_badge(
+                "logs-level-next",
+                Status::Caution,
+                t!("CD-ui.next"),
+                cx,
+            ));
+        }
+        (parts.join(" · "), chips)
+    };
+    let mut row = div()
+        .id("logs-console-levels")
+        .test_support()
+        .role(Role::Note)
+        .aria_label(aria_label)
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2();
+    for chip in chips.drain(..) {
+        row = row.child(chip);
+    }
+    Some(row.into_any_element())
 }
 
 /// A read-only binding to the log buffer and events for the visible target.
@@ -297,13 +330,18 @@ impl Render for LivePage {
                     .items_end()
                     .gap_3()
                     .child(self.source_filter(cx))
+                    .children(levels(
+                        &self.page.target,
+                        &self.page.model.read(cx).store,
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_sm()
+                            .text_color(theme::text_secondary(cx))
                             .child(t!("UI3-logs.limit", limit = LOG_LIMIT)),
                     ),
             )
-            .children(levels(&self.page.target, &self.page.model.read(cx).store))
             .children((key_network && !kernel_source).then(|| {
                 FluentInfoBar::new(
                     "logs-key-network",
