@@ -22,11 +22,12 @@ use gpui_kit::{
 use super::{Gallery, Page, section};
 use crate::kit::{
     controls::{
-        Segment, combo_box, combo_box_disabled, dropdown_button, fluent_checkbox,
-        fluent_radio_group, fluent_slider, flyout, flyout_item, number_box, segmented_control,
-        segmented_header, settings_card, settings_expander, settings_expander_item,
-        settings_section, split_button, toggle_button,
+        RichComboOption, Segment, combo_box, combo_box_disabled, dropdown_button, fluent_checkbox,
+        fluent_radio_group, fluent_slider, flyout, flyout_item, number_box, rich_combo_box,
+        segmented_control, segmented_header, settings_card, settings_card_surface,
+        settings_expander, settings_expander_item, settings_section, split_button, toggle_button,
     },
+    description::{PropertyRow, property_list},
     dialogs::{DialogButtons, DialogResult, content_dialog, flyout_panel, teaching_tip},
     feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
     layout::{card, expander, scroll_viewer, scroll_viewer_horizontal},
@@ -52,6 +53,7 @@ pub(super) enum Popup {
     DropDown,
     Split,
     Combo,
+    RichCombo,
     Menu,
     Context,
     Overflow,
@@ -71,6 +73,7 @@ pub(super) struct DemoState {
     toggled: bool,
     split_color: usize,
     combo: usize,
+    pub(super) rich_combo: usize,
     slider: Entity<SliderState>,
     slider_disabled: Entity<SliderState>,
     number: Entity<InputState>,
@@ -139,6 +142,7 @@ impl DemoState {
             toggled: false,
             split_color: 0,
             combo: 0,
+            rich_combo: 0,
             slider,
             slider_disabled,
             number,
@@ -469,15 +473,11 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
             .max_w(px(1000.))
             .flex()
             .flex_col()
-            .child(
-                div().mt(px(30.)).child(settings_section(
-                    t!("gallery.app_theme"),
-                    card("gallery-theme-card", cx)
-                        .child(crate::kit::ui::theme_menu(cx))
-                        .into_any_element(),
-                    cx,
-                )),
-            )
+            .child(div().mt(px(30.)).child(settings_section(
+                t!("gallery.app_theme"),
+                settings_card_surface("gallery-theme-card", crate::kit::ui::theme_menu(cx), cx),
+                cx,
+            )))
             .child(div().mt(px(30.)).child(settings_section(
                 t!("sample.appearance_behavior"),
                 cards(vec![
@@ -775,6 +775,41 @@ pub(super) fn basic_input_page(
         cx,
     );
 
+    let rich_options = [
+        RichComboOption {
+            title: "atlas".into(),
+            secondary: "192.0.2.10".into(),
+            status: Some(Status::Success),
+            meta: "Direct · 12 ms".into(),
+        },
+        RichComboOption {
+            title: "birch".into(),
+            secondary: "192.0.2.11".into(),
+            status: Some(Status::Informational),
+            meta: "Relayed · 48 ms".into(),
+        },
+        RichComboOption {
+            title: "cedar".into(),
+            secondary: "192.0.2.12".into(),
+            status: Some(Status::Neutral),
+            meta: "Offline".into(),
+        },
+    ];
+    let rich_combo = rich_combo_box(
+        "basic-rich-combo",
+        t!("UI3-detail.network.nodes"),
+        t!("UI3-detail.network.select_instance"),
+        &rich_options,
+        Some(demo.rich_combo),
+        demo.popup == Some(Popup::RichCombo),
+        260.,
+        None,
+        popup_toggle(Popup::RichCombo, cx),
+        select(cx, |d, ix| d.rich_combo = ix),
+        dismiss(cx),
+        cx,
+    );
+
     let slider_value = demo.slider.read(cx).value().end();
     let slider = fluent_slider(
         "basic-slider",
@@ -840,7 +875,7 @@ pub(super) fn basic_input_page(
         ),
         section(
             t!("sample.combobox"),
-            [row(vec![combo, combo_disabled])],
+            [row(vec![combo, combo_disabled, rich_combo])],
             cx,
         ),
         section(
@@ -2920,18 +2955,48 @@ pub(super) fn kit_page(
                 .children((!any).then(|| t!("kit.no_matches")))
                 .into_any_element()
         }
-        Specimen::Description => description_list(
-            "node-description",
-            [
-                (t!("kit.host").into(), "atlas".into()),
-                (
-                    t!("UI3-detail.network.addresses").into(),
-                    "192.0.2.10".into(),
+        Specimen::Description => div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(description_list(
+                "node-description",
+                [
+                    (t!("kit.host").into(), "atlas".into()),
+                    (
+                        t!("UI3-detail.network.addresses").into(),
+                        "192.0.2.10".into(),
+                    ),
+                    (t!("kit.transport").into(), "TCP".into()),
+                ],
+                cx,
+            ))
+            .child(settings_card_surface(
+                "node-property-card",
+                property_list(
+                    "node-property-list",
+                    [
+                        PropertyRow {
+                            label: t!("kit.host").into(),
+                            value: "atlas".into(),
+                            mono: false,
+                        },
+                        PropertyRow {
+                            label: t!("UI3-detail.network.addresses").into(),
+                            value: "192.0.2.10".into(),
+                            mono: true,
+                        },
+                        PropertyRow {
+                            label: t!("kit.transport").into(),
+                            value: "TCP".into(),
+                            mono: true,
+                        },
+                    ],
+                    cx,
                 ),
-                (t!("kit.transport").into(), "TCP".into()),
-            ],
-            cx,
-        ),
+                cx,
+            ))
+            .into_any_element(),
         Specimen::Statistics => div()
             .flex()
             .flex_row()

@@ -335,6 +335,7 @@ impl LogView {
                 let mut row = base
                     .role(Role::ListItem)
                     .tooltip(fluent_tooltip(summary.clone()))
+                    .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY)
                     .aria_label(summary)
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_sm();

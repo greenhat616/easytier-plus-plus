@@ -17,7 +17,8 @@ use crate::{
 use etd_app::pro::vm::{NetworkRow, StatusDot, SystemPage};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
+    SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    base::LogicalStyledExt as _, div, px,
 };
 
 /// A selectable row of the pane.
@@ -295,7 +296,13 @@ fn system_item(
                 div()
                     .relative()
                     .child(glyph)
-                    .child(div().absolute().top(px(-8.)).left(px(8.)).child(badge))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-8.))
+                            .inset_s(px(8.), cx)
+                            .child(badge),
+                    )
                     .into_any_element(),
                 vec![],
             )
@@ -432,9 +439,19 @@ pub(super) fn pane(
             })
         });
         let footer = div()
+            .relative()
             .flex()
             .flex_col()
             .pb_1()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .h(px(1.))
+                    .bg(theme::divider_stroke(cx)),
+            )
             .child(system_item(
                 SystemPage::Agents,
                 active,

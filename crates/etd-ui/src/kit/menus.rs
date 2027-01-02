@@ -169,7 +169,7 @@ pub fn menu_content(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px(11.))
+                .inset_s(px(11.), cx)
                 .flex()
                 .flex_row()
                 .items_center()
@@ -600,6 +600,7 @@ impl RenderOnce for DisabledBarButton {
         let wrap = div()
             .id(SharedString::from(format!("{}-wrap", self.id)))
             .tooltip(crate::kit::feedback::fluent_tooltip(self.reason.clone()))
+            .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY)
             .capture_any_mouse_down(move |event, window, cx| {
                 if event.button == gpui_kit::MouseButton::Left {
                     toggle.update(cx, |s, _| {

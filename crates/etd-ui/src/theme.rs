@@ -286,7 +286,7 @@ fn apply_accent(config: &mut ThemeConfig, ramp: AccentRamp, dark: bool) {
     let base = || hex(ramp.base);
     let hover = || hex(ramp.hover);
     let active = || hex(ramp.active);
-    let foreground = || hex(if dark { 0x141414 } else { 0xFFFFFF });
+    let foreground = || hex(if dark { 0x000000 } else { 0xFFFFFF });
     let c = &mut config.colors;
     c.primary = base();
     c.primary_hover = hover();
@@ -692,7 +692,7 @@ pub(crate) fn contrast(a: u32, b: u32) -> f64 {
 
 #[cfg(any(test, target_os = "windows"))]
 fn readable_accent(ramp: AccentRamp, dark: bool) -> Option<AccentRamp> {
-    let text = if dark { 0x141414 } else { 0xFFFFFF };
+    let text = if dark { 0x000000 } else { 0xFFFFFF };
     let surface = if dark { 0x2B2B2B } else { 0xFFFFFF };
     // Base also serves as link text, so require AA on the content surface.
     // Hover/active fills must keep their button labels readable; their

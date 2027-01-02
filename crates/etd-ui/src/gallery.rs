@@ -2140,6 +2140,57 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn gallery_showcases_rich_combo_property_list_and_settings_card_surface(
+        cx: &mut TestAppContext,
+    ) {
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            cx.set_reduce_motion(true);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(1440.), px(1300.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Gallery::new(window, cx)),
+            )
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            // 1. Settings page uses settings_card_surface for theme card.
+            window.click("gallery-nav-settings", cx);
+            window.render_frame(cx);
+            assert!(window.find("gallery-theme-card").visible());
+
+            // 2. Basic Input page showcases interactive rich_combo_box.
+            window.click("gallery-nav-basic-input", cx);
+            window.render_frame(cx);
+            assert!(window.find("basic-rich-combo").visible());
+            window.click("basic-rich-combo", cx);
+            window.render_frame(cx);
+            window.click("basic-rich-combo-item-1", cx);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).demo.rich_combo, 1);
+            assert!(window.try_find("basic-rich-combo-popup").is_none());
+
+            // 3. Description specimen showcases property_list inside settings_card_surface.
+            window.click("gallery-nav-kit", cx);
+            window.render_frame(cx);
+            window.click("kit-description", cx);
+            window.render_frame(cx);
+            assert!(window.find("node-description").visible());
+            assert!(window.find("node-property-card").visible());
+            assert!(window.find("node-property-list").visible());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn gallery_exercises_controls_without_host(cx: &mut TestAppContext) {
         let open = cx.update(|cx| {
             gpui_kit::init(cx);
