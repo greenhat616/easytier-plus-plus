@@ -47,15 +47,35 @@ pub(crate) enum ConfirmAction {
 }
 
 impl ConfirmAction {
+    fn capture_remove(model: &UiModel, entry: &InstanceEntry) -> Self {
+        Self::RemoveNetwork {
+            id: entry.id.clone(),
+            name: entry.display_name().to_owned(),
+            connection_generation: model.store.connection_generation,
+            stream_id: model.store.negotiated.as_ref().map(|n| n.stream_id.clone()),
+            desired_spec: entry
+                .desired
+                .as_ref()
+                .and_then(|d| d.spec.clone())
+                .map(Box::new),
+            profile_updated_at: model
+                .store
+                .profiles
+                .iter()
+                .find(|p| p.instance_id == entry.id)
+                .map(|p| p.updated_at),
+        }
+    }
+
     pub(crate) fn matches_current(&self, model: &UiModel) -> bool {
         match self {
             Self::RemoveNetwork {
                 id,
+                name,
                 connection_generation,
                 stream_id,
                 desired_spec,
                 profile_updated_at,
-                ..
             } => {
                 model.selected_instance.as_ref() == Some(id)
                     && can_change(model, id)
@@ -67,8 +87,9 @@ impl ConfirmAction {
                         .map(|n| n.stream_id.as_str())
                         == stream_id.as_deref()
                     && model.store.instance(id).is_some_and(|entry| {
-                        entry.desired.as_ref().and_then(|d| d.spec.as_ref())
-                            == desired_spec.as_deref()
+                        entry.display_name() == name.as_str()
+                            && entry.desired.as_ref().and_then(|d| d.spec.as_ref())
+                                == desired_spec.as_deref()
                     })
                     && model
                         .store
@@ -166,7 +187,16 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
     let reclaim = model.store.has_capability(capability::RECLAIM);
     let show_nodes = vm.tabs.contains(&NetworkTab::Nodes);
     let status_detail = render_card_status_detail(&entry, &model.store, cx);
-    let actions = render_actions(&entry, row, mutable, reclaim, view.network_more_open, cx);
+    let offered_remove = ConfirmAction::capture_remove(model, &entry);
+    let actions = render_actions(
+        &entry,
+        row,
+        mutable,
+        reclaim,
+        view.network_more_open,
+        offered_remove,
+        cx,
+    );
     let header = render_header(&entry, row, actions, show_nodes, status_detail, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
     let top = div()
@@ -550,6 +580,7 @@ fn render_actions(
     mutable: bool,
     reclaim: bool,
     open: bool,
+    offered_remove: ConfirmAction,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let mut primary = Vec::new();
@@ -674,8 +705,6 @@ fn render_actions(
             })),
         });
     }
-    let remove = id.clone();
-    let remove_name = row.name.clone();
     secondary.push(MenuEntry::Item(
         MenuItem::new(
             format!("btn-remove-{}", id.0),
@@ -685,30 +714,10 @@ fn render_actions(
         .disabled(!mutable)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.network_more_open = false;
-            let model = this.controller.model.read(cx);
-            if can_change(model, &remove)
-                && let Some(entry) = model.store.instance(&remove)
-            {
-                let confirm = ConfirmAction::RemoveNetwork {
-                    id: remove.clone(),
-                    name: remove_name.clone(),
-                    connection_generation: model.store.connection_generation,
-                    stream_id: model.store.negotiated.as_ref().map(|n| n.stream_id.clone()),
-                    desired_spec: entry
-                        .desired
-                        .as_ref()
-                        .and_then(|d| d.spec.clone())
-                        .map(Box::new),
-                    profile_updated_at: model
-                        .store
-                        .profiles
-                        .iter()
-                        .find(|p| p.instance_id == remove)
-                        .map(|p| p.updated_at),
-                };
-                this.network_confirm = Some(confirm);
-                cx.notify();
+            if offered_remove.matches_current(this.controller.model.read(cx)) {
+                this.network_confirm = Some(offered_remove.clone());
             }
+            cx.notify();
         })),
     ));
     let menu = menu_flyout(

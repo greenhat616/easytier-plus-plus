@@ -1,6 +1,7 @@
-//! Compare the whole draft to its loaded baseline before a portable import can
-//! discard the editor. Only public controls and secret choice metadata enter
-//! the comparison; replacement input entities are never read or retained.
+//! Compare the whole draft to its loaded baseline before a portable import or
+//! navigation can discard the editor. Public controls and secret choice metadata
+//! enter `draft_baseline`; write-only replacement input entities are observed
+//! and checked only for non-emptiness without copying or retaining their values.
 use super::NetworkEditorState;
 use crate::{
     kit::{date_picker::DatePicker, token_input::TokenInput},

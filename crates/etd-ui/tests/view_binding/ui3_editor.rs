@@ -1617,7 +1617,69 @@ fn network_remove_confirmation_revokes_when_same_id_snapshot_changes(cx: &mut Te
     h.push_store(store.clone(), cx);
     h.drain_commands();
 
-    // Open remove confirmation for "Mesh A".
+    // 0. Stale menu listener race: open menu rendered for "Mesh A", replace store under the
+    // same ID with "Mesh B Early" WITHOUT re-rendering, then dispatch mouse down/up directly
+    // to the stale rendered frame's "btn-remove-mesh-a" listener. It must NOT pair "Mesh A"'s
+    // name with "Mesh B Early"'s snapshot or open confirmation.
+    let btn_center = cx
+        .update_window(h.window, |_, w, cx| {
+            w.click("btn-select-instance-mesh-a", cx);
+            w.click("network-commands-mesh-a-more", cx);
+            w.render_frame(cx);
+            w.find("btn-remove-mesh-a").bounds().center()
+        })
+        .unwrap();
+    let mut swapped_before_click = store.clone();
+    let mesh_b_early = make_entry(
+        "mesh-a",
+        "Mesh B Early",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        true,
+    );
+    swapped_before_click
+        .instances
+        .insert(mesh_b_early.id.clone(), mesh_b_early);
+    cx.update_window(h.window, |_, w, cx| {
+        use gpui_kit::{InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent};
+        // Apply new snapshot directly to model WITHOUT re-rendering the window,
+        // simulating async store update arriving between rendered_frame and click dispatch.
+        h.controller.apply_store(swapped_before_click, cx);
+        let _ = w.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: btn_center,
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        let _ = w.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: btn_center,
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(
+            w.try_find("network-delete-confirm-primary").is_none(),
+            "stale menu rendered for Mesh A must not open confirmation against Mesh B snapshot"
+        );
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Remove { .. }))
+    );
+
+    // Restore "Mesh A" and open remove confirmation normally.
+    h.push_store(store.clone(), cx);
     cx.update_window(h.window, |_, w, cx| {
         w.click("btn-select-instance-mesh-a", cx);
         w.click("network-commands-mesh-a-more", cx);
