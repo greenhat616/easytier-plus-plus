@@ -5,7 +5,7 @@ use crate::{
         feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
         layout::{one_axis, scroll_viewer_horizontal},
         theme_transition::{self, DELETE_FADE, Move, RepositionOrigin},
-        ui::keyboard_focus,
+        ui::{focus_visual, keyboard_focus_inset},
     },
     theme,
 };
@@ -1150,7 +1150,7 @@ impl Render for DataTable {
                     this.sort_column(ix);
                     cx.notify();
                 }));
-            header = header.child(keyboard_focus(key, move |f| {
+            header = header.child(keyboard_focus_inset(key, move |f| {
                 button.track_focus(f).into_any_element()
             }));
         }
@@ -1163,66 +1163,83 @@ impl Render for DataTable {
         let row_origin = origin.clone();
         let key_down = cx.listener(Self::key_down);
         let order_len = self.order.len();
-        let body = keyboard_focus(id, move |focus| {
-            let handle = focus.clone();
-            let mut container = div()
-                .id(id)
-                .test_support()
-                .relative()
-                .w_full()
-                .min_w(total_width)
-                .track_focus(focus)
-                .on_key_down(key_down)
-                .child(origin.probe());
-            if flow_mode {
-                container = container.child(FlowRows {
-                    view,
-                    widths,
-                    focus: handle,
-                    origin: row_origin,
-                    count: order_len,
-                });
-            } else {
-                let fence_state = state.clone();
-                container = container
-                    .on_scroll(move |event, window, cx| {
-                        if event.modifiers.control
-                            || fence_state.max_offset_for_scrollbar().y <= px(0.)
-                        {
-                            return;
-                        }
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        if delta.y != px(0.) && delta.y.abs() >= delta.x.abs() {
-                            cx.stop_propagation();
-                        }
-                    })
-                    .child(one_axis(
-                        list(state, move |pos, window, cx| {
-                            let row_origin = row_origin.clone();
-                            view.update(cx, |this, cx| {
-                                this.row(this.order[pos], &widths, &handle, &row_origin, window, cx)
-                            })
+        let body_focus = window
+            .use_keyed_state(
+                (gpui_kit::ElementId::from(id), "fluent-tab-focus"),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+        let body_focused = body_focus.is_focused(window);
+        let mut body = div()
+            .id(id)
+            .test_support()
+            .relative()
+            .w_full()
+            .min_w(total_width)
+            .track_focus(&body_focus)
+            .on_key_down(key_down)
+            .child(origin.probe());
+        if flow_mode {
+            body = body.child(FlowRows {
+                view,
+                widths,
+                focus: body_focus,
+                origin: row_origin,
+                count: order_len,
+            });
+        } else {
+            let fence_state = state.clone();
+            body = body
+                .on_scroll(move |event, window, cx| {
+                    if event.modifiers.control || fence_state.max_offset_for_scrollbar().y <= px(0.)
+                    {
+                        return;
+                    }
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    if delta.y != px(0.) && delta.y.abs() >= delta.x.abs() {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(one_axis(
+                    list(state, move |pos, window, cx| {
+                        let row_origin = row_origin.clone();
+                        view.update(cx, |this, cx| {
+                            this.row(
+                                this.order[pos],
+                                &widths,
+                                &body_focus,
+                                &row_origin,
+                                window,
+                                cx,
+                            )
                         })
-                        .with_sizing_behavior(ListSizingBehavior::Infer)
-                        .w_full()
-                        .max_h(height),
-                    ))
-                    .child(table_list_wheel_guard(columns_scroll));
-            }
-            container.into_any_element()
-        });
-        let table = scroll_viewer_horizontal(
-            format!("{id}-scroll"),
-            &self.columns_scroll,
-            div()
-                .child(header.rounded_t(px(4.)).min_w(total_width))
-                .child(body),
-            cx,
-        )
-        .role(Role::Table)
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme::divider_stroke(cx));
+                    })
+                    .with_sizing_behavior(ListSizingBehavior::Infer)
+                    .w_full()
+                    .max_h(height),
+                ))
+                .child(table_list_wheel_guard(columns_scroll));
+        }
+        let table = div()
+            .relative()
+            .w_full()
+            .child(
+                scroll_viewer_horizontal(
+                    format!("{id}-scroll"),
+                    &self.columns_scroll,
+                    div()
+                        .child(header.rounded_t(px(4.)).min_w(total_width))
+                        .child(body),
+                    cx,
+                )
+                .role(Role::Table)
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::divider_stroke(cx)),
+            )
+            .children(focus_visual(body_focused, window, cx));
         let details = self.selected.and_then(|row| {
             let data = self.rows.get(row)?;
             if data.details.is_empty() {
@@ -2344,5 +2361,233 @@ mod tests {
             view.read_with(cx, |v, _| v.outer.offset().y) < px(0.),
             "outer page should scroll when table does not overflow vertically"
         );
+    }
+
+    #[gpui_kit::test]
+    fn table_focus_rings_stay_unclipped_on_headers_and_body_across_scroll(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{Bounds, WindowBounds, WindowOptions, size, test::TestWindowExt as _};
+
+        struct Host {
+            narrow: gpui_kit::Entity<DataTable>,
+            wide: gpui_kit::Entity<DataTable>,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .p(px(16.))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .child(self.narrow.clone())
+                    .child(self.wide.clone())
+            }
+        }
+
+        let narrow_cols = vec![
+            Column {
+                label: "Name".into(),
+                width: px(160.),
+            },
+            Column {
+                label: "Status".into(),
+                width: px(120.),
+            },
+        ];
+        let wide_cols = vec![
+            Column {
+                label: "First".into(),
+                width: px(180.),
+            },
+            Column {
+                label: "Middle".into(),
+                width: px(220.),
+            },
+            Column {
+                label: "Extra".into(),
+                width: px(220.),
+            },
+            Column {
+                label: "Last".into(),
+                width: px(180.),
+            },
+        ];
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(true);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(460.), px(520.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    let narrow = cx.new(|_| {
+                        DataTable::new(
+                            "narrow-tbl",
+                            narrow_cols,
+                            vec![Row {
+                                cells: vec!["alpha".into(), "up".into()],
+                                details: vec![],
+                            }],
+                            px(120.),
+                        )
+                    });
+                    let wide = cx.new(|_| {
+                        DataTable::new(
+                            "wide-tbl",
+                            wide_cols,
+                            vec![Row {
+                                cells: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+                                details: vec![],
+                            }],
+                            px(120.),
+                        )
+                    });
+                    cx.new(|_| Host { narrow, wide })
+                },
+            )
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+
+        let assert_inside = |label: &str, inner: Bounds<Pixels>, outer: Bounds<Pixels>| {
+            assert!(
+                inner.left() >= outer.left()
+                    && inner.right() <= outer.right()
+                    && inner.top() >= outer.top()
+                    && inner.bottom() <= outer.bottom(),
+                "{label}: focus ring {inner:?} exceeds container {outer:?}"
+            );
+        };
+        let assert_outset_3px = |label: &str, ring: Bounds<Pixels>, frame: Bounds<Pixels>| {
+            let eps = px(1.);
+            assert!(
+                (ring.left() - (frame.left() - px(3.))).abs() <= eps
+                    && (ring.right() - (frame.right() + px(3.))).abs() <= eps
+                    && (ring.top() - (frame.top() - px(3.))).abs() <= eps
+                    && (ring.bottom() - (frame.bottom() + px(3.))).abs() <= eps,
+                "{label}: body focus ring {ring:?} must frame viewport {frame:?} at -3px outset"
+            );
+        };
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+
+        // Confirm narrow has no horizontal overflow and wide does overflow.
+        let (narrow_max_x, wide_max_x) = view.read_with(cx, |h, cx| {
+            (
+                h.narrow.read(cx).columns_scroll.max_offset().x,
+                h.wide.read(cx).columns_scroll.max_offset().x,
+            )
+        });
+        assert_eq!(narrow_max_x, px(0.), "narrow table must not overflow X");
+        assert!(
+            wide_max_x > px(100.),
+            "wide table must overflow X: {wide_max_x:?}"
+        );
+
+        // Tab through narrow table: header 0, header 1, body.
+        cx.update_window(handle, |_, w, cx| {
+            w.press("tab", cx);
+            let ring = w.find("fluent-focus-visual").bounds();
+            assert_inside(
+                "narrow first header",
+                ring,
+                w.find("narrow-tbl-column-0").bounds(),
+            );
+            assert_inside(
+                "narrow first header in scroll",
+                ring,
+                w.find("narrow-tbl-scroll").bounds(),
+            );
+
+            w.press("tab", cx);
+            let ring = w.find("fluent-focus-visual").bounds();
+            assert_inside(
+                "narrow last header",
+                ring,
+                w.find("narrow-tbl-column-1").bounds(),
+            );
+            assert_inside(
+                "narrow last header in scroll",
+                ring,
+                w.find("narrow-tbl-scroll").bounds(),
+            );
+
+            w.press("tab", cx);
+            let ring = w.find("fluent-focus-visual").bounds();
+            assert_outset_3px("narrow body", ring, w.find("narrow-tbl-scroll").bounds());
+
+            // Next Tab enters wide table's first header (at scroll x = 0).
+            w.press("tab", cx);
+            let ring = w.find("fluent-focus-visual").bounds();
+            assert_inside(
+                "wide first header",
+                ring,
+                w.find("wide-tbl-column-0").bounds(),
+            );
+            assert_inside(
+                "wide first header in scroll",
+                ring,
+                w.find("wide-tbl-scroll").bounds(),
+            );
+
+            // Advance 3 Tabs to wide table's last header and scroll right end into view.
+            w.press("tab", cx);
+            w.press("tab", cx);
+            w.press("tab", cx);
+        })
+        .unwrap();
+
+        view.update(cx, |h, cx| {
+            h.wide.update(cx, |t, _| {
+                t.columns_scroll.set_offset(point(-wide_max_x, px(0.)));
+            });
+            cx.notify();
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let ring = w.find("fluent-focus-visual").bounds();
+            assert_inside(
+                "wide last header",
+                ring,
+                w.find("wide-tbl-column-3").bounds(),
+            );
+            assert_inside(
+                "wide last header in scroll",
+                ring,
+                w.find("wide-tbl-scroll").bounds(),
+            );
+        })
+        .unwrap();
+
+        // Scroll horizontally to the middle, then Tab into wide table's body:
+        // its focus ring must stay pinned to the outer viewport frame (not scrolled off-screen).
+        view.update(cx, |h, cx| {
+            h.wide.update(cx, |t, _| {
+                t.columns_scroll.set_offset(point(-wide_max_x / 2., px(0.)));
+            });
+            cx.notify();
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.press("tab", cx);
+            let ring = w.find("fluent-focus-visual").bounds();
+            assert_outset_3px(
+                "wide scrolled body",
+                ring,
+                w.find("wide-tbl-scroll").bounds(),
+            );
+        })
+        .unwrap();
     }
 }

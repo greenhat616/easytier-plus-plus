@@ -159,6 +159,7 @@ pub fn keyboard_focus(
         key: key.into(),
         build: Box::new(build),
         fill: false,
+        inset: false,
     }
     .into_any_element()
 }
@@ -171,6 +172,23 @@ pub(crate) fn keyboard_focus_fill(
         key: key.into(),
         build: Box::new(build),
         fill: true,
+        inset: false,
+    }
+    .into_any_element()
+}
+
+/// Like [`keyboard_focus`], but draws the WinUI 3 dual-polarity focus ring
+/// *inside* the element's own bounds so scrollable containers (`overflow_x_scroll`)
+/// never clip the focus ring on leading, trailing, or top edges.
+pub(crate) fn keyboard_focus_inset(
+    key: impl Into<ElementId>,
+    build: impl FnOnce(&FocusHandle) -> AnyElement + 'static,
+) -> AnyElement {
+    KeyboardFocus {
+        key: key.into(),
+        build: Box::new(build),
+        fill: false,
+        inset: true,
     }
     .into_any_element()
 }
@@ -180,6 +198,7 @@ struct KeyboardFocus {
     key: ElementId,
     build: FocusBuilder,
     fill: bool,
+    inset: bool,
 }
 
 impl RenderOnce for KeyboardFocus {
@@ -198,8 +217,12 @@ impl RenderOnce for KeyboardFocus {
         } else {
             base
         };
-        base.child((self.build)(&focus))
-            .children(focus_visual(focused, window, cx))
+        let visual = if self.inset {
+            focus_visual_inset(focused, window, cx)
+        } else {
+            focus_visual(focused, window, cx)
+        };
+        base.child((self.build)(&focus)).children(visual)
     }
 }
 
@@ -227,6 +250,33 @@ pub(crate) fn focus_visual(focused: bool, window: &Window, cx: &App) -> Option<A
                 div()
                     .size_full()
                     .rounded(px(5.))
+                    .border_1()
+                    .border_color(inner),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Inset variant of [`focus_visual`] drawn strictly within the control's
+/// bounds so clipping scroll containers cannot slice off the focus ring.
+pub(crate) fn focus_visual_inset(focused: bool, window: &Window, cx: &App) -> Option<AnyElement> {
+    if !focused || !window.last_input_was_keyboard() {
+        return None;
+    }
+    let (outer, inner) = focus_colors(cx.theme().is_dark());
+    Some(
+        div()
+            .id("fluent-focus-visual")
+            .test_support()
+            .absolute()
+            .inset(px(1.))
+            .rounded(px(3.))
+            .border_2()
+            .border_color(outer)
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(1.))
                     .border_1()
                     .border_color(inner),
             )
@@ -971,7 +1021,10 @@ fn clear_button(id: ElementId, state: &Entity<InputState>, cx: &App) -> AnyEleme
             cx.stop_propagation();
         })
         .on_click(move |_, window, cx| {
-            clear.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+            clear.update(cx, |input, cx| {
+                input.clean(window, cx);
+                input.focus(window, cx);
+            });
             cx.stop_propagation();
         })
         .child(super::navigation::glyph("fluent/dismiss.svg", 12., ink))

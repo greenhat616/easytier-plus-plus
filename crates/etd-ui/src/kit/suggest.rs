@@ -3,23 +3,26 @@
 use crate::{
     i18n::t,
     kit::{
-        controls::{flyout_surface, layer, light_dismiss_layer},
-        layout::{ScrollSize, scroll_handle, scroll_viewer_area},
+        controls::{flyout_surface, layer},
+        layout::{ScrollSize, scroll_viewer_area},
         ui::FluentInput,
     },
     theme::{self, ControlState},
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, anchored,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, anchored,
     base::LogicalStyledExt as _,
     component::{
         ActiveTheme as _,
         input::{InputEvent, InputState},
     },
-    deferred, div, px,
+    deferred, div, point, px,
 };
+
+const SUGGEST_ROW_ESTIMATE: f32 = 36.;
+const SUGGEST_MAX_HEIGHT: f32 = 240.;
 
 pub struct SuggestBox {
     id: &'static str,
@@ -29,6 +32,7 @@ pub struct SuggestBox {
     open: bool,
     highlighted: Option<usize>,
     last_committed: Option<SharedString>,
+    scroll: ScrollHandle,
 }
 
 impl SuggestBox {
@@ -54,6 +58,7 @@ impl SuggestBox {
                         .filter_map(|(i, value)| value.to_lowercase().contains(&query).then_some(i))
                         .collect();
                     this.highlighted = None;
+                    this.scroll.set_offset(point(px(0.), px(0.)));
                     if this.last_committed.as_ref() == Some(&raw) {
                         this.open = false;
                     } else {
@@ -79,11 +84,39 @@ impl SuggestBox {
             open: false,
             highlighted: None,
             last_committed: None,
+            scroll: ScrollHandle::new(),
         }
     }
 
     pub fn value(&self, cx: &App) -> SharedString {
         self.input.read(cx).value()
+    }
+
+    fn reveal_highlighted(&self, pos: usize) {
+        let max_y = f32::from(self.scroll.max_offset().y).max(0.);
+        if max_y <= 0. {
+            return;
+        }
+        let view_h = f32::from(self.scroll.bounds().size.height);
+        let view_h = if view_h > 0. {
+            view_h
+        } else {
+            SUGGEST_MAX_HEIGHT
+        };
+        let top = pos as f32 * SUGGEST_ROW_ESTIMATE;
+        let bottom = top + SUGGEST_ROW_ESTIMATE;
+        let cur = -f32::from(self.scroll.offset().y);
+        let next = if top < cur {
+            top
+        } else if bottom > cur + view_h {
+            bottom - view_h
+        } else {
+            cur
+        };
+        let clamped = next.clamp(0., max_y);
+        if (clamped - cur).abs() > 0.5 {
+            self.scroll.set_offset(point(px(0.), px(-clamped)));
+        }
     }
 
     fn commit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,15 +143,17 @@ impl SuggestBox {
                 if self.matches.is_empty() {
                     return;
                 }
-                if !self.open {
+                let next = if !self.open {
                     self.open = true;
-                    self.highlighted = Some(0);
+                    0
                 } else {
-                    self.highlighted = Some(match self.highlighted {
+                    match self.highlighted {
                         None => 0,
                         Some(pos) => (pos + 1).min(self.matches.len() - 1),
-                    });
-                }
+                    }
+                };
+                self.highlighted = Some(next);
+                self.reveal_highlighted(next);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -126,10 +161,12 @@ impl SuggestBox {
                 if !self.open || self.matches.is_empty() {
                     return;
                 }
-                self.highlighted = Some(match self.highlighted {
+                let next = match self.highlighted {
                     None => self.matches.len() - 1,
                     Some(pos) => pos.saturating_sub(1),
-                });
+                };
+                self.highlighted = Some(next);
+                self.reveal_highlighted(next);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -155,7 +192,7 @@ impl SuggestBox {
 
 impl Render for SuggestBox {
     #[inline(never)]
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input = FluentInput::new(self.id, t!("kit.suggestions"), &self.input)
             .role(Role::EditableComboBox);
         let popup = (self.open && !self.matches.is_empty()).then(|| {
@@ -208,11 +245,10 @@ impl Render for SuggestBox {
                 rows.push(row);
             }
             let scroll_id = SharedString::from(format!("{}-popup-scroll", self.id));
-            let handle = scroll_handle(scroll_id.clone(), window, cx);
             let list = scroll_viewer_area(
                 scroll_id,
-                ScrollSize::Fit(Some(240.)),
-                &handle,
+                ScrollSize::Fit(Some(SUGGEST_MAX_HEIGHT)),
+                &self.scroll,
                 div().py(px(2.)).flex().flex_col().children(rows),
                 cx,
             );
@@ -225,20 +261,16 @@ impl Render for SuggestBox {
                 .min_w(px(220.))
                 .flex()
                 .flex_col()
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                    // Keep input focus alive while interacting with popup items or scrollbar.
+                    cx.stop_propagation();
+                })
                 .child(list);
-            let owner = cx.weak_entity();
-            div()
-                .child(light_dismiss_layer(move |_, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        this.open = false;
-                        this.highlighted = None;
-                        cx.notify();
-                    });
-                }))
-                .child(
-                    deferred(anchored().snap_to_window_with_margin(px(8.)).child(surface))
-                        .with_priority(layer::POPUP),
-                )
+            // Dismiss is handled via `InputEvent::Blur` (triggered when focus
+            // leaves the input to outside controls or background) so clicking
+            // back into the text input is never eaten by a full-window layer.
+            deferred(anchored().snap_to_window_with_margin(px(8.)).child(surface))
+                .with_priority(layer::POPUP)
         });
         div()
             .w_full()
@@ -247,5 +279,87 @@ impl Render for SuggestBox {
             .capture_key_down(cx.listener(Self::key_down))
             .child(input)
             .children(popup)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, size, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn suggest_box_does_not_eat_input_clicks_and_scrolls_long_lists(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let choices: Vec<SharedString> = (0..18).map(|i| format!("node-{i:02}").into()).collect();
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(true);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(500.), px(420.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| SuggestBox::new("sg", choices, window, cx)),
+            )
+        });
+        let (handle, view) = cx.foreground_executor().block_test(open).unwrap();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("sg", cx);
+            w.input("node-", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find(("sg", 0usize)).visible());
+
+            // Clicking back into the input is not intercepted by a dismiss layer.
+            w.click("sg", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find(("sg", 0usize)).visible());
+
+            // Arrow down through the long list advances scroll to follow highlight.
+            for _ in 0..12 {
+                w.press("down", cx);
+            }
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let offset_y = view.read_with(cx, |v, _| v.scroll.offset().y);
+        assert!(
+            offset_y < px(0.),
+            "down arrow past visible rows should scroll popup: {offset_y:?}"
+        );
+
+        cx.update_window(handle, |_, w, cx| {
+            w.press("enter", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(("sg", 0usize)).is_none());
+        })
+        .unwrap();
+        assert_eq!(view.read_with(cx, |v, cx| v.value(cx)), "node-11");
     }
 }

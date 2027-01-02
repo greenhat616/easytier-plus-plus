@@ -91,6 +91,7 @@ struct DragState {
     offset_origin: f32,
     track_span: f32,
     max_offset: f32,
+    locked_corner: f32,
 }
 
 /// Visual state of the scrollbar at a given instant.
@@ -557,32 +558,38 @@ impl RenderOnce for FluentScrollBar {
         }
         let now = cx.background_executor().now();
         let reduce_motion = cx.reduce_motion();
-        let other_overflow = match axis {
-            Axis::Vertical => f32::from(handle.max_offset().x) > 0.5,
-            Axis::Horizontal => f32::from(handle.max_offset().y) > 0.5,
-        };
-        // Only yield the 12 px junction corner when a perpendicular bar is
-        // mounted, actually overflows, and is currently expanded; single-axis
-        // viewers and auto-hidden/collapsed perpendicular bars take 0 px.
-        let other_expanded = pair
-            .as_ref()
-            .filter(|_| other_overflow)
-            .is_some_and(|pair_key| {
-                let other =
-                    window.use_keyed_state(pair_key.clone(), cx, |_, _| ScrollBarState::default());
-                other.read(cx).current_visuals(now, reduce_motion).0 > 0.01
+        let state =
+            window.use_keyed_state(SharedString::from(format!("{id}-state")), cx, |_, _| {
+                ScrollBarState::default()
             });
-        let corner = if other_expanded { SCROLL_BAR_SIZE } else { 0. };
+        // Lock the junction corner while dragging so a contracting perpendicular
+        // scrollbar cannot shift `track_span` mid-drag.
+        let corner = if let Some(drag) = state.read(cx).dragging {
+            drag.locked_corner
+        } else {
+            let other_overflow = match axis {
+                Axis::Vertical => f32::from(handle.max_offset().x) > 0.5,
+                Axis::Horizontal => f32::from(handle.max_offset().y) > 0.5,
+            };
+            // Only yield the 12 px junction corner when a perpendicular bar is
+            // mounted, actually overflows, and is currently expanded; single-axis
+            // viewers and auto-hidden/collapsed perpendicular bars take 0 px.
+            let other_expanded = pair
+                .as_ref()
+                .filter(|_| other_overflow)
+                .is_some_and(|pair_key| {
+                    let other = window
+                        .use_keyed_state(pair_key.clone(), cx, |_, _| ScrollBarState::default());
+                    other.read(cx).current_visuals(now, reduce_motion).0 > 0.01
+                });
+            if other_expanded { SCROLL_BAR_SIZE } else { 0. }
+        };
         let bounds = handle.bounds();
         let viewport = (axis_extent(bounds, axis) - corner).max(0.);
         if viewport <= 0. {
             return div().into_any_element();
         }
         let offset = axis_coord(handle.offset(), axis);
-        let state =
-            window.use_keyed_state(SharedString::from(format!("{id}-state")), cx, |_, _| {
-                ScrollBarState::default()
-            });
         let metrics = state.update(cx, |s, _| {
             s.observe_offset(px(offset), now);
             s.snapshot(now, reduce_motion)
@@ -748,6 +755,7 @@ impl RenderOnce for FluentScrollBar {
                                 offset_origin: cur_off,
                                 track_span: travel,
                                 max_offset,
+                                locked_corner: corner,
                             });
                         });
                         window.refresh();
