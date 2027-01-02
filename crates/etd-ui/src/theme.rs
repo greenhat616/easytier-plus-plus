@@ -377,16 +377,18 @@ pub(crate) fn content_layer_fill(cx: &App) -> Hsla {
     }
 }
 
-/// `CardBackgroundFillColorDefault` (#B3FFFFFF / #0DFFFFFF): cards and
-/// grouped sections sit slightly above the content layer, never below it.
+/// `CardBackgroundFillColorDefault` resolved over `SolidBackgroundFillColorBase`
+/// (`#B3FFFFFF` over `#F3F3F3` -> `#FBFBFB`, `#0DFFFFFF` over `#202020` -> `#2B2B2B`).
+/// Kept opaque (`0xFF`) so GPUI borders and floating-menu drop shadows over cards
+/// composite cleanly on Windows 11 Mica without D3D11/DWM low-alpha halo artifacts.
 pub(crate) fn card_fill(cx: &App) -> Hsla {
-    winui_brush(cx, 0xFFFFFFB3, 0xFFFFFF0D)
+    winui_brush(cx, 0xFBFBFBFF, 0x2B2B2BFF)
 }
 
-/// `CardStrokeColorDefault` (#0F000000 / #19000000), also the
-/// NavigationView content grid border.
+/// `CardStrokeColorDefault`: subtle 1 px hairline framing cards and grouped
+/// sections over opaque [`card_fill`] (`#E9E9E9` light, `#222222` dark).
 pub(crate) fn card_stroke(cx: &App) -> Hsla {
-    winui_brush(cx, 0x0000000F, 0x00000019)
+    winui_brush(cx, 0x00000012, 0x00000033)
 }
 
 /// `DividerStrokeColorDefault` (#0F000000 / #15FFFFFF): table outer border,
@@ -428,15 +430,11 @@ pub(crate) fn control_stroke(cx: &App) -> Hsla {
     winui_brush(cx, 0x0000000F, 0xFFFFFF12)
 }
 
-/// The TextBox frame at rest, focused or invalid. WinUI's TextBox sets
-/// `BackgroundSizing="InnerBorderEdge"` (TextBox_themeresources.xaml), so
-/// its `ControlStrokeColorDefault` frame blends with the page behind it;
-/// GPUI paints a border over the element's own fill instead, and the
-/// light fill (#B3FFFFFF) washes the 6 % stroke out (measured #EEEEEE over
-/// #F9F9F9 against WinUI's #EAEAEA). Light uses #13000000, which over the
-/// rest fill on [`content_layer`] gives the same pixel as the WinUI frame.
-/// Dark keeps the token: over the dark fill it already reads at least as
-/// strong as WinUI's frame.
+/// The TextBox top/left/right frame at rest, focused or invalid. `FluentInput`
+/// and `FluentCodeBox` paint this border on an outer `InnerBorderEdge` frame so
+/// it composites over the parent surface instead of stacking on top of the
+/// input's own fill (`ControlStrokeColorDefault` `#12FFFFFF` dark, `#13000000`
+/// light to keep `#E8E8E8` contrast over `#FBFBFB` cards).
 pub(crate) fn text_control_frame(cx: &App) -> Hsla {
     winui_brush(cx, 0x00000013, 0xFFFFFF12)
 }
@@ -456,14 +454,17 @@ pub enum ControlState {
     Disabled,
 }
 
-/// `ControlFillColor{Default,Secondary,Tertiary,Disabled}`: standard
-/// controls (buttons, ComboBox, ToggleButton off, SettingsCard hover/press).
+/// `ControlFillColor{Default,Secondary,Tertiary,Disabled}` pre-composited to
+/// opaque WinUI 3 surface fills (light `#FFFFFF`/`#F6F6F6`/`#ECECEC`/`#F5F5F5`,
+/// dark `#343434`/`#3C3C3C`/`#2D2D2D`/`#2E2E2E`), so standalone controls
+/// (DropDownButton, ComboBox, SplitButton) placed directly on Mica avoid
+/// low-alpha shadow halo artifacts under open flyouts.
 pub fn control_fill(state: ControlState, cx: &App) -> Hsla {
     match state {
-        ControlState::Rest => winui_brush(cx, 0xFFFFFFB3, 0xFFFFFF0F),
-        ControlState::Hover => winui_brush(cx, 0xF9F9F980, 0xFFFFFF15),
-        ControlState::Pressed => winui_brush(cx, 0xF9F9F94D, 0xFFFFFF08),
-        ControlState::Disabled => winui_brush(cx, 0xF9F9F94D, 0xFFFFFF0B),
+        ControlState::Rest => winui_brush(cx, 0xFFFFFFFF, 0x343434FF),
+        ControlState::Hover => winui_brush(cx, 0xF6F6F6FF, 0x3C3C3CFF),
+        ControlState::Pressed => winui_brush(cx, 0xECECECFF, 0x2D2D2DFF),
+        ControlState::Disabled => winui_brush(cx, 0xF5F5F5FF, 0x2E2E2EFF),
     }
 }
 
@@ -509,9 +510,11 @@ pub fn control_solid_fill(cx: &App) -> Hsla {
     winui_brush(cx, 0xFFFFFFFF, 0x454545FF)
 }
 
-/// `CardBackgroundFillColorSecondary` (#80F6F6F6 / #08FFFFFF): expander content.
+/// `CardBackgroundFillColorSecondary` resolved over `SolidBackgroundFillColorBase`
+/// (`#80F6F6F6` over `#F3F3F3` -> `#F5F5F5`, `#08FFFFFF` over `#202020` -> `#272727`).
+/// Kept opaque (`0xFF`) like [`card_fill`] to avoid low-alpha Mica compositing halos.
 pub fn card_fill_secondary(cx: &App) -> Hsla {
-    winui_brush(cx, 0xF6F6F680, 0xFFFFFF08)
+    winui_brush(cx, 0xF5F5F5FF, 0x272727FF)
 }
 
 /// `TextFillColorSecondary` (#9E000000 / #C5FFFFFF): descriptions.
@@ -1224,6 +1227,41 @@ mod tests {
                 let t_background = Theme::global(cx).background;
                 assert_eq!(chrome_fill(cx, t_background), transparent_black());
                 assert_eq!(content_layer_fill(cx), Hsla::from(rgba(layer)));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn card_and_control_fills_are_opaque_and_card_stroke_darkens_card(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install_palette(cx);
+            for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+                apply_theme(appearance, cx);
+                assert_eq!(card_fill(cx).a, 1.0, "card_fill opaque in {appearance:?}");
+                assert_eq!(
+                    card_fill_secondary(cx).a,
+                    1.0,
+                    "card_fill_secondary opaque in {appearance:?}"
+                );
+                for state in [
+                    ControlState::Rest,
+                    ControlState::Hover,
+                    ControlState::Pressed,
+                    ControlState::Disabled,
+                ] {
+                    assert_eq!(
+                        control_fill(state, cx).a,
+                        1.0,
+                        "control_fill {state:?} opaque in {appearance:?}"
+                    );
+                }
+                let card = card_fill(cx).to_rgb();
+                let stroked = card.blend(card_stroke(cx).to_rgb());
+                assert!(
+                    stroked.r < card.r && stroked.g < card.g && stroked.b < card.b,
+                    "card_stroke must darken opaque card_fill in {appearance:?}: card={card:?} stroked={stroked:?}"
+                );
             }
         });
     }

@@ -1206,10 +1206,12 @@ pub fn light_dismiss_layer(on_dismiss: impl Fn(&mut Window, &mut App) + 'static)
 }
 
 /// Bounds a flyout's item list inside a vertical Fluent `ScrollViewer`
-/// (`ComboBoxPopupMaxHeight = 504`, clamped to the viewport).
+/// (`ComboBoxPopupMaxHeight = 504`, clamped to the viewport) and clamps its
+/// width to the viewport minus the 8 px snap margins on each side.
 #[derive(IntoElement)]
 struct FlyoutScrollBody {
     id: ElementId,
+    min_width: f32,
     max_height: f32,
     header: Option<AnyElement>,
     items: Vec<AnyElement>,
@@ -1217,6 +1219,12 @@ struct FlyoutScrollBody {
 
 impl RenderOnce for FlyoutScrollBody {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Clamp outer popup width (body + 2 px flyout_surface border) to viewport
+        // minus 8 px snap margins on each side, while keeping the requested min_width
+        // whenever the viewport has room.
+        let max_outer_w = (f32::from(window.viewport_size().width) - 16.).max(120.);
+        let max_inner_w = (max_outer_w - 2.).max(118.);
+        let min_inner_w = (self.min_width - 2.).max(0.).min(max_inner_w);
         let viewport_cap = (f32::from(window.viewport_size().height) - 48.).max(140.);
         let cap = self.max_height.min(viewport_cap);
         let scroll_id = SharedString::from(format!("{:?}-scroll", self.id));
@@ -1229,6 +1237,8 @@ impl RenderOnce for FlyoutScrollBody {
             cx,
         );
         div()
+            .min_w(px(min_inner_w))
+            .max_w(px(max_inner_w))
             .w_full()
             .flex()
             .flex_col()
@@ -1278,11 +1288,11 @@ pub(crate) fn flyout_bounded(
         .role(Role::Menu)
         .occlude()
         .mt(px(4.))
-        .min_w(px(min_width))
         .flex()
         .flex_col()
         .child(FlyoutScrollBody {
             id,
+            min_width,
             max_height,
             header,
             items,
@@ -1602,22 +1612,15 @@ pub(crate) fn rich_combo_box(
             let (color, _) = crate::kit::feedback::status_colors(st, cx);
             div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
         });
-        let mut row = div()
-            .id(item_id)
-            .test_support()
-            .role(Role::MenuItem)
-            .aria_label(opt.title.clone())
-            .aria_selected(is_selected)
-            .relative()
-            .mx(px(4.))
-            .my(px(2.))
-            .ps(px(14.), cx)
-            .pe(px(11.), cx)
-            .py(px(6.))
-            .rounded(px(4.))
-            .hover(move |s| s.bg(subtle))
-            .active(move |s| s.bg(subtle_pressed))
-            .on_click(move |_, window, cx| on_select(ix, window, cx))
+        let item_aria = if opt.secondary.is_empty() {
+            opt.title.clone()
+        } else {
+            SharedString::from(format!("{} · {}", opt.title, opt.secondary))
+        };
+        let secondary_id = SharedString::from(format!("{item_id}-secondary"));
+        let top_row = div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_row()
             .items_center()
@@ -1627,27 +1630,11 @@ pub(crate) fn rich_combo_box(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .text_color(cx.theme().foreground)
-                            .child(opt.title.clone()),
-                    )
-                    .children((!opt.secondary.is_empty()).then(|| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono.clone())
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(theme::text_secondary(cx))
-                            .child(opt.secondary.clone())
-                    })),
+                    .truncate()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(cx.theme().foreground)
+                    .child(opt.title.clone()),
             )
             .children((dot.is_some() || !opt.meta.is_empty()).then(|| {
                 div()
@@ -1664,6 +1651,44 @@ pub(crate) fn rich_combo_box(
                             .text_color(theme::text_secondary(cx))
                             .child(opt.meta.clone())
                     }))
+            }));
+        let mut row = div()
+            .id(item_id)
+            .test_support()
+            .role(Role::MenuItem)
+            .aria_label(item_aria)
+            .aria_selected(is_selected)
+            .relative()
+            .mx(px(4.))
+            .my(px(2.))
+            .ps(px(14.), cx)
+            .pe(px(11.), cx)
+            .py(px(6.))
+            .rounded(px(4.))
+            .hover(move |s| s.bg(subtle))
+            .active(move |s| s.bg(subtle_pressed))
+            .on_click(move |_, window, cx| on_select(ix, window, cx))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(top_row)
+            .children((!opt.secondary.is_empty()).then(|| {
+                // Full-width second line keeps IPv4/CIDR addresses readable even
+                // in narrow popups; tooltip exposes ultra-long values on hover.
+                div()
+                    .id(secondary_id)
+                    .test_support()
+                    .aria_label(opt.secondary.clone())
+                    .tooltip(crate::kit::feedback::fluent_tooltip(opt.secondary.clone()))
+                    .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY)
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono.clone())
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(theme::text_secondary(cx))
+                    .child(opt.secondary.clone())
             }));
         if is_selected {
             row = row.bg(subtle).child(
@@ -1724,8 +1749,11 @@ pub(crate) fn rich_combo_box(
             div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
         });
         div()
+            .id(SharedString::from(format!("{id}-content")))
+            .test_support()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
@@ -1733,6 +1761,10 @@ pub(crate) fn rich_combo_box(
             .children(dot)
             .child(
                 div()
+                    .id(SharedString::from(format!("{id}-title")))
+                    .test_support()
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
                     .min_w_0()
                     .truncate()
                     .text_size(px(14.))
@@ -1741,8 +1773,14 @@ pub(crate) fn rich_combo_box(
                     .child(opt.title.clone()),
             )
             .children((!opt.secondary.is_empty()).then(|| {
+                // Shrink and truncate the secondary address first when narrow so
+                // the primary peer name stays readable and never invades the chevron.
                 div()
-                    .flex_shrink_0()
+                    .id(SharedString::from(format!("{id}-secondary")))
+                    .test_support()
+                    .flex_shrink(8.0)
+                    .min_w_0()
+                    .truncate()
                     .font_family(mono)
                     .text_size(px(12.))
                     .line_height(px(16.))
@@ -1752,6 +1790,8 @@ pub(crate) fn rich_combo_box(
             .into_any_element()
     } else {
         body(placeholder.clone())
+            .id(SharedString::from(format!("{id}-content")))
+            .test_support()
             .flex_1()
             .min_w_0()
             .truncate()
@@ -1761,7 +1801,11 @@ pub(crate) fn rich_combo_box(
     let aria_val = current
         .map(|opt| opt.title.clone())
         .unwrap_or_else(|| placeholder);
+    let chevron_id = SharedString::from(format!("{id}-chevron"));
     div()
+        .w(px(width))
+        .max_w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .child({
@@ -1772,8 +1816,8 @@ pub(crate) fn rich_combo_box(
                 .aria_label(aria_label)
                 .aria_value(aria_val)
                 .aria_expanded(open)
-                .min_w(px(width))
-                .max_w_full()
+                .w_full()
+                .min_w_0()
                 .h(px(32.))
                 .ps(px(12.), cx)
                 .rounded(px(4.))
@@ -1787,7 +1831,16 @@ pub(crate) fn rich_combo_box(
                 .items_center()
                 .on_click(on_toggle)
                 .child(trigger_content)
-                .child(div().w(px(34.)).flex().justify_center().child(chevron(cx)));
+                .child(
+                    div()
+                        .id(chevron_id)
+                        .test_support()
+                        .flex_shrink_0()
+                        .w(px(34.))
+                        .flex()
+                        .justify_center()
+                        .child(chevron(cx)),
+                );
             keyboard_focus(id, move |focus| field.track_focus(focus).into_any_element())
         })
         .child(menu)
@@ -1810,6 +1863,9 @@ pub fn combo_box_disabled(
     let value = value.into();
     let text = theme::text_disabled(cx);
     div()
+        .w(px(width))
+        .max_w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .items_start()
@@ -1822,7 +1878,8 @@ pub fn combo_box_disabled(
                 .role(Role::ComboBox)
                 .aria_label(header.map(SharedString::from).unwrap_or_else(|| id.clone()))
                 .aria_value(value.clone())
-                .w(px(width))
+                .w_full()
+                .min_w_0()
                 .h(px(32.))
                 .ps(px(12.), cx)
                 .rounded(px(4.))
@@ -1833,11 +1890,14 @@ pub fn combo_box_disabled(
                 .flex_row()
                 .items_center()
                 .child(body(value).flex_1().min_w_0().truncate().text_color(text))
-                .child(div().w(px(38.)).flex().justify_center().child(icon(
-                    "fluent/chevron-down.svg",
-                    12.,
-                    text,
-                ))),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(38.))
+                        .flex()
+                        .justify_center()
+                        .child(icon("fluent/chevron-down.svg", 12., text)),
+                ),
         )
         .into_any_element()
 }
@@ -2031,5 +2091,261 @@ pub(crate) fn step_keys(
         };
         on_step(dir, window, cx);
         cx.stop_propagation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Render, TestAppContext, WindowBounds, WindowOptions,
+        size, test::TestWindowExt as _,
+    };
+
+    #[gpui_kit::test]
+    fn rich_combo_box_truncates_within_narrow_card_header(cx: &mut TestAppContext) {
+        struct NarrowPicker {
+            card_width: f32,
+            open: bool,
+        }
+        impl Render for NarrowPicker {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let options = [RichComboOption {
+                    title: "PublicServer_A632079_TENCENT_CLOUD_SUPER_LONG_HOSTNAME_123456".into(),
+                    secondary: "255.255.255.255/32".into(),
+                    status: Some(crate::kit::feedback::Status::Success),
+                    meta: "Direct · 17.6 ms".into(),
+                }];
+                let toggle = cx.listener(|this, _, _, cx| {
+                    this.open = !this.open;
+                    cx.notify();
+                });
+                let dismiss = cx.entity().downgrade();
+                div()
+                    .id("narrow-card")
+                    .test_support()
+                    .w(px(self.card_width))
+                    .p(px(12.))
+                    .flex()
+                    .flex_col()
+                    .child(rich_combo_box(
+                        "narrow-rich-combo",
+                        "Peer",
+                        "Select peer",
+                        &options,
+                        Some(0),
+                        self.open,
+                        260.,
+                        None,
+                        toggle,
+                        |_, _, _| {},
+                        move |_, cx| {
+                            let _ = dismiss.update(cx, |this, cx| {
+                                this.open = false;
+                                cx.notify();
+                            });
+                        },
+                        cx,
+                    ))
+            }
+        }
+
+        for (window_w, card_w) in [(240.0_f32, 220.0_f32), (240.0_f32, 180.0_f32)] {
+            let open = cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+                crate::theme::install_palette(cx);
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: Default::default(),
+                            size: size(px(window_w), px(260.)),
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_, cx| {
+                        cx.new(|_| NarrowPicker {
+                            card_width: card_w,
+                            open: false,
+                        })
+                    },
+                )
+            });
+            let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let card = window.find("narrow-card").bounds();
+                let picker = window.find("narrow-rich-combo").bounds();
+                let content = window.find("narrow-rich-combo-content").bounds();
+                let title = window.find("narrow-rich-combo-title").bounds();
+                let secondary = window.find("narrow-rich-combo-secondary").bounds();
+                let chevron = window.find("narrow-rich-combo-chevron").bounds();
+                assert!(
+                    picker.right() <= card.right() + px(0.5),
+                    "RichComboBox overflowed card (card_w={card_w}): picker={picker:?} card={card:?}"
+                );
+                assert!(
+                    content.right() <= chevron.left() + px(0.5),
+                    "trigger content collided with chevron (card_w={card_w}): content={content:?} chevron={chevron:?}"
+                );
+                assert!(
+                    title.right() <= chevron.left() + px(0.5)
+                        && secondary.right() <= chevron.left() + px(0.5),
+                    "title/secondary invaded chevron (card_w={card_w}): title={title:?} secondary={secondary:?} chevron={chevron:?}"
+                );
+                assert!(
+                    chevron.right() <= picker.right() + px(0.5),
+                    "chevron overflowed picker (card_w={card_w}): chevron={chevron:?} picker={picker:?}"
+                );
+                assert!(
+                    title.size.width >= px(60.),
+                    "secondary address squeezed title too narrow (card_w={card_w}): title={title:?} secondary={secondary:?}"
+                );
+
+                // Open the dropdown and verify it stays clamped inside the narrow window.
+                window.click("narrow-rich-combo", cx);
+                window.render_frame(cx);
+                let popup = window.find("narrow-rich-combo-popup").bounds();
+                assert!(
+                    popup.left() >= px(0.)
+                        && popup.right() <= px(window_w)
+                        && popup.size.width <= px(window_w - 16. + 0.5),
+                    "open flyout overflowed narrow window ({window_w}px): popup={popup:?}"
+                );
+                let item = window.find("narrow-rich-combo-item-0");
+                assert!(item.visible());
+                assert!(
+                    item.label().unwrap().contains("255.255.255.255/32"),
+                    "open dropdown item aria_label must include full address: {:?}",
+                    item.label()
+                );
+                let item_secondary = window.find("narrow-rich-combo-item-0-secondary");
+                let sec_bounds = item_secondary.bounds();
+                assert_eq!(item_secondary.label(), Some("255.255.255.255/32"));
+                assert!(
+                    sec_bounds.size.width >= px(150.) && sec_bounds.right() <= popup.right(),
+                    "open dropdown address should span full row width for readability: sec={sec_bounds:?} popup={popup:?}"
+                );
+            })
+            .unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn flyout_preserves_min_width_for_short_options_in_wide_window(cx: &mut TestAppContext) {
+        struct ShortMenus {
+            combo_open: bool,
+            rich_open: bool,
+        }
+        impl Render for ShortMenus {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let short_opts = ["A", "B"];
+                let rich_opts = [RichComboOption {
+                    title: "a".into(),
+                    secondary: SharedString::default(),
+                    status: None,
+                    meta: SharedString::default(),
+                }];
+                let toggle_combo = cx.listener(|this, _, _, cx| {
+                    this.combo_open = !this.combo_open;
+                    this.rich_open = false;
+                    cx.notify();
+                });
+                let toggle_rich = cx.listener(|this, _, _, cx| {
+                    this.rich_open = !this.rich_open;
+                    this.combo_open = false;
+                    cx.notify();
+                });
+                let dismiss_c = cx.entity().downgrade();
+                let dismiss_r = cx.entity().downgrade();
+                div()
+                    .p(px(16.))
+                    .flex()
+                    .flex_row()
+                    .gap(px(24.))
+                    .child(combo_box(
+                        "wide-short-combo",
+                        None,
+                        &short_opts,
+                        0,
+                        self.combo_open,
+                        200.,
+                        toggle_combo,
+                        |_, _, _| {},
+                        move |_, cx| {
+                            let _ = dismiss_c.update(cx, |this, cx| {
+                                this.combo_open = false;
+                                cx.notify();
+                            });
+                        },
+                        cx,
+                    ))
+                    .child(rich_combo_box(
+                        "wide-short-rich",
+                        "Peer",
+                        "Select",
+                        &rich_opts,
+                        Some(0),
+                        self.rich_open,
+                        260.,
+                        None,
+                        toggle_rich,
+                        |_, _, _| {},
+                        move |_, cx| {
+                            let _ = dismiss_r.update(cx, |this, cx| {
+                                this.rich_open = false;
+                                cx.notify();
+                            });
+                        },
+                        cx,
+                    ))
+            }
+        }
+
+        let open = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(640.), px(320.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| ShortMenus {
+                        combo_open: false,
+                        rich_open: false,
+                    })
+                },
+            )
+        });
+        let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("wide-short-combo", cx);
+            window.render_frame(cx);
+            let combo_popup = window.find("wide-short-combo-popup").bounds();
+            assert!(
+                combo_popup.size.width >= px(199.5),
+                "ComboBox popup shrank below its 200px min_width: {combo_popup:?}"
+            );
+
+            // Dismiss the open ComboBox overlay first, then open RichComboBox.
+            window.click("wide-short-rich", cx);
+            window.render_frame(cx);
+            window.click("wide-short-rich", cx);
+            window.render_frame(cx);
+            let rich_popup = window.find("wide-short-rich-popup").bounds();
+            assert!(
+                rich_popup.size.width >= px(279.5),
+                "RichComboBox popup shrank below its 280px min_width: {rich_popup:?}"
+            );
+        })
+        .unwrap();
     }
 }

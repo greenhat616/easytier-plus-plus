@@ -75,23 +75,33 @@ impl RenderOnce for FluentCodeBox {
         if matches!(self.style, TextStyle::Code) {
             input = input.font_family(cx.theme().mono_font_family.clone());
         }
-        let mut frame = div()
+        let mut fill_box = div().w_full().rounded_t(px(3.)).rounded_b(px(4.)).bg(fill);
+        if let Some(hover) = hover {
+            fill_box = fill_box.hover(move |s| s.bg(hover));
+        }
+        div()
+            .relative()
             .w_full()
             .rounded(px(4.))
             .border_1()
             .border_b_0()
             .border_color(crate::theme::text_control_frame(cx))
-            .bg(fill)
-            .shadow(vec![BoxShadow {
-                color: edge_color,
-                offset: point(px(0.), -edge_height),
-                blur_radius: px(0.),
-                spread_radius: px(0.),
-                inset: true,
-            }]);
-        if let Some(hover) = hover {
-            frame = frame.hover(move |s| s.bg(hover));
-        }
-        frame.child(input)
+            .child(fill_box.child(input))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-1.))
+                    .left(px(-1.))
+                    .right(px(-1.))
+                    .bottom_0()
+                    .rounded(px(4.))
+                    .shadow(vec![BoxShadow {
+                        color: edge_color,
+                        offset: point(px(0.), -edge_height),
+                        blur_radius: px(0.),
+                        spread_radius: px(0.),
+                        inset: true,
+                    }]),
+            )
     }
 }

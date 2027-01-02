@@ -646,6 +646,7 @@ impl RenderOnce for ConnectionsCard {
         };
 
         let title_group = div()
+            .flex_shrink_0()
             .flex()
             .flex_row()
             .items_center()
@@ -669,6 +670,7 @@ impl RenderOnce for ConnectionsCard {
 
         let header = div()
             .w_full()
+            .min_w_0()
             .flex()
             .flex_row()
             .flex_wrap()

@@ -22,7 +22,8 @@ use etd_contract::{
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::StyledExt as _, div, px,
+    component::{ActiveTheme as _, StyledExt as _},
+    div, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -113,8 +114,11 @@ fn last_exit(entry: &InstanceEntry) -> String {
 
 fn statistic(id: &'static str, order: usize, min_width: f32, card: AnyElement) -> AnyElement {
     div()
-        .min_w(px(min_width))
-        .flex_1()
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
+        .flex_basis(px(min_width))
+        .min_w_0()
+        .max_w_full()
         .child(arrive(
             format!("{id}-entrance"),
             Arrival::Entrance {
@@ -124,6 +128,74 @@ fn statistic(id: &'static str, order: usize, min_width: f32, card: AnyElement) -
             card,
         ))
         .into_any_element()
+}
+
+fn address_card(primary: SharedString, note: Option<SharedString>, cx: &App) -> AnyElement {
+    let title = t!("UI3-detail.network.addresses");
+    let summary = match &note {
+        Some(note) => format!("{title} · {primary} · {note}"),
+        None => format!("{title} · {primary}"),
+    };
+    let has_address = primary.as_ref() != UNKNOWN;
+    let mut value = div()
+        .id("overview-address-value")
+        .test_support()
+        .aria_label(primary.clone())
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(18.))
+        .line_height(px(24.))
+        .font_semibold();
+    if has_address {
+        value = value
+            .tooltip(crate::kit::feedback::fluent_tooltip(primary.clone()))
+            .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY);
+    }
+    let copy = has_address.then(|| {
+        div()
+            .flex_shrink_0()
+            .child(crate::kit::feedback::copy_button(
+                "overview-address-copy",
+                t!("kit.copy_value"),
+                t!("UI3-detail.members.copied"),
+                primary.clone(),
+            ))
+    });
+    let content = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(value.child(primary))
+                .children(copy),
+        )
+        .children(note.map(|note| {
+            // Keep secondary dual-stack addresses (e.g. IPv6 beside primary IPv4)
+            // readable without hard truncation, and expose the full note on hover.
+            div()
+                .id("overview-address-note")
+                .test_support()
+                .aria_label(note.clone())
+                .tooltip(crate::kit::feedback::fluent_tooltip(note.clone()))
+                .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY)
+                .w_full()
+                .min_w_0()
+                .text_xs()
+                .text_color(crate::theme::text_secondary(cx))
+                .child(note)
+        }));
+    stat_card_content("overview-address", title.into(), summary, content, cx)
 }
 
 fn traffic_card(
@@ -256,10 +328,8 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .child(statistic(
             "overview-address",
             1,
-            155.,
-            stat_card_with_note(
-                "overview-address",
-                t!("UI3-detail.network.addresses").into(),
+            252.,
+            address_card(
                 addresses
                     .first()
                     .cloned()
@@ -510,5 +580,132 @@ mod tests {
         );
         assert_eq!(state_time(0, now, true), None);
         assert_eq!(state_time(now + 1000, now, true), None);
+    }
+
+    #[gpui_kit::test]
+    fn address_card_keeps_ipv4_ipv6_and_narrow_parent_on_single_line(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            AppContext as _, Bounds, Render, WindowBounds, WindowOptions, size,
+            test::TestWindowExt as _,
+        };
+
+        struct AddressCardDemo {
+            primary: SharedString,
+            note: SharedString,
+            container_width: f32,
+        }
+        impl Render for AddressCardDemo {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                cx: &mut Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                div()
+                    .id("address-host")
+                    .test_support()
+                    .w(px(self.container_width))
+                    .flex()
+                    .flex_wrap()
+                    .child(statistic(
+                        "overview-address",
+                        1,
+                        252.,
+                        address_card(self.primary.clone(), Some(self.note.clone()), cx),
+                    ))
+            }
+        }
+
+        let long_ipv6 = "2001:1234:5678:9012:1111:2222:33:444/64";
+        let dual_stack_note = format!("etd-10794ec2 · {long_ipv6}");
+        let cases: [(&str, &str, f32); 7] = [
+            ("10.126.126.232/24", "etd-10794ec2", 252.0),
+            ("255.255.255.255/32", "etd-10794ec2", 252.0),
+            (long_ipv6, "etd-10794ec2", 252.0),
+            (long_ipv6, "etd-10794ec2", 160.0),
+            ("255.255.255.255/32", "etd-10794ec2", 160.0),
+            ("10.126.126.232/24", dual_stack_note.as_str(), 252.0),
+            ("10.126.126.232/24", dual_stack_note.as_str(), 160.0),
+        ];
+
+        for (addr, note_text, width) in cases {
+            let note_owned: SharedString = note_text.to_owned().into();
+            let note_for_window = note_owned.clone();
+            let open = cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+                crate::theme::install_palette(cx);
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: Default::default(),
+                            size: size(px(360.), px(240.)),
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_, cx| {
+                        cx.new(|_| AddressCardDemo {
+                            primary: addr.into(),
+                            note: note_for_window,
+                            container_width: width,
+                        })
+                    },
+                )
+            });
+            let (handle, _) = cx.foreground_executor().block_test(open).unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let host = window.find("address-host").bounds();
+                let card = window.find("overview-address");
+                let card_bounds = card.bounds();
+                assert!(
+                    card.label().unwrap().contains(addr),
+                    "card aria_label must keep full address {addr}"
+                );
+                assert!(
+                    card_bounds.right() <= host.right() + px(0.5),
+                    "card overflowed narrow parent (width={width}): card={card_bounds:?} host={host:?}"
+                );
+                let value = window.find("overview-address-value");
+                let value_bounds = value.bounds();
+                assert_eq!(value.label(), Some(addr));
+                assert!(
+                    value_bounds.size.height <= px(28.),
+                    "address {addr} wrapped onto multiple lines at width={width}: {value_bounds:?}"
+                );
+                let copy_bounds = window.find("overview-address-copy").bounds();
+                assert!(
+                    value_bounds.right() <= copy_bounds.left() + px(0.5),
+                    "address value collided with copy button at width={width}: value={value_bounds:?} copy={copy_bounds:?}"
+                );
+                assert!(
+                    copy_bounds.right() <= card_bounds.right() + px(0.5),
+                    "copy button overflowed card at width={width}: copy={copy_bounds:?} card={card_bounds:?}"
+                );
+                let note = window.find("overview-address-note");
+                let note_bounds = note.bounds();
+                assert_eq!(note.label(), Some(note_owned.as_ref()));
+                assert!(
+                    note_bounds.right() <= card_bounds.right() + px(0.5),
+                    "address note overflowed card at width={width}: note={note_bounds:?} card={card_bounds:?}"
+                );
+                if note_owned.contains(long_ipv6) {
+                    assert!(
+                        note_bounds.size.height > px(20.),
+                        "dual-stack note should wrap to keep the secondary IPv6 visible rather than truncating to one line: {note_bounds:?}"
+                    );
+                }
+                window.click("overview-address-copy", cx);
+                window.render_frame(cx);
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(addr.to_owned()),
+                    "copy button must copy the full untruncated address {addr}"
+                );
+            })
+            .unwrap();
+        }
     }
 }
