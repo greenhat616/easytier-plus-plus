@@ -174,7 +174,8 @@ fn traffic_card(
                         .id(SharedString::from(format!("{id}-total")))
                         .test_support()
                         .whitespace_nowrap()
-                        .text_size(px(17.))
+                        .text_size(px(18.))
+                        .line_height(px(24.))
                         .font_semibold()
                         .child(format!("{arrow} {total}")),
                 )

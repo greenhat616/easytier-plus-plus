@@ -641,7 +641,12 @@ fn agent_row(
                     }),
                 ))
             }
-            AgentSkillState::ConflictDir => None,
+            AgentSkillState::ConflictDir => Some(status_badge(
+                SharedString::from(format!("agents-conflict-{}", agent.cli_name())),
+                Status::Caution,
+                t!("agents.badge_conflict"),
+                cx,
+            )),
         }
     };
 
@@ -751,8 +756,8 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .gap_3()
         .child(
             div()
-                .text_size(px(13.))
-                .line_height(px(18.))
+                .text_size(px(14.))
+                .line_height(px(20.))
                 .text_color(theme::text_secondary(cx))
                 .child(t!("agents.subtitle")),
         )

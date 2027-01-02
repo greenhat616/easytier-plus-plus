@@ -13,7 +13,8 @@ use etd_app::ui_prefs::UiMode;
 use etd_contract::{Desired, InstanceId, NetworkSpec, capability};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, TestSupportExt as _, Window,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::{ActiveTheme as _, StyledExt as _},
     div, px,
 };
@@ -465,7 +466,10 @@ fn section_body(
                 .gap_3()
                 .child(
                     div()
-                        .text_lg()
+                        .id("pro-agents-title")
+                        .role(gpui_kit::Role::Heading)
+                        .text_size(px(20.))
+                        .line_height(px(28.))
                         .font_semibold()
                         .child(t!("agents.nav_title")),
                 )
@@ -479,7 +483,10 @@ fn section_body(
                 .gap_3()
                 .child(
                     div()
-                        .text_lg()
+                        .id("pro-settings-title")
+                        .role(gpui_kit::Role::Heading)
+                        .text_size(px(20.))
+                        .line_height(px(28.))
                         .font_semibold()
                         .child(t!("UI2-settings.settings")),
                 )
@@ -529,11 +536,14 @@ fn system_page(title: &'static str, inner: AnyElement, window: &Window) -> AnyEl
         .min_w_0()
         .child(
             div()
+                .id("pro-system-page-title")
+                .role(gpui_kit::Role::Heading)
                 .flex_shrink_0()
                 .px(inset.side)
                 .pt(inset.top)
                 .pb_3()
-                .text_lg()
+                .text_size(px(20.))
+                .line_height(px(28.))
                 .font_semibold()
                 .child(title),
         )

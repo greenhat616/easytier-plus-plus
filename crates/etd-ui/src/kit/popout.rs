@@ -8,6 +8,7 @@ use gpui_kit::{
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
     WindowKind, WindowOptions,
+    base::LogicalStyledExt as _,
     component::{ActiveTheme as _, Icon, Sizable as _, Size},
     div, px, size,
 };
@@ -107,11 +108,14 @@ pub fn title_bar(
     let opacity = if window.is_window_active() { 1. } else { 0.5 };
     let close_red = gpui_kit::rgb(0xC42B1C);
     let close_pressed = gpui_kit::Hsla::from(close_red).opacity(0.9);
+    let close_label: SharedString = close_label.into();
     let close = div()
         .id(SharedString::from(format!("{id}-close")))
         .test_support()
         .role(Role::Button)
-        .aria_label(close_label)
+        .aria_label(close_label.clone())
+        .tooltip(crate::kit::feedback::fluent_tooltip(close_label))
+        .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY)
         .window_control_area(WindowControlArea::Close)
         .flex_shrink_0()
         .w(CAPTION_BUTTON_WIDTH)
@@ -147,7 +151,7 @@ pub fn title_bar(
                 .flex()
                 .flex_row()
                 .items_center()
-                .pl(px(16.))
+                .ps(px(16.), cx)
                 .opacity(opacity)
                 .child(
                     Icon::default()
@@ -158,7 +162,7 @@ pub fn title_bar(
                 )
                 .child(
                     div()
-                        .ml(px(16.))
+                        .ms(px(16.), cx)
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.))

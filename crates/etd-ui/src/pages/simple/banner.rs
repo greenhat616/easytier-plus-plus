@@ -350,12 +350,13 @@ pub(super) fn notice(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
             cx.notify();
         }),
     );
-    Some(
-        FluentInfoBar::new("simple-notice", severity, diagnostic.summary)
-            .details(diagnostic.details)
-            .close(close)
-            .render(cx),
-    )
+    let mut bar = FluentInfoBar::new("simple-notice", severity, diagnostic.summary)
+        .details(diagnostic.details)
+        .close(close);
+    if severity != InfoSeverity::Error {
+        bar = bar.status();
+    }
+    Some(bar.render(cx))
 }
 
 /// Report failures from the out-of-process service installer and session cleaner.

@@ -116,7 +116,7 @@ impl FluentInfoBar {
         let icon = match self.severity {
             InfoSeverity::Informational => "fluent/info-filled.svg",
             InfoSeverity::Success => "fluent/checkmark-circle-filled.svg",
-            InfoSeverity::Warning => "fluent/error-circle-filled.svg",
+            InfoSeverity::Warning => "fluent/warning-filled.svg",
             InfoSeverity::Error => "fluent/dismiss-circle-filled.svg",
         };
         let badge = div()

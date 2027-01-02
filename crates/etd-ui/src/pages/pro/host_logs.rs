@@ -204,6 +204,7 @@ pub(super) fn events(
                 cx,
             )
             .tooltip(fluent_tooltip(label))
+            .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY)
             .child(div().text_xs().text_color(muted).truncate().child(metadata))
             .child(div().text_sm().truncate().child(body))
             .into_any_element()

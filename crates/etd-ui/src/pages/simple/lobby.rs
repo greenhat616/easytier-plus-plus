@@ -115,6 +115,7 @@ pub(crate) fn render(
                 InfoSeverity::Informational,
                 t!("UI2-lobby.service_reconnect"),
             )
+            .status()
             .render(cx),
         );
     }

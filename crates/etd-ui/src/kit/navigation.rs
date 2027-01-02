@@ -293,7 +293,9 @@ impl gpui_kit::RenderOnce for AnimatedNavItem {
             window.refresh();
         });
         if self.compact {
-            item = item.tooltip(crate::kit::feedback::fluent_tooltip(self.label));
+            item = item
+                .tooltip(crate::kit::feedback::fluent_tooltip(self.label))
+                .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY);
         } else {
             item = item.child(
                 div()
@@ -380,7 +382,9 @@ fn nav_item(
         item = item.on_click(move |_, window, cx| on_click(window, cx));
     }
     if compact {
-        item = item.tooltip(crate::kit::feedback::fluent_tooltip(label));
+        item = item
+            .tooltip(crate::kit::feedback::fluent_tooltip(label))
+            .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY);
     } else {
         item = item.child(
             div()
@@ -557,6 +561,7 @@ pub fn nav_view_item_content(
     let item = nav_item_frame(id, name.clone(), 0, selected, true, cx)
         .test_support()
         .tooltip(crate::kit::feedback::fluent_tooltip(name))
+        .tooltip_show_delay(crate::kit::feedback::TOOLTIP_SHOW_DELAY)
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(
             div()
@@ -1399,7 +1404,7 @@ impl gpui_kit::RenderOnce for SelectorBar {
                                 .test_support()
                                 .w(px(SELECTOR_PILL_WIDTH))
                                 .h(px(SELECTOR_PILL_HEIGHT))
-                                .rounded(px(1.))
+                                .rounded(px(1.5))
                                 .bg(accent),
                         )
                 }));
@@ -1423,7 +1428,7 @@ impl gpui_kit::RenderOnce for SelectorBar {
                     .top(px(top))
                     .w(px(width))
                     .h(px(SELECTOR_PILL_HEIGHT))
-                    .rounded(px(1.))
+                    .rounded(px(1.5))
                     .bg(accent),
             );
         }
