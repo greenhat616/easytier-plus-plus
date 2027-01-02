@@ -33,6 +33,10 @@ pub(crate) enum ConfirmAction {
     RemoveNetwork {
         id: InstanceId,
         name: String,
+        connection_generation: Option<u64>,
+        stream_id: Option<String>,
+        desired_spec: Option<Box<etd_contract::NetworkSpec>>,
+        profile_updated_at: Option<jiff::Timestamp>,
     },
     DeleteProfile {
         id: InstanceId,
@@ -40,6 +44,52 @@ pub(crate) enum ConfirmAction {
         local: bool,
         updated_at: jiff::Timestamp,
     },
+}
+
+impl ConfirmAction {
+    pub(crate) fn matches_current(&self, model: &UiModel) -> bool {
+        match self {
+            Self::RemoveNetwork {
+                id,
+                connection_generation,
+                stream_id,
+                desired_spec,
+                profile_updated_at,
+                ..
+            } => {
+                model.selected_instance.as_ref() == Some(id)
+                    && can_change(model, id)
+                    && model.store.connection_generation == *connection_generation
+                    && model
+                        .store
+                        .negotiated
+                        .as_ref()
+                        .map(|n| n.stream_id.as_str())
+                        == stream_id.as_deref()
+                    && model.store.instance(id).is_some_and(|entry| {
+                        entry.desired.as_ref().and_then(|d| d.spec.as_ref())
+                            == desired_spec.as_deref()
+                    })
+                    && model
+                        .store
+                        .profiles
+                        .iter()
+                        .find(|p| &p.instance_id == id)
+                        .map(|p| p.updated_at)
+                        == *profile_updated_at
+            }
+            Self::DeleteProfile {
+                id,
+                local,
+                updated_at,
+                ..
+            } => {
+                model.selected_instance.as_ref() == Some(id)
+                    && editable_profile(model, id, *local)
+                        .is_some_and(|p| p.updated_at == *updated_at)
+            }
+        }
+    }
 }
 
 pub(super) fn selected_entry(model: &UiModel) -> Option<&InstanceEntry> {
@@ -141,7 +191,10 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
 
 #[inline(never)]
 fn render_confirm_dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
-    let pending = view.network_confirm.clone()?;
+    let pending = view
+        .network_confirm
+        .clone()
+        .filter(|p| p.matches_current(view.controller.model.read(cx)))?;
     let (title, body, primary_label) = match &pending {
         ConfirmAction::RemoveNetwork { name, .. } => (
             t!("UI3-detail.network.remove_confirm_title"),
@@ -172,24 +225,15 @@ fn render_confirm_dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<
                 let confirmed = this.network_confirm.take();
                 if result == DialogResult::Primary && confirmed.as_ref() == Some(&pending) {
                     let model = this.controller.model.read(cx);
-                    match &pending {
-                        ConfirmAction::RemoveNetwork { id, .. } => {
-                            if can_change(model, id) && model.store.instance(id).is_some() {
+                    if pending.matches_current(model) {
+                        match &pending {
+                            ConfirmAction::RemoveNetwork { id, .. } => {
                                 this.controller.send_command(UserCommand::Remove {
                                     instance: id.clone(),
                                     forget_profile: true,
                                 });
                             }
-                        }
-                        ConfirmAction::DeleteProfile {
-                            id,
-                            local,
-                            updated_at,
-                            ..
-                        } => {
-                            if editable_profile(model, id, *local)
-                                .is_some_and(|p| p.updated_at == *updated_at)
-                            {
+                            ConfirmAction::DeleteProfile { id, .. } => {
                                 this.controller
                                     .send_command(UserCommand::DeleteProfile(id.clone()));
                             }
@@ -641,19 +685,28 @@ fn render_actions(
         .disabled(!mutable)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.network_more_open = false;
-            if can_change(this.controller.model.read(cx), &remove)
-                && this
-                    .controller
-                    .model
-                    .read(cx)
-                    .store
-                    .instance(&remove)
-                    .is_some()
+            let model = this.controller.model.read(cx);
+            if can_change(model, &remove)
+                && let Some(entry) = model.store.instance(&remove)
             {
-                this.network_confirm = Some(ConfirmAction::RemoveNetwork {
+                let confirm = ConfirmAction::RemoveNetwork {
                     id: remove.clone(),
                     name: remove_name.clone(),
-                });
+                    connection_generation: model.store.connection_generation,
+                    stream_id: model.store.negotiated.as_ref().map(|n| n.stream_id.clone()),
+                    desired_spec: entry
+                        .desired
+                        .as_ref()
+                        .and_then(|d| d.spec.clone())
+                        .map(Box::new),
+                    profile_updated_at: model
+                        .store
+                        .profiles
+                        .iter()
+                        .find(|p| p.instance_id == remove)
+                        .map(|p| p.updated_at),
+                };
+                this.network_confirm = Some(confirm);
                 cx.notify();
             }
         })),

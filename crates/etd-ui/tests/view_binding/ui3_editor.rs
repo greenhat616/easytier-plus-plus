@@ -1393,6 +1393,293 @@ fn destructive_remove_network_and_unsaved_leave_require_confirmation(cx: &mut Te
     );
 }
 
+#[gpui_kit::test]
+fn secret_only_edit_and_tray_or_banner_navigation_require_confirmation(cx: &mut TestAppContext) {
+    use etd_app::tray::TrayEvent;
+    use etd_contract::HostPhase;
+
+    let (tray, _, _) = FakeTray::available();
+    let tray_events = tray.events.clone();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::TUN,
+        capability::RECLAIM,
+        capability::LOGS,
+    ]);
+    store.reclaim.candidates.push(Default::default());
+    let entry = make_entry(
+        "mesh-a",
+        "Mesh A",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        true,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    h.push_store(store.clone(), cx);
+    h.drain_commands();
+
+    // 1. New network: typing ONLY a network secret must still require discard confirmation,
+    // keep the secret on "Keep editing", and scrub it only after confirming "Discard".
+    let secret = etd_app::new_instance_id().0;
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        click_scrolled(w, "network-editor-scroll", "secret-mode-replacement", cx);
+        w.input(&secret, cx);
+        w.render_frame(cx);
+
+        w.click("editor-cancel", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("editor-discard-confirm-primary").visible(),
+            "typing only a secret must trigger discard confirmation"
+        );
+        w.click("editor-discard-confirm-close", cx);
+        w.render_frame(cx);
+        assert!(w.find("network-editor-view").visible());
+        assert_eq!(
+            h.view
+                .read(cx)
+                .editor
+                .secret
+                .replacement()
+                .unwrap()
+                .read(cx)
+                .value()
+                .as_ref(),
+            secret.as_str()
+        );
+    })
+    .unwrap();
+
+    // 2. Tray cleanup click while editing dirty draft must open discard confirmation, not bypass.
+    tray_events
+        .lock()
+        .unwrap()
+        .push_back(TrayEvent::Menu("pro.cleanup".into()));
+    cx.update(|cx| h.controller.poll_tray(cx));
+    cx.run_until_parked();
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            h.controller.model.read(cx).active_section,
+            etd_ui::Section::Editor
+        );
+        assert!(
+            w.find("editor-discard-confirm-primary").visible(),
+            "tray navigation must ask for confirmation instead of silently discarding edits"
+        );
+        w.click("editor-discard-confirm-close", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            h.view
+                .read(cx)
+                .editor
+                .secret
+                .replacement()
+                .unwrap()
+                .read(cx)
+                .value()
+                .as_ref(),
+            secret.as_str()
+        );
+    })
+    .unwrap();
+
+    // 3. Stale target network disappearing while confirm dialog is open must revoke confirmation
+    // without scrubbing the secret or navigating to a missing network ID.
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-select-instance-mesh-a", cx);
+        w.render_frame(cx);
+        assert!(w.find("editor-discard-confirm-primary").visible());
+    })
+    .unwrap();
+    let mut removed = store.clone();
+    removed.instances.clear();
+    h.push_store(removed, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("editor-discard-confirm-primary").is_none());
+        assert_eq!(
+            h.controller.model.read(cx).active_section,
+            etd_ui::Section::Editor
+        );
+        assert_eq!(
+            h.view
+                .read(cx)
+                .editor
+                .secret
+                .replacement()
+                .unwrap()
+                .read(cx)
+                .value()
+                .as_ref(),
+            secret.as_str()
+        );
+    })
+    .unwrap();
+
+    // 4. Banner "Open logs" in Diagnostic phase must also route through discard confirmation.
+    let mut diag = store.clone();
+    diag.phase = HostPhase::DiagnosticOnly;
+    if let Some(n) = &mut diag.negotiated {
+        n.host_phase = HostPhase::DiagnosticOnly;
+    }
+    h.push_store(diag, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("pro-open-host-logs", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            h.controller.model.read(cx).active_section,
+            etd_ui::Section::Editor
+        );
+        assert!(w.find("editor-discard-confirm-primary").visible());
+        w.click("editor-discard-confirm-primary", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            h.controller.model.read(cx).active_section,
+            etd_ui::Section::HostLogs
+        );
+        assert!(
+            h.view
+                .read(cx)
+                .editor
+                .secret
+                .replacement()
+                .is_none_or(|input| input.read(cx).value().is_empty())
+        );
+    })
+    .unwrap();
+
+    // 5. Local save must not treat an unsubmitted secret as saved.
+    let mut offline = etd_app::StateStore::default();
+    let local_id = etd_contract::InstanceId("local-secret-only".into());
+    offline.profiles.push(etd_app::Profile {
+        instance_id: local_id.clone(),
+        spec: etd_contract::NetworkSpec {
+            network_name: "local-room".into(),
+            ..Default::default()
+        },
+        updated_at: Default::default(),
+    });
+    h.push_store(offline.clone(), cx);
+    h.drain_commands();
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-select-instance-local-secret-only", cx);
+        w.click("btn-load-profile-local-secret-only", cx);
+        click_scrolled(w, "network-editor-scroll", "secret-mode-replacement", cx);
+        w.input(&secret, cx);
+        w.click("editor-save-local", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    let req = h
+        .drain_commands()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::SaveProfile { request_id, .. } => Some(request_id),
+            _ => None,
+        })
+        .expect("SaveProfile command");
+    offline.saved_profile_request = Some(req);
+    h.push_store(offline, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("editor-cancel", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("editor-discard-confirm-primary").visible(),
+            "local save must not clear discard confirmation while an unsubmitted secret remains"
+        );
+        w.click("editor-discard-confirm-primary", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("network-editor-view").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn network_remove_confirmation_revokes_when_same_id_snapshot_changes(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let entry = make_entry(
+        "mesh-a",
+        "Mesh A",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        true,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    h.push_store(store.clone(), cx);
+    h.drain_commands();
+
+    // Open remove confirmation for "Mesh A".
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-select-instance-mesh-a", cx);
+        w.click("network-commands-mesh-a-more", cx);
+        w.click("btn-remove-mesh-a", cx);
+        w.render_frame(cx);
+        assert!(w.find("network-delete-confirm-primary").visible());
+    })
+    .unwrap();
+
+    // Replace same ID with a different network config: confirmation must be revoked immediately.
+    let mut changed = store.clone();
+    let replacement = make_entry(
+        "mesh-a",
+        "Mesh B",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        true,
+    );
+    changed
+        .instances
+        .insert(replacement.id.clone(), replacement);
+    h.push_store(changed.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find("network-delete-confirm-primary").is_none(),
+            "changing config under the same ID must revoke stale remove confirmation"
+        );
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Remove { .. }))
+    );
+
+    // Re-open on "Mesh B", then bump connection_generation: must also revoke confirmation.
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("network-commands-mesh-a-more", cx);
+        w.click("btn-remove-mesh-a", cx);
+        w.render_frame(cx);
+        assert!(w.find("network-delete-confirm-primary").visible());
+    })
+    .unwrap();
+    let mut reconnected = changed;
+    reconnected.connection_generation = Some(reconnected.connection_generation.unwrap_or(1) + 1);
+    h.push_store(reconnected, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find("network-delete-confirm-primary").is_none(),
+            "changing connection generation must revoke stale remove confirmation"
+        );
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Remove { .. }))
+    );
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn capture_editor_screenshots() {
     use etd_app::AppBridge;

@@ -717,6 +717,18 @@ pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
         .find(|c| c.direction == dir)
         .map_or(0, |c| c.rules.len());
     let direction = direction_label(dir);
+    let body_text = if count == 1 {
+        t!(
+            "CB-acl.remove_chain_confirm_body_one",
+            direction = direction
+        )
+    } else {
+        t!(
+            "CB-acl.remove_chain_confirm_body",
+            direction = direction,
+            count = count
+        )
+    };
     let weak = cx.entity().downgrade();
     Some(content_dialog(
         "editor-acl-remove-chain-confirm",
@@ -724,11 +736,7 @@ pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
         t!("CB-acl.remove_chain_confirm_title"),
         div()
             .whitespace_normal()
-            .child(t!(
-                "CB-acl.remove_chain_confirm_body",
-                direction = direction,
-                count = count
-            ))
+            .child(body_text)
             .into_any_element(),
         DialogButtons {
             primary: Some(t!("CB-acl.remove_chain")),

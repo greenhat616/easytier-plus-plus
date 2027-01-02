@@ -406,14 +406,18 @@ fn locked(row: &FieldRow, reason: &'static str, view: &MainView, cx: &App) -> An
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
-    let has_host_issue = last_host_issue(view).is_some();
+    let host_issue = last_host_issue(view);
+    let writable_present = view.editor.wireguard.present && can_write(view, cx);
     rows_with_rejection(
         FieldGroup::WireGuard,
         view,
         cx,
         |row, view, rejected, cx| match row.id {
             "vpn_portal" => {
-                if has_host_issue {
+                if writable_present
+                    && locked_reason(row, view, cx).is_none()
+                    && host_issue.is_some()
+                {
                     let _ = rejected.take();
                 }
                 Some(
@@ -428,13 +432,19 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
                 )
             }
             "vpn_portal_listen" => {
-                if has_host_issue {
+                if writable_present
+                    && locked_reason(row, view, cx).is_none()
+                    && host_issue.is_some_and(|i| i.0 == Field::Listen)
+                {
                     let _ = rejected.take();
                 }
                 Some(render_listen(row, view, cx))
             }
             "vpn_portal_clients" => {
-                if has_host_issue {
+                if writable_present
+                    && locked_reason(row, view, cx).is_none()
+                    && host_issue.is_some_and(|i| i.0 == Field::Devices || i.device().is_some())
+                {
                     let _ = rejected.take();
                 }
                 Some(render_devices(row, view, cx))

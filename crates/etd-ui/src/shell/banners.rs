@@ -570,13 +570,21 @@ fn pro_host_hint(
             "pro-open-host-logs",
             t!("UI3-shell.status.open_logs"),
             BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
-            cx.listener(|view, _, _, cx| {
+            cx.listener(|view, _, window, cx| {
                 let model = view.controller.model.read(cx);
                 if verified_snapshot(model)
                     && model.pro_vm().system_pages.contains(&SystemPage::Logs)
                 {
                     view.close_nav_overlay(cx);
-                    view.controller.select_section(Section::HostLogs, cx);
+                    if view.editor_is_current(cx) {
+                        view.request_leave_editor(
+                            super::EditorLeaveTarget::Section(Section::HostLogs),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        view.controller.select_section(Section::HostLogs, cx);
+                    }
                 }
             }),
         )]);

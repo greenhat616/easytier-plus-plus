@@ -32,8 +32,16 @@ use crate::{
 // state publications. The real actor still consults only its fixed SOURCE.
 struct PublicNodesFixture;
 impl Global for PublicNodesFixture {}
+/// Navigation originating outside the main view (for example, from the tray).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ProNavRequest {
+    ShowOnly,
+    Section(Section),
+    Instance(InstanceId),
+}
+
 /// Reveal the selected page when navigation originates outside the window.
-struct ShowProDetail;
+pub(crate) struct ShowProDetail(pub(crate) ProNavRequest);
 impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
 
 /// Destination queued behind the unsaved-changes confirmation dialog while
@@ -99,6 +107,13 @@ impl MainView {
             if let Some(review) = &mut view.purge_review {
                 review.observe(model);
             }
+            if view
+                .network_confirm
+                .as_ref()
+                .is_some_and(|pending| !pending.matches_current(model))
+            {
+                view.network_confirm = None;
+            }
             view.wireguard.reconcile(
                 model,
                 view.controller.pro_page_visible(Section::Instances, cx),
@@ -107,10 +122,27 @@ impl MainView {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&controller.model, |view, _, _: &ShowProDetail, cx| {
-            view.close_nav_overlay(cx);
-            cx.notify();
-        })
+        cx.subscribe_in(
+            &controller.model,
+            window,
+            |view, _, req: &ShowProDetail, window, cx| {
+                view.close_nav_overlay(cx);
+                match &req.0 {
+                    ProNavRequest::ShowOnly => {}
+                    ProNavRequest::Section(section) => {
+                        view.request_leave_editor(EditorLeaveTarget::Section(*section), window, cx);
+                    }
+                    ProNavRequest::Instance(id) => {
+                        view.request_leave_editor(
+                            EditorLeaveTarget::Instance(id.clone()),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
@@ -252,11 +284,25 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor_is_current(cx) && self.editor.has_unsaved_changes(cx) {
+        if self.editor_is_current(cx) && self.editor.has_unsaved_leave_changes(cx) {
             self.editor_leave_confirm = Some(target);
             cx.notify();
         } else {
             self.perform_leave_editor(target, window, cx);
+        }
+    }
+
+    pub(crate) fn leave_target_valid(
+        &self,
+        target: &EditorLeaveTarget,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        let model = self.controller.model.read(cx);
+        match target {
+            EditorLeaveTarget::Cancel => true,
+            EditorLeaveTarget::Section(section) => section.available(&model.pro_vm()),
+            EditorLeaveTarget::Instance(id) => model.has_network(id),
+            EditorLeaveTarget::NewNetwork => self.can_open_editor(cx),
         }
     }
 
@@ -267,6 +313,10 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.editor_leave_confirm = None;
+        if !self.leave_target_valid(&target, cx) {
+            cx.notify();
+            return;
+        }
         match target {
             EditorLeaveTarget::Cancel => self.cancel_editor(window, cx),
             EditorLeaveTarget::Section(section) => {
@@ -567,6 +617,13 @@ impl Render for MainView {
             self.editor_leave_confirm = None;
             self.editor.stop_observing_draft();
         } else {
+            if self
+                .editor_leave_confirm
+                .as_ref()
+                .is_some_and(|target| !self.leave_target_valid(target, cx))
+            {
+                self.editor_leave_confirm = None;
+            }
             self.editor.observe_draft_changes(cx);
             pro::editor::wireguard::observe_host_issue(self, cx);
             pro::editor::transfer::reconcile(self, cx);
@@ -629,13 +686,10 @@ impl Render for MainView {
             self.agents_confirm_replace = None;
         }
         if !self.controller.pro_page_visible(Section::Instances, cx)
-            || self.network_confirm.as_ref().is_some_and(|pending| {
-                let id = match pending {
-                    pro::network::ConfirmAction::RemoveNetwork { id, .. }
-                    | pro::network::ConfirmAction::DeleteProfile { id, .. } => id,
-                };
-                self.controller.model.read(cx).selected_instance.as_ref() != Some(id)
-            })
+            || self
+                .network_confirm
+                .as_ref()
+                .is_some_and(|pending| !pending.matches_current(self.controller.model.read(cx)))
         {
             self.network_confirm = None;
         }

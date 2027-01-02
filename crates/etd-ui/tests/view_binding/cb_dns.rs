@@ -280,6 +280,7 @@ fn dns_fixed_host_reason_is_visible_at_editor_location(cx: &mut TestAppContext) 
         status: OperationStatus::Failed(Failure::Call(CallError::Rejected(ErrorDetail {
             code: ErrorCode::InvalidSpec as i32,
             message: "invalid network spec: dns.zones[0].records[2].value: expected one CNAME target name".into(),
+            features: vec![capability::CONFIG_DNS.into()],
             ..Default::default()
         }))),
     });

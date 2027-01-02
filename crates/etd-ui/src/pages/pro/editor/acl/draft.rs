@@ -305,6 +305,7 @@ impl AclEditor {
             scan.scalar(&group.original);
             scan.scalar(group.replacing);
             scan.scalar(group.secret.is_some());
+            scan.secret_input(group.secret.as_ref(), cx);
         }
         scan.scalar(self.chains.len());
         for chain in &self.chains {

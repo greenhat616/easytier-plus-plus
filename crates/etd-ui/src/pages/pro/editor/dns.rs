@@ -586,6 +586,15 @@ pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
         origin
     };
     let count = zone.records.len();
+    let body_text = if count == 1 {
+        t!("CB-dns-ui.remove_zone_confirm_body_one", zone = label)
+    } else {
+        t!(
+            "CB-dns-ui.remove_zone_confirm_body",
+            zone = label,
+            count = count
+        )
+    };
     let weak = cx.entity().downgrade();
     Some(content_dialog(
         "editor-dns-remove-zone-confirm",
@@ -593,11 +602,7 @@ pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
         t!("CB-dns-ui.remove_zone_confirm_title"),
         div()
             .whitespace_normal()
-            .child(t!(
-                "CB-dns-ui.remove_zone_confirm_body",
-                zone = label,
-                count = count
-            ))
+            .child(body_text)
             .into_any_element(),
         DialogButtons {
             primary: Some(t!("CB-dns-ui.remove_zone")),
