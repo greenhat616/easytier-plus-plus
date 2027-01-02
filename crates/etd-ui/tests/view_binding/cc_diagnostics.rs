@@ -476,7 +476,8 @@ pub(super) fn capture(
                 app.update(|cx| controller.select_detail_tab(DetailTab::Nodes, cx));
                 app.update_window(main, |_, w, cx| {
                     reveal(w, "detail-scroll-1", "cc-peer-picker", cx);
-                    w.click(("cc-peer-list", 0usize), cx);
+                    w.click("cc-peer-picker", cx);
+                    w.click("cc-peer-picker-item-0", cx);
                     reveal(w, "detail-scroll-1", "cc-connections", cx);
                     assert!(w.find("cc-connections").visible());
                 })

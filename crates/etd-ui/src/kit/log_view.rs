@@ -6,7 +6,7 @@ use crate::{
     kit::{
         feedback::{Status, copy_button_with, fluent_tooltip, status_colors},
         search::search_box,
-        ui::{BtnStyle, action_button, fluent_switch, keyboard_focus},
+        ui::{BtnStyle, action_button, fluent_switch, keyboard_focus, keyboard_focus_fill},
     },
     theme,
 };
@@ -119,10 +119,21 @@ pub struct LogView {
     widest_row: Option<usize>,
     widest_cols: usize,
     last_scroll_y: Option<f32>,
+    fill_height: bool,
 }
 
 impl LogView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_height(false, window, cx)
+    }
+
+    /// A `LogView` that stretches to fill its parent flex column (`flex_1().min_h_0()`)
+    /// so full-height log tabs own the pane's single vertical scrollbar.
+    pub(crate) fn new_fill(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_height(true, window, cx)
+    }
+
+    fn with_height(fill_height: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("kit.search_logs")));
         cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
             match event {
@@ -157,6 +168,7 @@ impl LogView {
             widest_row: None,
             widest_cols: 0,
             last_scroll_y: None,
+            fill_height,
         }
     }
 
@@ -493,39 +505,54 @@ impl Render for LogView {
         let v_bar =
             crate::kit::scroll_bar::vertical_uniform(&SharedString::from("log-v"), &self.scroll);
         let h_bar = crate::kit::scroll_bar::horizontal(&SharedString::from("log-h"), &base_handle);
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(tools)
-            .child(keyboard_focus("log-viewport", move |focus| {
-                div()
-                    .id("log-viewport")
-                    .test_support()
-                    .role(Role::Log)
-                    .aria_label(t!("kit.logs_utc"))
-                    .track_focus(focus)
-                    .on_key_down(scroll_keys)
-                    .on_scroll(wheel_sync)
-                    .w_full()
-                    .h(px(ROW_HEIGHT * VISIBLE_ROWS as f32))
-                    .overflow_hidden()
-                    .bg(fill)
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(stroke)
-                    .relative()
-                    .child(list)
-                    .child(crate::kit::layout::wheel_rule(
-                        crate::kit::layout::WheelAxis::Horizontal(h_handle),
-                    ))
-                    .child(crate::kit::layout::wheel_rule(
-                        crate::kit::layout::WheelAxis::Vertical,
-                    ))
-                    .child(v_bar)
-                    .child(h_bar)
+        let fill_height = self.fill_height;
+        let build_viewport = move |focus: &gpui_kit::FocusHandle| {
+            let base = div()
+                .id("log-viewport")
+                .test_support()
+                .role(Role::Log)
+                .aria_label(t!("kit.logs_utc"))
+                .track_focus(focus)
+                .on_key_down(scroll_keys)
+                .on_scroll(wheel_sync)
+                .w_full()
+                .overflow_hidden()
+                .bg(fill)
+                .rounded(px(4.))
+                .border_1()
+                .border_color(stroke)
+                .relative()
+                .child(list)
+                .child(crate::kit::layout::wheel_rule(
+                    crate::kit::layout::WheelAxis::Horizontal(h_handle),
+                ))
+                .child(crate::kit::layout::wheel_rule(
+                    crate::kit::layout::WheelAxis::Vertical,
+                ))
+                .child(v_bar)
+                .child(h_bar);
+            if fill_height {
+                base.size_full().min_h(px(180.)).into_any_element()
+            } else {
+                base.h(px(ROW_HEIGHT * VISIBLE_ROWS as f32))
                     .into_any_element()
-            }))
+            }
+        };
+        let viewport = if fill_height {
+            keyboard_focus_fill("log-viewport", build_viewport)
+        } else {
+            keyboard_focus("log-viewport", build_viewport)
+        };
+        let mut root = div().flex().flex_col().gap_3().child(tools.flex_shrink_0());
+        if fill_height {
+            root = root
+                .size_full()
+                .min_h_0()
+                .child(div().flex_1().min_h_0().w_full().child(viewport));
+        } else {
+            root = root.child(viewport);
+        }
+        root
     }
 }
 

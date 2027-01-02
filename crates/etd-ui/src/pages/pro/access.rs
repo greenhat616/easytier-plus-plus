@@ -718,7 +718,7 @@ impl Render for AccessPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = scroll_handle("page-access", window, cx);
         let page = self.page(window, cx);
-        scroll_viewer_area("page-access", ScrollSize::Full, &handle, page, cx)
+        scroll_viewer_area("page-access", ScrollSize::Fill, &handle, page, cx)
     }
 }
 

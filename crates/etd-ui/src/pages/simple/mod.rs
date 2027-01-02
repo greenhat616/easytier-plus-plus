@@ -322,10 +322,13 @@ fn render_page(
         );
     }
     outer
-        .child(
-            scroll_viewer_area(id, ScrollSize::Fill, &handle, div().child(content), cx)
-                .bg(crate::theme::content_layer_fill(cx)),
-        )
+        .child(scroll_viewer_area(
+            id,
+            ScrollSize::Fill,
+            &handle,
+            div().child(content),
+            cx,
+        ))
         .into_any_element()
 }
 

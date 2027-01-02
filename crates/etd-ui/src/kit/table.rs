@@ -2,7 +2,8 @@
 //! short table whose cells are elements.
 use crate::{
     kit::{
-        layout::scroll_viewer_horizontal,
+        feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
+        layout::{WheelAxis, one_axis, scroll_viewer_horizontal, wheel_rule},
         theme_transition::{self, DELETE_FADE, Move, RepositionOrigin},
         ui::keyboard_focus,
     },
@@ -12,7 +13,7 @@ use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
     ListSizingBehavior, ListState, ParentElement as _, Pixels, Render, RenderOnce, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, canvas, div, list, point, px,
+    Window, canvas, component::ActiveTheme as _, div, list, point, px,
 };
 use std::{
     cell::Cell,
@@ -50,6 +51,67 @@ const ROW_MIN_HEIGHT: Pixels = px(32.);
 const MIN_OVERDRAW: Pixels = px(480.);
 const SORT_GLYPH: Pixels = px(16.);
 const SORT_GAP: Pixels = px(6.);
+
+/// Sentinel height for tables embedded inside a vertically scrolling Flow tab
+/// (`Overview`, `Traffic`, `Nodes` connections): rows expand to their full
+/// natural height with no inner vertical scrolling.
+pub(crate) const FLOW_HEIGHT: Pixels = px(1_000_000.);
+
+/// Splits a formatted socket endpoint into `(host, port_suffix)` so that the
+/// host segment can truncate cleanly while the `:port` (or IPv6 `]:port`)
+/// suffix is never clipped.
+pub(crate) fn split_endpoint(addr: &str) -> (&str, &str) {
+    if let Some(bracket_end) = addr.rfind("]:") {
+        let port = &addr[bracket_end + 2..];
+        if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            return (&addr[..bracket_end], &addr[bracket_end..]);
+        }
+    } else if let Some(colon) = addr.rfind(':') {
+        let host = &addr[..colon];
+        let port = &addr[colon + 1..];
+        if !host.is_empty()
+            && !host.contains(':')
+            && !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+        {
+            return (host, &addr[colon..]);
+        }
+    }
+    (addr, "")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColumnFormat {
+    Plain,
+    Mono,
+    Numeric,
+    Protocol,
+    Endpoint,
+    Status,
+}
+
+fn format_for_column(slug: Option<&str>) -> ColumnFormat {
+    match slug {
+        Some("protocol") => ColumnFormat::Protocol,
+        Some("local" | "remote") => ColumnFormat::Endpoint,
+        Some(
+            "latency" | "loss" | "rx" | "tx" | "received" | "sent" | "cost" | "id" | "packets"
+            | "bytes" | "priority",
+        ) => ColumnFormat::Numeric,
+        Some("ipv4" | "ipv6" | "proxy" | "next-hop" | "virtual_address") => ColumnFormat::Mono,
+        Some("conn-state") => ColumnFormat::Status,
+        _ => ColumnFormat::Plain,
+    }
+}
+
+fn is_copyable_network_value(value: &str) -> bool {
+    value.parse::<std::net::SocketAddr>().is_ok()
+        || value.parse::<std::net::IpAddr>().is_ok()
+        || (value.contains('/')
+            && value
+                .split_once('/')
+                .is_some_and(|(ip, _)| ip.parse::<std::net::IpAddr>().is_ok()))
+}
 
 /// Include both cell insets and leave room for layout rounding. Cells are
 /// in the windows' Body text ([`crate::i18n::BODY_TEXT`]).
@@ -176,7 +238,21 @@ fn details_pane(
                     .child(value.clone()),
             )
         } else {
+            let copyable = is_copyable_network_value(value.as_ref());
+            let mut value_div = div().flex_1().min_w_0();
+            if copyable {
+                value_div = value_div.font_family(cx.theme().mono_font_family.clone());
+            }
+            let copy_el = copyable.then(|| {
+                copy_button(
+                    SharedString::from(format!("{id}-copy-{ix}")),
+                    crate::i18n::t!("kit.copy_value"),
+                    crate::i18n::t!("kit.log_copied"),
+                    value.clone(),
+                )
+            });
             item.aria_label(SharedString::from(format!("{label}: {value}")))
+                .items_center()
                 .child(
                     div()
                         .w(px(160.))
@@ -184,7 +260,8 @@ fn details_pane(
                         .text_color(theme::text_secondary(cx))
                         .child(label.clone()),
                 )
-                .child(div().flex_1().min_w_0().child(value.clone()))
+                .child(value_div.child(value.clone()))
+                .children(copy_el)
         };
         fields_list = fields_list.child(item);
     }
@@ -296,8 +373,12 @@ impl DataTable {
             // first frame the list lays out only as far as its overdraw, so
             // an overdraw of at least the height limit shows every row that
             // fits from the frame the table appears in.
-            list: ListState::new(rows.len(), ListAlignment::Top, height.max(MIN_OVERDRAW))
-                .measure_all(),
+            list: ListState::new(
+                rows.len(),
+                ListAlignment::Top,
+                height.min(px(1000.)).max(MIN_OVERDRAW),
+            )
+            .measure_all(),
             columns_scroll: ScrollHandle::new(),
             reveal_scroll: None,
             reveal_pending: Rc::new(Cell::new(false)),
@@ -463,10 +544,13 @@ impl DataTable {
                 .flex_row()
                 .gap_2()
                 .items_center();
-            let cell_id = self
+            let col_slug = self
                 .presentation
                 .as_ref()
                 .and_then(|p| p.columns.get(ix))
+                .copied();
+            let format = format_for_column(col_slug);
+            let cell_id = col_slug
                 .zip(key.as_ref())
                 .map(|(column, key)| gpui_kit::ElementId::from(format!("{key}-{column}")))
                 .unwrap_or_else(|| ("cell", ix).into());
@@ -478,12 +562,78 @@ impl DataTable {
             } else {
                 value.clone()
             };
+            let mono = cx.theme().mono_font_family.clone();
             let mut cell = cell
                 .id(cell_id)
                 .test_support()
                 .role(Role::Cell)
-                .aria_label(cell_label)
-                .child(div().min_w_0().truncate().child(value));
+                .aria_label(cell_label);
+            cell = match format {
+                ColumnFormat::Protocol => cell.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(theme::divider_stroke(cx))
+                        .bg(theme::card_fill_secondary(cx))
+                        .font_family(mono)
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(cx.theme().foreground)
+                        .child(value.to_ascii_uppercase()),
+                ),
+                ColumnFormat::Endpoint => {
+                    let (host, suffix) = split_endpoint(value.as_ref());
+                    let host = SharedString::from(host.to_owned());
+                    let suffix = SharedString::from(suffix.to_owned());
+                    cell.tooltip(fluent_tooltip(value.clone()))
+                        .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_row()
+                                .items_baseline()
+                                .font_family(mono)
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .child(div().min_w_0().truncate().child(host))
+                                .children((!suffix.is_empty()).then(|| {
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(theme::text_secondary(cx))
+                                        .child(suffix)
+                                })),
+                        )
+                }
+                ColumnFormat::Numeric => cell
+                    .justify_end()
+                    .child(div().min_w_0().truncate().font_family(mono).child(value)),
+                ColumnFormat::Mono => {
+                    cell.child(div().min_w_0().truncate().font_family(mono).child(value))
+                }
+                ColumnFormat::Status => {
+                    let active = value.as_ref() == crate::i18n::t!("CC-ui.connected");
+                    let badge_id = SharedString::from(format!(
+                        "{}-status-{ix}",
+                        key.as_deref().unwrap_or(self.id)
+                    ));
+                    cell.child(status_badge(
+                        badge_id,
+                        if active {
+                            Status::Success
+                        } else {
+                            Status::Neutral
+                        },
+                        value,
+                        cx,
+                    ))
+                }
+                ColumnFormat::Plain => cell.child(div().min_w_0().truncate().child(value)),
+            };
             if ix == 0
                 && let Some(tag) = tag
             {
@@ -830,6 +980,35 @@ impl RenderOnce for LiveTable {
     }
 }
 
+#[derive(IntoElement)]
+struct FlowRows {
+    view: gpui_kit::Entity<DataTable>,
+    widths: Vec<Pixels>,
+    focus: gpui_kit::FocusHandle,
+    origin: RepositionOrigin,
+    count: usize,
+}
+
+impl RenderOnce for FlowRows {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut col = div().w_full().flex().flex_col();
+        for pos in 0..self.count {
+            let row_el = self.view.update(cx, |this, cx| {
+                this.row(
+                    this.order[pos],
+                    &self.widths,
+                    &self.focus,
+                    &self.origin,
+                    window,
+                    cx,
+                )
+            });
+            col = col.child(row_el);
+        }
+        col
+    }
+}
+
 impl Render for DataTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.id;
@@ -905,12 +1084,16 @@ impl Render for DataTable {
         let view = cx.entity();
         let state = self.list.clone();
         let height = self.height;
+        let flow_mode = height >= FLOW_HEIGHT;
+        let overflows_vertically =
+            !flow_mode && (self.order.len() as f32 * f32::from(ROW_MIN_HEIGHT)) > f32::from(height);
         let origin = RepositionOrigin::new();
         let row_origin = origin.clone();
         let key_down = cx.listener(Self::key_down);
+        let order_len = self.order.len();
         let body = keyboard_focus(id, move |focus| {
             let handle = focus.clone();
-            div()
+            let mut container = div()
                 .id(id)
                 .test_support()
                 .relative()
@@ -918,19 +1101,40 @@ impl Render for DataTable {
                 .min_w(total_width)
                 .track_focus(focus)
                 .on_key_down(key_down)
-                .child(origin.probe())
-                .child(
-                    list(state, move |pos, window, cx| {
-                        let row_origin = row_origin.clone();
-                        view.update(cx, |this, cx| {
-                            this.row(this.order[pos], &widths, &handle, &row_origin, window, cx)
-                        })
+                .child(origin.probe());
+            if flow_mode {
+                container = container.child(FlowRows {
+                    view,
+                    widths,
+                    focus: handle,
+                    origin: row_origin,
+                    count: order_len,
+                });
+            } else {
+                container = container
+                    .on_scroll(move |event, window, cx| {
+                        if event.modifiers.control || !overflows_vertically {
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        if delta.y != px(0.) && delta.y.abs() >= delta.x.abs() {
+                            cx.stop_propagation();
+                        }
                     })
-                    .with_sizing_behavior(ListSizingBehavior::Infer)
-                    .w_full()
-                    .max_h(height),
-                )
-                .into_any_element()
+                    .child(one_axis(
+                        list(state, move |pos, window, cx| {
+                            let row_origin = row_origin.clone();
+                            view.update(cx, |this, cx| {
+                                this.row(this.order[pos], &widths, &handle, &row_origin, window, cx)
+                            })
+                        })
+                        .with_sizing_behavior(ListSizingBehavior::Infer)
+                        .w_full()
+                        .max_h(height),
+                    ))
+                    .child(wheel_rule(WheelAxis::Vertical));
+            }
+            container.into_any_element()
         });
         let table = scroll_viewer_horizontal(
             format!("{id}-scroll"),
@@ -1831,5 +2035,20 @@ mod tests {
                 "expected real sort to animate row-4 upward: mid={mid:?} settled={settled_sort:?} r2_before={r2_before:?}"
             );
         }
+    }
+
+    #[test]
+    fn split_endpoint_preserves_port_for_ipv4_and_ipv6() {
+        assert_eq!(
+            split_endpoint("192.168.1.10:11010"),
+            ("192.168.1.10", ":11010")
+        );
+        assert_eq!(
+            split_endpoint("[240e:390:48a1:b2c0:94d2:31ff:fe44:8812]:11010"),
+            ("[240e:390:48a1:b2c0:94d2:31ff:fe44:8812", "]:11010")
+        );
+        assert_eq!(split_endpoint("—"), ("—", ""));
+        assert_eq!(split_endpoint("2001:db8::1"), ("2001:db8::1", ""));
+        assert_eq!(split_endpoint("example.com:443"), ("example.com", ":443"));
     }
 }

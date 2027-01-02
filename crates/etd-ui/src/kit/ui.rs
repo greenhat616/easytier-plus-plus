@@ -158,6 +158,19 @@ pub fn keyboard_focus(
     KeyboardFocus {
         key: key.into(),
         build: Box::new(build),
+        fill: false,
+    }
+    .into_any_element()
+}
+
+pub(crate) fn keyboard_focus_fill(
+    key: impl Into<ElementId>,
+    build: impl FnOnce(&FocusHandle) -> AnyElement + 'static,
+) -> AnyElement {
+    KeyboardFocus {
+        key: key.into(),
+        build: Box::new(build),
+        fill: true,
     }
     .into_any_element()
 }
@@ -166,6 +179,7 @@ pub fn keyboard_focus(
 struct KeyboardFocus {
     key: ElementId,
     build: FocusBuilder,
+    fill: bool,
 }
 
 impl RenderOnce for KeyboardFocus {
@@ -178,9 +192,13 @@ impl RenderOnce for KeyboardFocus {
             .read(cx)
             .clone();
         let focused = focus.is_focused(window);
-        div()
-            .relative()
-            .child((self.build)(&focus))
+        let base = div().relative();
+        let base = if self.fill {
+            base.size_full().min_h_0()
+        } else {
+            base
+        };
+        base.child((self.build)(&focus))
             .children(focus_visual(focused, window, cx))
     }
 }

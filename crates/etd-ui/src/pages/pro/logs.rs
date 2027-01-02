@@ -114,7 +114,7 @@ impl RenderOnce for LogPage {
             cx.observe(&self.model, |_, _, cx| cx.notify()).detach();
             LivePage {
                 page: self,
-                logs: cx.new(|cx| LogView::new(window, cx)),
+                logs: cx.new(|cx| LogView::new_fill(window, cx)),
                 source: None,
                 menu_open: false,
                 events_open: false,
@@ -213,10 +213,12 @@ impl Render for LivePage {
             let scroll = crate::kit::list::virtual_list_handle("session-events", window, cx);
             let store = &model.read(cx).store;
             return div()
+                .size_full()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(toggle)
+                .child(div().flex_shrink_0().child(toggle))
                 .child(super::host_logs::events(store, target, &scroll, cx))
                 .into_any_element();
         }
@@ -258,12 +260,15 @@ impl Render for LivePage {
             (err, empty)
         });
         div()
+            .size_full()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap_3()
-            .child(toggle)
+            .child(div().flex_shrink_0().child(toggle))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .flex_wrap()
                     .items_end()
@@ -305,7 +310,7 @@ impl Render for LivePage {
                     )
                 }
             }))
-            .child(self.logs.clone())
+            .child(div().flex_1().min_h_0().w_full().child(self.logs.clone()))
             .into_any_element()
     }
 }

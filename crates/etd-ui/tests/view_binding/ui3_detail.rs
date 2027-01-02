@@ -397,10 +397,7 @@ fn network_and_profile_scrollers_reach_pane_right_edge(cx: &mut TestAppContext) 
         let overview = w.find("detail-scroll-0").bounds();
         assert_eq!(overview.right(), pane.right());
         let inset = etd_ui::kit::layout::page_insets(w).side;
-        assert_eq!(
-            w.find("page-overview").bounds().left(),
-            pane.left() + gpui_kit::px(1.) + inset
-        );
+        assert_eq!(w.find("page-overview").bounds().left(), pane.left() + inset);
         let tabs_top = w.find("tab-overview").bounds().top();
         w.scroll(
             "detail-scroll-0",
@@ -426,10 +423,7 @@ fn network_and_profile_scrollers_reach_pane_right_edge(cx: &mut TestAppContext) 
         w.render_frame(cx);
         let profile_scroll = w.find("detail-scroll-0").bounds();
         assert_eq!(profile_scroll.right(), pane.right());
-        assert_eq!(
-            w.find("page-overview").bounds().left(),
-            pane.left() + gpui_kit::px(1.) + inset
-        );
+        assert_eq!(w.find("page-overview").bounds().left(), pane.left() + inset);
     })
     .unwrap();
 }

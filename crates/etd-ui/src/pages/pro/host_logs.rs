@@ -4,7 +4,7 @@ use crate::{
     MainView,
     i18n::{host, t},
     kit::feedback::fluent_tooltip,
-    kit::list::{virtual_list_item, virtual_list_view},
+    kit::list::{virtual_list_item, virtual_list_view_fill},
     kit::progress::empty_state,
     theme,
 };
@@ -21,7 +21,18 @@ pub(crate) fn render(view: &MainView, _: &mut Context<MainView>) -> AnyElement {
     div()
         .id("host-logs-page")
         .test_support()
-        .child(LogPage::new(view.controller.model.clone(), LogTarget::Host))
+        .size_full()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(LogPage::new(view.controller.model.clone(), LogTarget::Host)),
+        )
         .into_any_element()
 }
 
@@ -74,12 +85,20 @@ pub(super) fn events(
 ) -> AnyElement {
     let mut rows: Vec<_> = matching_events(store, target).collect();
     let heading = t!("UI3-logs.session_events");
-    let page = div().flex().flex_col().gap_2().child(
-        div()
-            .id("events-heading")
-            .role(Role::Heading)
-            .child(heading),
-    );
+    let page = div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .id("events-heading")
+                .role(Role::Heading)
+                .flex_shrink_0()
+                .child(heading),
+        );
     if rows.is_empty() {
         return page
             .child(empty_state(
@@ -126,12 +145,10 @@ pub(super) fn events(
         .collect();
     let muted = theme::text_secondary(cx);
     let count = rows.len();
-    let list = virtual_list_view(
+    let list = virtual_list_view_fill(
         "session-events",
         heading,
         count,
-        EVENT_ROW_HEIGHT,
-        360.,
         scroll,
         move |index, cx| {
             let (at, event) = rows[index];

@@ -49,6 +49,25 @@ pub(crate) fn panel(
     reveal_scroll: Option<ScrollHandle>,
     cx: &App,
 ) -> AnyElement {
+    panel_with_flow(controller, reveal_scroll, false, cx)
+}
+
+#[inline(never)]
+pub(crate) fn panel_flow(
+    controller: &UiController,
+    reveal_scroll: Option<ScrollHandle>,
+    cx: &App,
+) -> AnyElement {
+    panel_with_flow(controller, reveal_scroll, true, cx)
+}
+
+#[inline(never)]
+fn panel_with_flow(
+    controller: &UiController,
+    reveal_scroll: Option<ScrollHandle>,
+    flow: bool,
+    cx: &App,
+) -> AnyElement {
     let model = controller.model.read(cx);
     let page = div()
         .id("page-nodes")
@@ -116,10 +135,11 @@ pub(crate) fn panel(
         .and_then(|w| w.nodes.as_deref())
     {
         Some(nodes) => page
-            .child(members::full_rows(
+            .child(members::full_rows_with_flow(
                 entry.id.as_str(),
                 nodes,
                 reveal_scroll,
+                flow,
                 controller.clone(),
             ))
             .into_any_element(),
@@ -247,10 +267,11 @@ pub(crate) struct NodeTable {
     room: SharedString,
     state: Entity<TableState>,
     visible: Vec<Column>,
+    flow: bool,
 }
 
 impl NodeTable {
-    pub(crate) fn new(room: &SharedString, window: &mut Window, cx: &mut App) -> Self {
+    pub(crate) fn new(room: &SharedString, flow: bool, window: &mut Window, cx: &mut App) -> Self {
         let state =
             window.use_keyed_state((ElementId::Name(room.clone()), "node-table"), cx, |_, _| {
                 TableState::default()
@@ -264,6 +285,7 @@ impl NodeTable {
             room: room.clone(),
             state,
             visible,
+            flow,
         }
     }
 
@@ -346,10 +368,14 @@ impl NodeTable {
                 }
             })
             .collect();
-        let height = (window.viewport_size().height - px(120.))
-            .clamp(px(90.), px(430.))
-            .min(px(40. + snapshots.len().min(12) as f32 * 36.))
-            .max(px(60.));
+        let height = if self.flow && snapshots.len() <= 80 {
+            table::FLOW_HEIGHT
+        } else {
+            (window.viewport_size().height - px(120.))
+                .clamp(px(90.), px(430.))
+                .min(px(40. + snapshots.len().min(12) as f32 * 36.))
+                .max(px(60.))
+        };
         let table = LiveTable {
             on_select: controller.and_then(|c| super::sessions::node_selection(c, snapshots, cx)),
             id: "nodes-table",
